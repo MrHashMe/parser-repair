@@ -1,0 +1,51 @@
+# Python bytecode, build & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+ENV/
+
+# Test, coverage, type & lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Runtime state, SQLite WAL files, CAS, locks, backups & exports (ADR-009 / Lab 10)
+var/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+backups/
+*.tmp
+
+# Secrets, local env files & model weights (never commit!)
+.env
+.env.local
+.env.*.local
+*.key
+*.token
+*.pem
+*.gguf
+
+# Terraform local state & provider cache
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/.terraform.lock.hcl
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

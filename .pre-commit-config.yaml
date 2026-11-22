@@ -1,0 +1,35 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff Lint Check
+        entry: ruff check src/parser_repair tests tools scripts
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: mypy-strict
+        name: Mypy Strict Type Check
+        entry: mypy src/parser_repair
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: adr-020-ast-check
+        name: ADR-020 AST Import & Boundary Gate
+        entry: python tools/ast_check.py
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: spec-parity-lints
+        name: Architecture & Spec Parity Linter
+        entry: python tools/lints.py
+        language: system
+        pass_filenames: false
+
+      - id: forbid-secrets-and-runtime-var
+        name: Block Tracked Secrets, Keys, and Runtime var/ State
+        entry: python -c "import sys; bad=[p for p in sys.argv[1:] if p.startswith('var/') or p.endswith(('.key','.token','.pem','.gguf')) or p=='.env']; sys.exit(1 if bad else 0)"
+        language: system
+        pass_filenames: true
