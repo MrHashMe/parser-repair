@@ -1,0 +1,507 @@
+"""Self-verifying job evidence zip exporter and tombstoned artifact deletion (Layer 3).
+
+Strict ADR-020 compliance:
+- Imports Layers 0–2 ONLY (zero Layer-3 -> Layer-3 imports, zero `ROLE_C9`).
+- Builds `evidence_<job_id>.zip` with CAS artifacts, C8 HTML report, filtered JSONL
+  excerpt, `chain_head.json`, POSIX-path `MANIFEST.sha256`, and a standalone
+  zero-dependency `verify.py` verifier script.
+- Implements `delete_expired_artifacts()` writing a schema-validated `DeletionRecord v1`
+  tombstone to CAS and `record_outbox` BEFORE unlinking any expired file.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from parser_repair import ZERO_SHA256_PREFIXED
+from parser_repair.config import WorkbenchConfig
+from parser_repair.core.cas import CASStore
+from parser_repair.core.db import Database
+from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
+from parser_repair.core.platform_io import make_writable_for_cleanup, to_posix_relpath
+from parser_repair.core.schemas import (
+    SchemaRegistry,
+    canonical_json_bytes,
+    sha256_hex,
+    sha256_prefixed,
+    utc_now_iso,
+)
+from parser_repair.errors import ReasonCode, WorkbenchError
+
+_DIGEST_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SAFE_SLUG_RE: re.Pattern[str] = re.compile(r"[^a-z0-9]+")
+
+_STANDALONE_VERIFY_PY: str = '''#!/usr/bin/env python3
+"""Standalone zero-dependency verifier for parser-repair evidence archives."""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+import zipfile
+from pathlib import Path
+
+
+def _parse_manifest(text: str) -> list[tuple[str, str]]:
+    entries: list[tuple[str, str]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2:
+            raise ValueError(f"Malformed MANIFEST.sha256 line: {line!r}")
+        entries.append((parts[1], parts[0]))
+    return entries
+
+
+def verify_directory(root: Path) -> tuple[bool, list[str]]:
+    manifest_path = root / "MANIFEST.sha256"
+    if not manifest_path.is_file():
+        return (False, ["Missing MANIFEST.sha256"])
+    entries = _parse_manifest(manifest_path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    listed: set[str] = set()
+    for rel, expected in entries:
+        if "\\\\" in rel or rel.startswith("/") or ".." in Path(rel).parts:
+            errors.append(f"Unsafe path in manifest: {rel}")
+            continue
+        listed.add(rel)
+        target = root / Path(rel)
+        if not target.is_file():
+            errors.append(f"Missing file: {rel}")
+            continue
+        actual = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual != expected:
+            errors.append(f"SHA-256 mismatch: {rel}")
+    for file_path in sorted(p for p in root.rglob("*") if p.is_file()):
+        rel = file_path.relative_to(root).as_posix()
+        if rel != "MANIFEST.sha256" and rel not in listed:
+            errors.append(f"Unlisted extra file: {rel}")
+    return (len(errors) == 0, errors)
+
+
+def verify_zip(zip_path: Path) -> tuple[bool, list[str]]:
+    errors: list[str] = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+        if "MANIFEST.sha256" not in names:
+            return (False, ["Missing MANIFEST.sha256 in archive"])
+        entries = _parse_manifest(zf.read("MANIFEST.sha256").decode("utf-8"))
+        listed: set[str] = set()
+        for rel, expected in entries:
+            if "\\\\" in rel or rel.startswith("/") or ".." in rel.split("/"):
+                errors.append(f"Unsafe path in manifest: {rel}")
+                continue
+            listed.add(rel)
+            if rel not in names:
+                errors.append(f"Missing zip member: {rel}")
+                continue
+            actual = hashlib.sha256(zf.read(rel)).hexdigest()
+            if actual != expected:
+                errors.append(f"SHA-256 mismatch: {rel}")
+        for name in sorted(names):
+            if name != "MANIFEST.sha256" and name not in listed:
+                errors.append(f"Unlisted extra zip member: {name}")
+    return (len(errors) == 0, errors)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args:
+        target = Path(args[0])
+        ok, errs = verify_zip(target) if target.is_file() else verify_directory(target)
+    else:
+        ok, errs = verify_directory(Path(__file__).resolve().parent)
+    if ok:
+        print("OK: evidence bundle verified cleanly.")
+        return 0
+    for err in errs:
+        print(f"FAIL: {err}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def _load_env_sha256(config: WorkbenchConfig) -> str:
+    if config.env_lock_path.is_file():
+        try:
+            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                val = data.get("environment_sha256")
+                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                    return val
+        except (OSError, ValueError):
+            pass
+    return ZERO_SHA256_PREFIXED
+
+
+def _slugify_schema(schema_name: str) -> str:
+    slug = _SAFE_SLUG_RE.sub("_", schema_name.lower()).strip("_")
+    return slug or "cas_object"
+
+
+def _extract_nested_digests(doc: dict[str, Any]) -> list[str]:
+    found: list[str] = []
+    for key in (
+        "base_sha256",
+        "candidate_sha256",
+        "proposal_sha256",
+        "gate_report_sha256",
+        "replay_report_sha256",
+        "receipt_sha256",
+        "approval_sha256",
+        "parser_sha256",
+        "restore_target_sha256",
+        "incident_sha256",
+    ):
+        val = doc.get(key)
+        if isinstance(val, str) and _DIGEST_RE.fullmatch(val):
+            found.append(val)
+    return found
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    """Summary of an exported tamper-evident job evidence archive."""
+
+    zip_path: Path
+    manifest_sha256: str
+    file_count: int
+
+
+def export_job_evidence(
+    *,
+    job_id: str,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+    output_dir: Path | None = None,
+) -> ExportResult:
+    """Export all verified artifacts for `job_id` into `evidence_<job_id>.zip` with `verify.py`."""
+    job = db.get_job(job_id)
+    if job is None:
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job not found: {job_id}",
+            http_status=404,
+        )
+
+    # 1. Gather root CAS digests bound to this job across SQLite + record_outbox + CaseBundle.
+    queue: list[str] = []
+    seen_digests: set[str] = set()
+
+    def _enqueue(digest: str | None) -> None:
+        if digest is not None and _DIGEST_RE.fullmatch(digest) and digest not in seen_digests:
+            seen_digests.add(digest)
+            queue.append(digest)
+
+    with db.read_conn() as rconn:
+        for row in rconn.execute(
+            "SELECT proposal_sha256 FROM proposals WHERE job_id = ?",
+            (job_id,),
+        ).fetchall():
+            _enqueue(str(row["proposal_sha256"]))
+        for row in rconn.execute(
+            """
+            SELECT r.receipt_sha256
+            FROM receipts r
+            JOIN proposals p ON p.proposal_sha256 = r.proposal_sha256
+            WHERE p.job_id = ?
+            """,
+            (job_id,),
+        ).fetchall():
+            _enqueue(str(row["receipt_sha256"]))
+        for row in rconn.execute(
+            """
+            SELECT a.approval_sha256
+            FROM approvals a
+            JOIN receipts r ON r.receipt_sha256 = a.receipt_sha256
+            JOIN proposals p ON p.proposal_sha256 = r.proposal_sha256
+            WHERE p.job_id = ?
+            """,
+            (job_id,),
+        ).fetchall():
+            _enqueue(str(row["approval_sha256"]))
+        for row in rconn.execute(
+            "SELECT approval_sha256, parser_sha256 FROM activations WHERE job_id = ?",
+            (job_id,),
+        ).fetchall():
+            _enqueue(str(row["approval_sha256"]))
+            _enqueue(str(row["parser_sha256"]))
+
+    all_records = outbox.iter_records()
+    job_records: list[dict[str, Any]] = []
+    for rec in all_records:
+        if rec.get("job_id") == job_id:
+            job_records.append(rec)
+            for d in rec.get("cas_digests", []):
+                if isinstance(d, str):
+                    _enqueue(d)
+
+    case_path = config.cases_dir / f"{job.case_id}.json"
+    if case_path.is_file():
+        try:
+            case_data = json.loads(case_path.read_text(encoding="utf-8"))
+            if isinstance(case_data, dict):
+                _enqueue(case_data.get("incident_sha256"))
+                _enqueue(case_data.get("base_sha256"))
+        except (OSError, ValueError):
+            pass
+
+    # 2. Transitively verify and collect all referenced CAS blobs (fails closed on CAS corruption!).
+    zip_files: dict[str, bytes] = {}
+    idx = 0
+    while idx < len(queue):
+        digest = queue[idx]
+        idx += 1
+        if not cas.exists(digest):
+            # Digests like external oracle/environment/bundle hashes may not reside as CAS objects.
+            # However any digest present in SQLite tables or outbox cas_digests MUST exist cleanly;
+            # verify_bytes will raise REFUSE_RUN on corruption if file exists.
+            continue
+        raw = cas.get_bytes(digest)
+        short_hex = digest[7:15]
+        schema_slug = "cas_blob"
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("schema"), str):
+                    schema_slug = _slugify_schema(parsed["schema"])
+                elif "processors" in parsed:
+                    schema_slug = "pipeline"
+                for nested in _extract_nested_digests(parsed):
+                    _enqueue(nested)
+        except (UnicodeDecodeError, ValueError):
+            pass
+        arc_path = f"artifacts/{schema_slug}_{short_hex}.json"
+        zip_files[arc_path] = raw
+
+    # Double-check all directly bound outbox CAS digests were verified (fail closed if missing/corrupt).
+    for rec in job_records:
+        for d in rec.get("cas_digests", []):
+            if isinstance(d, str) and _DIGEST_RE.fullmatch(d):
+                cas.get_bytes(d)
+
+    # 3. Include C8 HTML report if present.
+    report_path = config.reports_dir / f"{job_id}.html"
+    if report_path.is_file():
+        zip_files[f"reports/{job_id}.html"] = report_path.read_bytes()
+
+    # 4. Include filtered JSONL run records excerpt and chain_head snapshot.
+    excerpt_lines = [canonical_json_bytes(rec) for rec in job_records]
+    zip_files["records/run_records_excerpt.jsonl"] = (
+        (b"\n".join(excerpt_lines) + b"\n") if excerpt_lines else b""
+    )
+    head_seq, head_sha = db.get_chain_head()
+    zip_files["records/chain_head.json"] = canonical_json_bytes(
+        {
+            "job_id": job_id,
+            "seq": head_seq,
+            "sha256": head_sha,
+            "exported_at": utc_now_iso(),
+        }
+    )
+
+    # 5. Include standalone zero-dependency verify.py verifier script.
+    zip_files["verify.py"] = _STANDALONE_VERIFY_PY.replace("\r\n", "\n").encode("utf-8")
+
+    # 6. Build sorted POSIX MANIFEST.sha256 covering every entry except MANIFEST.sha256 itself.
+    manifest_lines: list[str] = []
+    for rel_posix in sorted(zip_files.keys()):
+        manifest_lines.append(f"{sha256_hex(zip_files[rel_posix])}  {rel_posix}\n")
+    manifest_bytes = "".join(manifest_lines).encode("utf-8")
+    manifest_sha256 = sha256_prefixed(manifest_bytes)
+
+    dest_dir = Path(output_dir) if output_dir is not None else config.exports_dir
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dest_dir / f"evidence_{job_id}.zip"
+
+    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel_posix in sorted(zip_files.keys()):
+            zf.writestr(rel_posix, zip_files[rel_posix])
+        zf.writestr("MANIFEST.sha256", manifest_bytes)
+
+    return ExportResult(
+        zip_path=zip_path,
+        manifest_sha256=manifest_sha256,
+        file_count=len(zip_files),
+    )
+
+
+def verify_evidence_zip(zip_path: Path) -> tuple[bool, list[str]]:
+    """Verify every member inside `zip_path` against its POSIX `MANIFEST.sha256`."""
+    path = Path(zip_path)
+    if not path.is_file():
+        return (False, [f"Evidence zip not found: {path}"])
+
+    errors: list[str] = []
+    try:
+        with zipfile.ZipFile(path, mode="r") as zf:
+            names = set(zf.namelist())
+            if "MANIFEST.sha256" not in names:
+                return (False, ["Missing MANIFEST.sha256 in archive"])
+            manifest_text = zf.read("MANIFEST.sha256").decode("utf-8")
+            listed: set[str] = set()
+            for raw_line in manifest_text.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                parts = line.split("  ", 1)
+                if len(parts) != 2:
+                    errors.append(f"Malformed MANIFEST.sha256 line: {line!r}")
+                    continue
+                expected_hex, rel = parts
+                if "\\" in rel or rel.startswith("/") or ".." in rel.split("/"):
+                    errors.append(f"Non-POSIX or unsafe path in manifest: {rel}")
+                    continue
+                listed.add(rel)
+                if rel not in names:
+                    errors.append(f"Missing archive member: {rel}")
+                    continue
+                actual_hex = sha256_hex(zf.read(rel))
+                if actual_hex != expected_hex:
+                    errors.append(f"Digest mismatch for {rel}")
+            for name in sorted(names):
+                if name != "MANIFEST.sha256" and name not in listed:
+                    errors.append(f"Unlisted archive member: {name}")
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+        return (False, [f"Archive read error: {exc}"])
+
+    return (len(errors) == 0, errors)
+
+
+def delete_expired_artifacts(
+    *,
+    operator: str,
+    retention_policy: str,
+    reason: str,
+    target_items: list[dict[str, str]],
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> tuple[dict[str, Any], str]:
+    """Commit a `DeletionRecord v1` tombstone in CAS + outbox BEFORE unlinking expired files."""
+    if not target_items:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "delete_expired_artifacts requires at least one target item",
+            http_status=422,
+        )
+
+    var_root = config.var_dir.resolve()
+    now_iso = utc_now_iso()
+    deleted_items: list[dict[str, str]] = []
+    paths_to_unlink: list[Path] = []
+
+    for item in target_items:
+        artifact_class = str(item.get("artifact_class", ""))
+        raw_rel = str(item.get("relative_path", ""))
+        provided_sha = item.get("sha256")
+        if not raw_rel:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Target item missing relative_path",
+                http_status=422,
+            )
+
+        candidate_path = (var_root / Path(raw_rel)).resolve()
+        try:
+            posix_rel = to_posix_relpath(candidate_path, var_root)
+        except ValueError as exc:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"Target path escapes var_dir: {raw_rel}",
+                http_status=422,
+            ) from exc
+
+        if candidate_path.is_file():
+            actual_sha = sha256_prefixed(candidate_path.read_bytes())
+            if provided_sha is not None and provided_sha != actual_sha:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"Provided sha256 does not match file bytes for {posix_rel}",
+                    http_status=422,
+                )
+            resolved_sha = actual_sha
+            paths_to_unlink.append(candidate_path)
+        elif isinstance(provided_sha, str) and _DIGEST_RE.fullmatch(provided_sha):
+            resolved_sha = provided_sha
+        else:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"Target file absent and no valid sha256 supplied: {posix_rel}",
+                http_status=422,
+            )
+
+        deleted_items.append(
+            {
+                "artifact_class": artifact_class,
+                "sha256": resolved_sha,
+                "relative_path": posix_rel,
+                "deleted_at": now_iso,
+            }
+        )
+
+    deletion_doc: dict[str, Any] = {
+        "schema": "DeletionRecord v1",
+        "job_id": None,
+        "producer": "CLI",
+        "created_at": now_iso,
+        "operator": operator,
+        "retention_policy": retention_policy,
+        "reason": reason,
+        "deleted_items": deleted_items,
+    }
+    schemas.validate("DeletionRecord v1", deletion_doc)
+    tombstone_sha256 = cas.put_json(deletion_doc)
+    env_sha = _load_env_sha256(config)
+
+    with db.write_tx() as conn:
+        outbox.append_in_tx(
+            conn,
+            {
+                "job_id": None,
+                "producer": "CLI",
+                "step": "deletion_tombstone",
+                "commit_sha": config.resolve_commit_sha(),
+                "bundle_sha256": ZERO_SHA256_PREFIXED,
+                "environment_sha256": env_sha,
+                "method": None,
+                "mode": "system",
+                "seed": config.global_seed,
+                "outcome": "ok",
+                "raised_by": operator,
+                "reason_code": None,
+                "cas_digests": [tombstone_sha256],
+                "timings_ms": empty_timings_ms(),
+                "metrics": {"deleted_count": len(deleted_items)},
+            },
+        )
+    outbox.flush_pending()
+
+    # Unlink strictly AFTER tombstone is durably committed and flushed!
+    for file_path in paths_to_unlink:
+        make_writable_for_cleanup(file_path)
+        file_path.unlink(missing_ok=True)
+
+    return (deletion_doc, tombstone_sha256)
+
+
+__all__ = [
+    "ExportResult",
+    "delete_expired_artifacts",
+    "export_job_evidence",
+    "verify_evidence_zip",
+]
