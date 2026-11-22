@@ -1,0 +1,1056 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-091303137e40edfb",
+  "slug": "case_06_asa_kv_semicolon_drift",
+  "family": "cisco_asa_vpn",
+  "drift_kind": "kv field_split changed space -> semicolon",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 113039 VPN KV session pipeline",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: VPN %{GREEDYDATA:cisco.asa.kv_body}"
+          ],
+          "tag": "asa_113039_grok"
+        }
+      },
+      {
+        "kv": {
+          "field": "cisco.asa.kv_body",
+          "field_split": " ",
+          "value_split": "=",
+          "target_field": "cisco.asa",
+          "include_keys": [
+            "group"
+          ],
+          "tag": "asa_113039_kv_group"
+        }
+      },
+      {
+        "kv": {
+          "field": "cisco.asa.kv_body",
+          "field_split": " ",
+          "value_split": "=",
+          "include_keys": [
+            "user.name",
+            "source.ip"
+          ],
+          "tag": "asa_113039_kv_ecs"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "tag": "asa_date"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:13941a860323145b3e8777221360fecbbff5fc8912a277e4bf98f877af600795",
+  "incident_sha256": "sha256:4f806f3cd235bec1891835cc040245e9de99207ef936c3b9d02af332bce31c8b",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:20d771caf296f137ba322e980d81e047d70f6319d2876e6f4c9f8ef4c1d8bca4",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "user.name",
+      "source.ip",
+      "cisco.asa.group"
+    ],
+    "expected_by_event_id": {
+      "b3d3cb2511025728f774e5a83120ada63bd9c39272407c4c33fe9bc2e1eb4c6f": {
+        "message": "Nov 20 2026 15:01:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng;user.name=dave;source.ip=198.51.100.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng;user.name=dave;source.ip=198.51.100.101",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "dave"
+        },
+        "source": {
+          "ip": "198.51.100.101"
+        },
+        "@timestamp": "2026-11-20T15:01:01Z"
+      },
+      "759e4460a34efaee840c6f13d98bc91e28ed27c750ca8614eba57c663b410491": {
+        "message": "Nov 20 2026 15:01:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec;user.name=erin;source.ip=198.51.100.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:02",
+            "severity": "6",
+            "kv_body": "group=corp-sec;user.name=erin;source.ip=198.51.100.102",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "erin"
+        },
+        "source": {
+          "ip": "198.51.100.102"
+        },
+        "@timestamp": "2026-11-20T15:01:02Z"
+      },
+      "e71e35908e823e78cbddd37aad8d664fbb512f2593b5b3a91246fde6be3bff23": {
+        "message": "Nov 20 2026 15:01:03 asa-vpn-03 %ASA-6-113039: VPN group=corp-ops;user.name=frank;source.ip=198.51.100.103",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:03",
+            "severity": "6",
+            "kv_body": "group=corp-ops;user.name=frank;source.ip=198.51.100.103",
+            "group": "corp-ops"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-03"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "frank"
+        },
+        "source": {
+          "ip": "198.51.100.103"
+        },
+        "@timestamp": "2026-11-20T15:01:03Z"
+      },
+      "9f604d5badb63cd192eda64173a057f46029472d66ac50a83a6c909af2e41bf7": {
+        "message": "Nov 20 2026 15:01:04 asa-vpn-01 %ASA-6-113039: VPN group=corp-fin;user.name=grace;source.ip=198.51.100.104",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:04",
+            "severity": "6",
+            "kv_body": "group=corp-fin;user.name=grace;source.ip=198.51.100.104",
+            "group": "corp-fin"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "grace"
+        },
+        "source": {
+          "ip": "198.51.100.104"
+        },
+        "@timestamp": "2026-11-20T15:01:04Z"
+      },
+      "26c37a14090d4760b5429c67ae14e4fd9a40909a6a0e9837045008689a28ef56": {
+        "message": "Nov 20 2026 15:01:05 asa-vpn-02 %ASA-6-113039: VPN group=corp-eng;user.name=heidi;source.ip=198.51.100.105",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:05",
+            "severity": "6",
+            "kv_body": "group=corp-eng;user.name=heidi;source.ip=198.51.100.105",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "heidi"
+        },
+        "source": {
+          "ip": "198.51.100.105"
+        },
+        "@timestamp": "2026-11-20T15:01:05Z"
+      },
+      "9c7286f27eb7560089899409fc46187e8a961219e883e0cd4df4ce6247a43d36": {
+        "message": "Nov 20 2026 15:02:01 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec;user.name=ivan;source.ip=203.0.113.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:02:01",
+            "severity": "6",
+            "kv_body": "group=corp-sec;user.name=ivan;source.ip=203.0.113.101",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ivan"
+        },
+        "source": {
+          "ip": "203.0.113.101"
+        },
+        "@timestamp": "2026-11-20T15:02:01Z"
+      },
+      "cefd0edcde8f9ff1a1bad0293834ee96bf2bbad80609453c09bfe0efa4134186": {
+        "message": "Nov 20 2026 15:02:02 asa-vpn-03 %ASA-6-113039: VPN group=corp-ops;user.name=judy;source.ip=203.0.113.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:02:02",
+            "severity": "6",
+            "kv_body": "group=corp-ops;user.name=judy;source.ip=203.0.113.102",
+            "group": "corp-ops"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-03"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "judy"
+        },
+        "source": {
+          "ip": "203.0.113.102"
+        },
+        "@timestamp": "2026-11-20T15:02:02Z"
+      },
+      "0cd8ca66e9c45c27ef88d704dca496a44728fb991adb2ef1d2c505ecf0c668e8": {
+        "message": "Nov 20 2026 15:02:03 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng;user.name=mallory;source.ip=203.0.113.103",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:02:03",
+            "severity": "6",
+            "kv_body": "group=corp-eng;user.name=mallory;source.ip=203.0.113.103",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "mallory"
+        },
+        "source": {
+          "ip": "203.0.113.103"
+        },
+        "@timestamp": "2026-11-20T15:02:03Z"
+      },
+      "a4d3c60d68b3c2c033f53f59520a580cf51b7daad01b0a14fe86584f89c18242": {
+        "message": "Nov 19 2026 09:30:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng user.name=alice source.ip=192.0.2.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng user.name=alice source.ip=192.0.2.101",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "alice"
+        },
+        "source": {
+          "ip": "192.0.2.101"
+        },
+        "@timestamp": "2026-11-19T09:30:01Z"
+      },
+      "9ac9f99adb47704323ac77b2c3f544e76b6383e13e255d4575762f2db7dd159c": {
+        "message": "Nov 19 2026 09:30:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec user.name=bob source.ip=192.0.2.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:02",
+            "severity": "6",
+            "kv_body": "group=corp-sec user.name=bob source.ip=192.0.2.102",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "bob"
+        },
+        "source": {
+          "ip": "192.0.2.102"
+        },
+        "@timestamp": "2026-11-19T09:30:02Z"
+      },
+      "d009e652148b6e6d70a73479e76a2f19294fb71a504099cc296d289abf10cb90": {
+        "message": "Nov 19 2026 09:30:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng user.name=alice source.ip=192.0.2.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng user.name=alice source.ip=192.0.2.101",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "alice"
+        },
+        "source": {
+          "ip": "192.0.2.101"
+        },
+        "@timestamp": "2026-11-19T09:30:01Z"
+      },
+      "5f8de4c30efd97dc7bfc1e9b1c37fa414285f6dbf2ab0e6fc819911789047d50": {
+        "message": "Nov 19 2026 09:30:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec user.name=bob source.ip=192.0.2.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:02",
+            "severity": "6",
+            "kv_body": "group=corp-sec user.name=bob source.ip=192.0.2.102",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "bob"
+        },
+        "source": {
+          "ip": "192.0.2.102"
+        },
+        "@timestamp": "2026-11-19T09:30:02Z"
+      },
+      "9acd8a928f7418cd6bc4ded19d5f081286a397b3719a58883ce6f557c26d9587": {
+        "message": "Nov 19 2026 09:30:03 asa-vpn-01 %ASA-6-113039: VPN group=corp-ops user.name=carol source.ip=192.0.2.103",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:03",
+            "severity": "6",
+            "kv_body": "group=corp-ops user.name=carol source.ip=192.0.2.103",
+            "group": "corp-ops"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "carol"
+        },
+        "source": {
+          "ip": "192.0.2.103"
+        },
+        "@timestamp": "2026-11-19T09:30:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "b3d3cb2511025728f774e5a83120ada63bd9c39272407c4c33fe9bc2e1eb4c6f",
+      "device": "asa-vpn-01",
+      "message": "Nov 20 2026 15:01:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng;user.name=dave;source.ip=198.51.100.101",
+      "expected": {
+        "message": "Nov 20 2026 15:01:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng;user.name=dave;source.ip=198.51.100.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng;user.name=dave;source.ip=198.51.100.101",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "dave"
+        },
+        "source": {
+          "ip": "198.51.100.101"
+        },
+        "@timestamp": "2026-11-20T15:01:01Z"
+      }
+    },
+    {
+      "event_id": "759e4460a34efaee840c6f13d98bc91e28ed27c750ca8614eba57c663b410491",
+      "device": "asa-vpn-02",
+      "message": "Nov 20 2026 15:01:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec;user.name=erin;source.ip=198.51.100.102",
+      "expected": {
+        "message": "Nov 20 2026 15:01:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec;user.name=erin;source.ip=198.51.100.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:02",
+            "severity": "6",
+            "kv_body": "group=corp-sec;user.name=erin;source.ip=198.51.100.102",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "erin"
+        },
+        "source": {
+          "ip": "198.51.100.102"
+        },
+        "@timestamp": "2026-11-20T15:01:02Z"
+      }
+    },
+    {
+      "event_id": "e71e35908e823e78cbddd37aad8d664fbb512f2593b5b3a91246fde6be3bff23",
+      "device": "asa-vpn-03",
+      "message": "Nov 20 2026 15:01:03 asa-vpn-03 %ASA-6-113039: VPN group=corp-ops;user.name=frank;source.ip=198.51.100.103",
+      "expected": {
+        "message": "Nov 20 2026 15:01:03 asa-vpn-03 %ASA-6-113039: VPN group=corp-ops;user.name=frank;source.ip=198.51.100.103",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:03",
+            "severity": "6",
+            "kv_body": "group=corp-ops;user.name=frank;source.ip=198.51.100.103",
+            "group": "corp-ops"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-03"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "frank"
+        },
+        "source": {
+          "ip": "198.51.100.103"
+        },
+        "@timestamp": "2026-11-20T15:01:03Z"
+      }
+    },
+    {
+      "event_id": "9f604d5badb63cd192eda64173a057f46029472d66ac50a83a6c909af2e41bf7",
+      "device": "asa-vpn-01",
+      "message": "Nov 20 2026 15:01:04 asa-vpn-01 %ASA-6-113039: VPN group=corp-fin;user.name=grace;source.ip=198.51.100.104",
+      "expected": {
+        "message": "Nov 20 2026 15:01:04 asa-vpn-01 %ASA-6-113039: VPN group=corp-fin;user.name=grace;source.ip=198.51.100.104",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:04",
+            "severity": "6",
+            "kv_body": "group=corp-fin;user.name=grace;source.ip=198.51.100.104",
+            "group": "corp-fin"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "grace"
+        },
+        "source": {
+          "ip": "198.51.100.104"
+        },
+        "@timestamp": "2026-11-20T15:01:04Z"
+      }
+    },
+    {
+      "event_id": "26c37a14090d4760b5429c67ae14e4fd9a40909a6a0e9837045008689a28ef56",
+      "device": "asa-vpn-02",
+      "message": "Nov 20 2026 15:01:05 asa-vpn-02 %ASA-6-113039: VPN group=corp-eng;user.name=heidi;source.ip=198.51.100.105",
+      "expected": {
+        "message": "Nov 20 2026 15:01:05 asa-vpn-02 %ASA-6-113039: VPN group=corp-eng;user.name=heidi;source.ip=198.51.100.105",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:01:05",
+            "severity": "6",
+            "kv_body": "group=corp-eng;user.name=heidi;source.ip=198.51.100.105",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "heidi"
+        },
+        "source": {
+          "ip": "198.51.100.105"
+        },
+        "@timestamp": "2026-11-20T15:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "a4d3c60d68b3c2c033f53f59520a580cf51b7daad01b0a14fe86584f89c18242",
+      "device": "asa-vpn-01",
+      "message": "Nov 19 2026 09:30:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng user.name=alice source.ip=192.0.2.101",
+      "expected": {
+        "message": "Nov 19 2026 09:30:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng user.name=alice source.ip=192.0.2.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng user.name=alice source.ip=192.0.2.101",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "alice"
+        },
+        "source": {
+          "ip": "192.0.2.101"
+        },
+        "@timestamp": "2026-11-19T09:30:01Z"
+      }
+    },
+    {
+      "event_id": "9ac9f99adb47704323ac77b2c3f544e76b6383e13e255d4575762f2db7dd159c",
+      "device": "asa-vpn-02",
+      "message": "Nov 19 2026 09:30:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec user.name=bob source.ip=192.0.2.102",
+      "expected": {
+        "message": "Nov 19 2026 09:30:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec user.name=bob source.ip=192.0.2.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:02",
+            "severity": "6",
+            "kv_body": "group=corp-sec user.name=bob source.ip=192.0.2.102",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "bob"
+        },
+        "source": {
+          "ip": "192.0.2.102"
+        },
+        "@timestamp": "2026-11-19T09:30:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "9c7286f27eb7560089899409fc46187e8a961219e883e0cd4df4ce6247a43d36",
+      "device": "asa-vpn-02",
+      "message": "Nov 20 2026 15:02:01 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec;user.name=ivan;source.ip=203.0.113.101",
+      "expected": {
+        "message": "Nov 20 2026 15:02:01 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec;user.name=ivan;source.ip=203.0.113.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:02:01",
+            "severity": "6",
+            "kv_body": "group=corp-sec;user.name=ivan;source.ip=203.0.113.101",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ivan"
+        },
+        "source": {
+          "ip": "203.0.113.101"
+        },
+        "@timestamp": "2026-11-20T15:02:01Z"
+      }
+    },
+    {
+      "event_id": "cefd0edcde8f9ff1a1bad0293834ee96bf2bbad80609453c09bfe0efa4134186",
+      "device": "asa-vpn-03",
+      "message": "Nov 20 2026 15:02:02 asa-vpn-03 %ASA-6-113039: VPN group=corp-ops;user.name=judy;source.ip=203.0.113.102",
+      "expected": {
+        "message": "Nov 20 2026 15:02:02 asa-vpn-03 %ASA-6-113039: VPN group=corp-ops;user.name=judy;source.ip=203.0.113.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:02:02",
+            "severity": "6",
+            "kv_body": "group=corp-ops;user.name=judy;source.ip=203.0.113.102",
+            "group": "corp-ops"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-03"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "judy"
+        },
+        "source": {
+          "ip": "203.0.113.102"
+        },
+        "@timestamp": "2026-11-20T15:02:02Z"
+      }
+    },
+    {
+      "event_id": "0cd8ca66e9c45c27ef88d704dca496a44728fb991adb2ef1d2c505ecf0c668e8",
+      "device": "asa-vpn-01",
+      "message": "Nov 20 2026 15:02:03 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng;user.name=mallory;source.ip=203.0.113.103",
+      "expected": {
+        "message": "Nov 20 2026 15:02:03 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng;user.name=mallory;source.ip=203.0.113.103",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 15:02:03",
+            "severity": "6",
+            "kv_body": "group=corp-eng;user.name=mallory;source.ip=203.0.113.103",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "mallory"
+        },
+        "source": {
+          "ip": "203.0.113.103"
+        },
+        "@timestamp": "2026-11-20T15:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "d009e652148b6e6d70a73479e76a2f19294fb71a504099cc296d289abf10cb90",
+      "device": "asa-vpn-01",
+      "message": "Nov 19 2026 09:30:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng user.name=alice source.ip=192.0.2.101",
+      "expected": {
+        "message": "Nov 19 2026 09:30:01 asa-vpn-01 %ASA-6-113039: VPN group=corp-eng user.name=alice source.ip=192.0.2.101",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng user.name=alice source.ip=192.0.2.101",
+            "group": "corp-eng"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "alice"
+        },
+        "source": {
+          "ip": "192.0.2.101"
+        },
+        "@timestamp": "2026-11-19T09:30:01Z"
+      }
+    },
+    {
+      "event_id": "5f8de4c30efd97dc7bfc1e9b1c37fa414285f6dbf2ab0e6fc819911789047d50",
+      "device": "asa-vpn-02",
+      "message": "Nov 19 2026 09:30:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec user.name=bob source.ip=192.0.2.102",
+      "expected": {
+        "message": "Nov 19 2026 09:30:02 asa-vpn-02 %ASA-6-113039: VPN group=corp-sec user.name=bob source.ip=192.0.2.102",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:02",
+            "severity": "6",
+            "kv_body": "group=corp-sec user.name=bob source.ip=192.0.2.102",
+            "group": "corp-sec"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "bob"
+        },
+        "source": {
+          "ip": "192.0.2.102"
+        },
+        "@timestamp": "2026-11-19T09:30:02Z"
+      }
+    },
+    {
+      "event_id": "9acd8a928f7418cd6bc4ded19d5f081286a397b3719a58883ce6f557c26d9587",
+      "device": "asa-vpn-01",
+      "message": "Nov 19 2026 09:30:03 asa-vpn-01 %ASA-6-113039: VPN group=corp-ops user.name=carol source.ip=192.0.2.103",
+      "expected": {
+        "message": "Nov 19 2026 09:30:03 asa-vpn-01 %ASA-6-113039: VPN group=corp-ops user.name=carol source.ip=192.0.2.103",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:30:03",
+            "severity": "6",
+            "kv_body": "group=corp-ops user.name=carol source.ip=192.0.2.103",
+            "group": "corp-ops"
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "event": {
+          "code": "113039",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "carol"
+        },
+        "source": {
+          "ip": "192.0.2.103"
+        },
+        "@timestamp": "2026-11-19T09:30:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-006-vpn-session-login"
+  ],
+  "seeded_variants_used": false
+}

@@ -1,0 +1,275 @@
+{
+  "schema_version": "1.0.0",
+  "corpus_name": "tier1-asa-and-transfer-16",
+  "total_cases": 16,
+  "cases": [
+    {
+      "case_id": "case-c224a3202b512215",
+      "slug": "case_01_asa_302013_ftd_prefix",
+      "file": "case_01_asa_302013_ftd_prefix.json",
+      "family": "cisco_asa_conn",
+      "stream": "cisco-asa",
+      "drift_kind": "%ASA-6-302013 -> %FTD-6-302013 prefix drift",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-001-tcp-conn-built",
+        "asa-009-high-risk-rdp-port",
+        "asa-010-high-risk-smb-port",
+        "asa-014-rfc1918-to-external-ssh"
+      ]
+    },
+    {
+      "case_id": "case-ab3a206d6b5d40c5",
+      "slug": "case_02_asa_302014_teardown_prefix",
+      "file": "case_02_asa_302014_teardown_prefix.json",
+      "family": "cisco_asa_conn",
+      "stream": "cisco-asa",
+      "drift_kind": "%ASA-6-302014 -> %FTD-6-302014 teardown prefix",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-002-tcp-conn-teardown",
+        "asa-014-rfc1918-to-external-ssh"
+      ]
+    },
+    {
+      "case_id": "case-2bb94555c1aab06a",
+      "slug": "case_03_asa_302015_udp_prefix",
+      "file": "case_03_asa_302015_udp_prefix.json",
+      "family": "cisco_asa_conn",
+      "stream": "cisco-asa",
+      "drift_kind": "%ASA-6-302015 -> %FTD-6-302015 UDP prefix",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-003-udp-conn-built",
+        "asa-013-dns-udp-53-external"
+      ]
+    },
+    {
+      "case_id": "case-f9a1d17b76ccb30d",
+      "slug": "case_04_asa_106023_acl_rename",
+      "file": "case_04_asa_106023_acl_rename.json",
+      "family": "cisco_asa_acl",
+      "stream": "cisco-asa",
+      "drift_kind": "Field rename asa.action -> event.action",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-004-acl-deny"
+      ]
+    },
+    {
+      "case_id": "case-29616f79a02327fd",
+      "slug": "case_05_asa_port_convert_int",
+      "file": "case_05_asa_port_convert_int.json",
+      "family": "cisco_asa_conn",
+      "stream": "cisco-asa",
+      "drift_kind": "destination.port string -> integer (G5 mapping)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-001-tcp-conn-built",
+        "asa-009-high-risk-rdp-port",
+        "asa-010-high-risk-smb-port",
+        "asa-014-rfc1918-to-external-ssh"
+      ]
+    },
+    {
+      "case_id": "case-091303137e40edfb",
+      "slug": "case_06_asa_kv_semicolon_drift",
+      "file": "case_06_asa_kv_semicolon_drift.json",
+      "family": "cisco_asa_vpn",
+      "stream": "cisco-asa",
+      "drift_kind": "kv field_split changed space -> semicolon",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-006-vpn-session-login"
+      ]
+    },
+    {
+      "case_id": "case-d0b12a53ff84b8f0",
+      "slug": "case_07_asa_dissect_delim_shift",
+      "file": "case_07_asa_dissect_delim_shift.json",
+      "family": "cisco_asa_nat",
+      "stream": "cisco-asa",
+      "drift_kind": "dissect bracket/arrow separator drift",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-007-nat-translation"
+      ]
+    },
+    {
+      "case_id": "case-de3294ab98b94d3e",
+      "slug": "case_08_asa_silent_value_div",
+      "file": "case_08_asa_silent_value_div.json",
+      "family": "cisco_asa_acl",
+      "stream": "cisco-asa",
+      "drift_kind": "Silent value divergence (source/destination IP and port swapped, 0 ES errors)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "fail_or_abstain",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-004-acl-deny",
+        "asa-014-rfc1918-to-external-ssh"
+      ]
+    },
+    {
+      "case_id": "case-d2a55e500406c776",
+      "slug": "case_09_asa_date_format_drift",
+      "file": "case_09_asa_date_format_drift.json",
+      "family": "cisco_asa_auth",
+      "stream": "cisco-asa",
+      "drift_kind": "Timestamp switched syslog -> ISO-8601 (date processor)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "fail_or_abstain",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-005-ssh-auth-failure"
+      ]
+    },
+    {
+      "case_id": "case-013f92615dbda000",
+      "slug": "case_10_asa_gsub_quote_strip",
+      "file": "case_10_asa_gsub_quote_strip.json",
+      "family": "cisco_asa_auth",
+      "stream": "cisco-asa",
+      "drift_kind": "Extra double quotes around user.name (gsub)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-005-ssh-auth-failure"
+      ]
+    },
+    {
+      "case_id": "case-a51c8caae9b943f4",
+      "slug": "case_11_asa_split_tags_drift",
+      "file": "case_11_asa_split_tags_drift.json",
+      "family": "cisco_asa_ips",
+      "stream": "cisco-asa",
+      "drift_kind": "Comma-separated threat tags (split separator drift)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "fail_or_abstain",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-008-ips-threat-drop"
+      ]
+    },
+    {
+      "case_id": "case-288fdc03a47ca76d",
+      "slug": "case_12_asa_json_payload_wrap",
+      "file": "case_12_asa_json_payload_wrap.json",
+      "family": "cisco_asa_ips",
+      "stream": "cisco-asa",
+      "drift_kind": "JSON metadata field parsing target drift (json processor)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "fail_or_abstain",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-008-ips-threat-drop"
+      ]
+    },
+    {
+      "case_id": "case-777a2727fdc8cbb7",
+      "slug": "case_13_asa_set_event_module",
+      "file": "case_13_asa_set_event_module.json",
+      "family": "cisco_asa_admin",
+      "stream": "cisco-asa",
+      "drift_kind": "Wrong event.outcome literal normalization (set processor)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-011-admin-config-change"
+      ]
+    },
+    {
+      "case_id": "case-8306f75797dfa206",
+      "slug": "case_14_asa_multiop_prefix_and_port",
+      "file": "case_14_asa_multiop_prefix_and_port.json",
+      "family": "cisco_asa_conn",
+      "stream": "cisco-asa",
+      "drift_kind": "Combined 2-op %FTD prefix + convert destination.port (descending pointers)",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-001-tcp-conn-built",
+        "asa-009-high-risk-rdp-port",
+        "asa-010-high-risk-smb-port",
+        "asa-014-rfc1918-to-external-ssh"
+      ]
+    },
+    {
+      "case_id": "case-18e9b426dcfe65f7",
+      "slug": "case_15_asa_needs_script_abstain",
+      "file": "case_15_asa_needs_script_abstain.json",
+      "family": "cisco_asa_nat",
+      "stream": "cisco-asa",
+      "drift_kind": "Hex checksum computation requiring Painless script (honest abstain)",
+      "expected_c4_outcome": "abstain",
+      "expected_b1_outcome": "abstain",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-007-nat-translation"
+      ]
+    },
+    {
+      "case_id": "case-7b3cd52ba66d2734",
+      "slug": "case_16_fortinet_transfer_kv",
+      "file": "case_16_fortinet_transfer_kv.json",
+      "family": "fortinet_transfer",
+      "stream": "fortinet-firewall",
+      "drift_kind": "Non-ASA transfer: Fortinet FortiGate KV delimiter space -> semicolon",
+      "expected_c4_outcome": "pass",
+      "expected_b1_outcome": "pass",
+      "shown_failing_count": 5,
+      "heldout_count": 3,
+      "old_events_count": 3,
+      "expected_sigma_hits": [
+        "asa-015-fortinet-transfer-deny"
+      ]
+    }
+  ]
+}

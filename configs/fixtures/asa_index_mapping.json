@@ -1,0 +1,139 @@
+{
+  "dynamic": "strict",
+  "properties": {
+    "@timestamp": { "type": "date" },
+    "message": { "type": "text" },
+    "event": {
+      "dynamic": "strict",
+      "properties": {
+        "code": { "type": "keyword" },
+        "action": { "type": "keyword" },
+        "outcome": { "type": "keyword" },
+        "module": { "type": "keyword" },
+        "kind": { "type": "keyword" },
+        "category": { "type": "keyword" },
+        "original": { "type": "keyword" },
+        "severity": { "type": "integer" }
+      }
+    },
+    "source": {
+      "dynamic": "strict",
+      "properties": {
+        "ip": { "type": "ip" },
+        "port": { "type": "integer" },
+        "nat": {
+          "dynamic": "strict",
+          "properties": {
+            "ip": { "type": "ip" },
+            "port": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "destination": {
+      "dynamic": "strict",
+      "properties": {
+        "ip": { "type": "ip" },
+        "port": { "type": "integer" },
+        "nat": {
+          "dynamic": "strict",
+          "properties": {
+            "ip": { "type": "ip" },
+            "port": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "network": {
+      "dynamic": "strict",
+      "properties": {
+        "transport": { "type": "keyword" },
+        "direction": { "type": "keyword" },
+        "protocol": { "type": "keyword" },
+        "bytes": { "type": "long" },
+        "connection_id": { "type": "keyword" }
+      }
+    },
+    "user": {
+      "dynamic": "strict",
+      "properties": {
+        "name": { "type": "keyword" }
+      }
+    },
+    "observer": {
+      "dynamic": "strict",
+      "properties": {
+        "hostname": { "type": "keyword" },
+        "vendor": { "type": "keyword" }
+      }
+    },
+    "threat": {
+      "dynamic": "strict",
+      "properties": {
+        "indicator": {
+          "dynamic": "strict",
+          "properties": {
+            "type": { "type": "keyword" },
+            "description": { "type": "keyword" }
+          }
+        }
+      }
+    },
+    "cisco": {
+      "dynamic": "strict",
+      "properties": {
+        "asa": {
+          "dynamic": "strict",
+          "properties": {
+            "timestamp": { "type": "keyword" },
+            "severity": { "type": "keyword" },
+            "interface": {
+              "dynamic": "strict",
+              "properties": {
+                "in": { "type": "keyword" },
+                "out": { "type": "keyword" }
+              }
+            },
+            "kv_body": { "type": "keyword" },
+            "nat_body": { "type": "keyword" },
+            "tags_raw": { "type": "keyword" },
+            "tags": { "type": "keyword" },
+            "payload": { "type": "keyword" },
+            "parsed": {
+              "dynamic": "strict",
+              "properties": {
+                "action": { "type": "keyword" },
+                "signature": { "type": "keyword" },
+                "severity": { "type": "integer" }
+              }
+            },
+            "reason": { "type": "keyword" },
+            "command": { "type": "keyword" },
+            "group": { "type": "keyword" },
+            "checksum_hex": { "type": "keyword" }
+          }
+        }
+      }
+    },
+    "fortinet": {
+      "dynamic": "strict",
+      "properties": {
+        "firewall": {
+          "dynamic": "strict",
+          "properties": {
+            "devname": { "type": "keyword" },
+            "logid": { "type": "keyword" },
+            "type": { "type": "keyword" },
+            "proto": { "type": "keyword" },
+            "msg": { "type": "keyword" },
+            "srcip": { "type": "keyword" },
+            "dstip": { "type": "keyword" },
+            "srcport": { "type": "keyword" },
+            "dstport": { "type": "keyword" },
+            "action": { "type": "keyword" }
+          }
+        }
+      }
+    }
+  }
+}

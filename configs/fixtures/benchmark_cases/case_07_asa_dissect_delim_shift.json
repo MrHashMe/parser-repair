@@ -1,0 +1,1210 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-d0b12a53ff84b8f0",
+  "slug": "case_07_asa_dissect_delim_shift",
+  "family": "cisco_asa_nat",
+  "drift_kind": "dissect bracket/arrow separator drift",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 305011 NAT translation dissect pipeline",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built dynamic %{WORD:network.transport} translation %{GREEDYDATA:cisco.asa.nat_body}"
+          ],
+          "if": "ctx.message.contains('305011')",
+          "tag": "asa_305011_grok"
+        }
+      },
+      {
+        "dissect": {
+          "field": "cisco.asa.nat_body",
+          "pattern": "from %{source.ip} to %{source.nat.ip}",
+          "if": "ctx.event?.code == '305011'",
+          "tag": "asa_305011_dissect"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.event?.code == '305011'",
+          "tag": "asa_305011_date"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:86d9750a46079fe6ee07b3dd84ad44e3c24b54a4385dd63255f5ad5482e0788f",
+  "incident_sha256": "sha256:eb1898296fa9f9791d6e4faf77462aa7352256a217455e9ed82c6393b1b97f75",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:a99ec0291dcd314e908d3589378a4c80a6d17e67d756235a64fb579767dc941a",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "source.ip",
+      "source.nat.ip"
+    ],
+    "expected_by_event_id": {
+      "b3f457015203128c2826454e7a5ecfbd8dfa86f97b44ec4bad6fc7f23a7e8856": {
+        "message": "Nov 20 2026 16:01:01 asa-nat-01 %ASA-6-305011: Built dynamic TCP translation [192.168.30.10] => [203.0.113.110]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:01",
+            "severity": "6",
+            "nat_body": "[192.168.30.10] => [203.0.113.110]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.10",
+          "nat": {
+            "ip": "203.0.113.110"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:01Z"
+      },
+      "954da1a2cc299d16786be2736b1820587531c85fab61b226cf59f3e82865edbe": {
+        "message": "Nov 20 2026 16:01:02 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.11] => [203.0.113.111]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:02",
+            "severity": "6",
+            "nat_body": "[192.168.30.11] => [203.0.113.111]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.11",
+          "nat": {
+            "ip": "203.0.113.111"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:02Z"
+      },
+      "e145dc42ea34d66eddaad053eeb1b8788fdb5ef17cb69b45d44b14f9363463b3": {
+        "message": "Nov 20 2026 16:01:03 asa-nat-03 %ASA-6-305011: Built dynamic TCP translation [192.168.30.12] => [203.0.113.112]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:03",
+            "severity": "6",
+            "nat_body": "[192.168.30.12] => [203.0.113.112]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.12",
+          "nat": {
+            "ip": "203.0.113.112"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:03Z"
+      },
+      "5021b067cfc2892672152393ff077e7be432aac519e53291d673a9a29d10ad7d": {
+        "message": "Nov 20 2026 16:01:04 asa-nat-01 %ASA-6-305011: Built dynamic UDP translation [192.168.30.13] => [203.0.113.113]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:04",
+            "severity": "6",
+            "nat_body": "[192.168.30.13] => [203.0.113.113]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-01"
+        },
+        "network": {
+          "transport": "UDP"
+        },
+        "source": {
+          "ip": "192.168.30.13",
+          "nat": {
+            "ip": "203.0.113.113"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:04Z"
+      },
+      "92cc6733df7c7d9848b73bfefe9dc8f2a4746b587ac565e843b8965092761e52": {
+        "message": "Nov 20 2026 16:01:05 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.14] => [203.0.113.114]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:05",
+            "severity": "6",
+            "nat_body": "[192.168.30.14] => [203.0.113.114]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.14",
+          "nat": {
+            "ip": "203.0.113.114"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:05Z"
+      },
+      "d5d8739818dd41a96b29c5df2a371f6722589ee0d00ca45e461ae431a518d10f": {
+        "message": "Nov 20 2026 16:02:01 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.20] => [203.0.113.120]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:02:01",
+            "severity": "6",
+            "nat_body": "[192.168.30.20] => [203.0.113.120]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.20",
+          "nat": {
+            "ip": "203.0.113.120"
+          }
+        },
+        "@timestamp": "2026-11-20T16:02:01Z"
+      },
+      "676acbaf8c49c2a27e9ce9625f4edaccd116c89b2171663778d27ac37e68ec16": {
+        "message": "Nov 20 2026 16:02:02 asa-nat-03 %ASA-6-305011: Built dynamic TCP translation [192.168.30.21] => [203.0.113.121]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:02:02",
+            "severity": "6",
+            "nat_body": "[192.168.30.21] => [203.0.113.121]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.21",
+          "nat": {
+            "ip": "203.0.113.121"
+          }
+        },
+        "@timestamp": "2026-11-20T16:02:02Z"
+      },
+      "182d58c05d82d52e7ab6000b61e0488d184e076f6ba4e8f8cac1dfdc2b5574d8": {
+        "message": "Nov 20 2026 16:02:03 asa-nat-01 %ASA-6-305011: Built dynamic TCP translation [192.168.30.22] => [203.0.113.122]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:02:03",
+            "severity": "6",
+            "nat_body": "[192.168.30.22] => [203.0.113.122]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.22",
+          "nat": {
+            "ip": "203.0.113.122"
+          }
+        },
+        "@timestamp": "2026-11-20T16:02:03Z"
+      },
+      "c16f2ebea039bfc7ea8776bab424704c7b0119f146d2d06f1750f783312d4009": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "f60b053002eb728efdf2b062a5e4a3b78d88d2bfff31d927ed92a8c45017e614": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      },
+      "a78341c75634e58bab41009b5dd61358207eec50d0259c0c99f0e7e7cbfcbaa1": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "90a3dd18d5516247dbe7f8ac524555ecf3873d8ed2291ee6f57fdfab6964d384": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      },
+      "8572186ed11d31fc3cbafad099b13033180b1d171ca12e2f26541d35333af33a": {
+        "message": "Nov 19 2026 08:12:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "b3f457015203128c2826454e7a5ecfbd8dfa86f97b44ec4bad6fc7f23a7e8856",
+      "device": "asa-nat-01",
+      "message": "Nov 20 2026 16:01:01 asa-nat-01 %ASA-6-305011: Built dynamic TCP translation [192.168.30.10] => [203.0.113.110]",
+      "expected": {
+        "message": "Nov 20 2026 16:01:01 asa-nat-01 %ASA-6-305011: Built dynamic TCP translation [192.168.30.10] => [203.0.113.110]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:01",
+            "severity": "6",
+            "nat_body": "[192.168.30.10] => [203.0.113.110]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.10",
+          "nat": {
+            "ip": "203.0.113.110"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:01Z"
+      }
+    },
+    {
+      "event_id": "954da1a2cc299d16786be2736b1820587531c85fab61b226cf59f3e82865edbe",
+      "device": "asa-nat-02",
+      "message": "Nov 20 2026 16:01:02 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.11] => [203.0.113.111]",
+      "expected": {
+        "message": "Nov 20 2026 16:01:02 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.11] => [203.0.113.111]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:02",
+            "severity": "6",
+            "nat_body": "[192.168.30.11] => [203.0.113.111]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.11",
+          "nat": {
+            "ip": "203.0.113.111"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:02Z"
+      }
+    },
+    {
+      "event_id": "e145dc42ea34d66eddaad053eeb1b8788fdb5ef17cb69b45d44b14f9363463b3",
+      "device": "asa-nat-03",
+      "message": "Nov 20 2026 16:01:03 asa-nat-03 %ASA-6-305011: Built dynamic TCP translation [192.168.30.12] => [203.0.113.112]",
+      "expected": {
+        "message": "Nov 20 2026 16:01:03 asa-nat-03 %ASA-6-305011: Built dynamic TCP translation [192.168.30.12] => [203.0.113.112]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:03",
+            "severity": "6",
+            "nat_body": "[192.168.30.12] => [203.0.113.112]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.12",
+          "nat": {
+            "ip": "203.0.113.112"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:03Z"
+      }
+    },
+    {
+      "event_id": "5021b067cfc2892672152393ff077e7be432aac519e53291d673a9a29d10ad7d",
+      "device": "asa-nat-01",
+      "message": "Nov 20 2026 16:01:04 asa-nat-01 %ASA-6-305011: Built dynamic UDP translation [192.168.30.13] => [203.0.113.113]",
+      "expected": {
+        "message": "Nov 20 2026 16:01:04 asa-nat-01 %ASA-6-305011: Built dynamic UDP translation [192.168.30.13] => [203.0.113.113]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:04",
+            "severity": "6",
+            "nat_body": "[192.168.30.13] => [203.0.113.113]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-01"
+        },
+        "network": {
+          "transport": "UDP"
+        },
+        "source": {
+          "ip": "192.168.30.13",
+          "nat": {
+            "ip": "203.0.113.113"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:04Z"
+      }
+    },
+    {
+      "event_id": "92cc6733df7c7d9848b73bfefe9dc8f2a4746b587ac565e843b8965092761e52",
+      "device": "asa-nat-02",
+      "message": "Nov 20 2026 16:01:05 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.14] => [203.0.113.114]",
+      "expected": {
+        "message": "Nov 20 2026 16:01:05 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.14] => [203.0.113.114]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:01:05",
+            "severity": "6",
+            "nat_body": "[192.168.30.14] => [203.0.113.114]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.14",
+          "nat": {
+            "ip": "203.0.113.114"
+          }
+        },
+        "@timestamp": "2026-11-20T16:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "c16f2ebea039bfc7ea8776bab424704c7b0119f146d2d06f1750f783312d4009",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "f60b053002eb728efdf2b062a5e4a3b78d88d2bfff31d927ed92a8c45017e614",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "d5d8739818dd41a96b29c5df2a371f6722589ee0d00ca45e461ae431a518d10f",
+      "device": "asa-nat-02",
+      "message": "Nov 20 2026 16:02:01 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.20] => [203.0.113.120]",
+      "expected": {
+        "message": "Nov 20 2026 16:02:01 asa-nat-02 %ASA-6-305011: Built dynamic TCP translation [192.168.30.20] => [203.0.113.120]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:02:01",
+            "severity": "6",
+            "nat_body": "[192.168.30.20] => [203.0.113.120]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.20",
+          "nat": {
+            "ip": "203.0.113.120"
+          }
+        },
+        "@timestamp": "2026-11-20T16:02:01Z"
+      }
+    },
+    {
+      "event_id": "676acbaf8c49c2a27e9ce9625f4edaccd116c89b2171663778d27ac37e68ec16",
+      "device": "asa-nat-03",
+      "message": "Nov 20 2026 16:02:02 asa-nat-03 %ASA-6-305011: Built dynamic TCP translation [192.168.30.21] => [203.0.113.121]",
+      "expected": {
+        "message": "Nov 20 2026 16:02:02 asa-nat-03 %ASA-6-305011: Built dynamic TCP translation [192.168.30.21] => [203.0.113.121]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:02:02",
+            "severity": "6",
+            "nat_body": "[192.168.30.21] => [203.0.113.121]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.21",
+          "nat": {
+            "ip": "203.0.113.121"
+          }
+        },
+        "@timestamp": "2026-11-20T16:02:02Z"
+      }
+    },
+    {
+      "event_id": "182d58c05d82d52e7ab6000b61e0488d184e076f6ba4e8f8cac1dfdc2b5574d8",
+      "device": "asa-nat-01",
+      "message": "Nov 20 2026 16:02:03 asa-nat-01 %ASA-6-305011: Built dynamic TCP translation [192.168.30.22] => [203.0.113.122]",
+      "expected": {
+        "message": "Nov 20 2026 16:02:03 asa-nat-01 %ASA-6-305011: Built dynamic TCP translation [192.168.30.22] => [203.0.113.122]",
+        "event": {
+          "module": "cisco_asa",
+          "code": "305011"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 16:02:03",
+            "severity": "6",
+            "nat_body": "[192.168.30.22] => [203.0.113.122]"
+          }
+        },
+        "observer": {
+          "hostname": "asa-nat-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.30.22",
+          "nat": {
+            "ip": "203.0.113.122"
+          }
+        },
+        "@timestamp": "2026-11-20T16:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "a78341c75634e58bab41009b5dd61358207eec50d0259c0c99f0e7e7cbfcbaa1",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "90a3dd18d5516247dbe7f8ac524555ecf3873d8ed2291ee6f57fdfab6964d384",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      }
+    },
+    {
+      "event_id": "8572186ed11d31fc3cbafad099b13033180b1d171ca12e2f26541d35333af33a",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:12:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-007-nat-translation"
+  ],
+  "seeded_variants_used": false
+}

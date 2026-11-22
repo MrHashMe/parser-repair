@@ -1,0 +1,1260 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-a51c8caae9b943f4",
+  "slug": "case_11_asa_split_tags_drift",
+  "family": "cisco_asa_ips",
+  "drift_kind": "Comma-separated threat tags (split separator drift)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 430001 IPS threat drop pipeline with drifted split separator",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: IPS %{WORD:event.action} src=%{IPV4:source.ip} dst=%{IPV4:destination.ip} tags=%{NOTSPACE:cisco.asa.tags_raw}"
+          ],
+          "if": "ctx.message.contains('430001')",
+          "tag": "asa_430001_grok"
+        }
+      },
+      {
+        "split": {
+          "field": "cisco.asa.tags_raw",
+          "target_field": "cisco.asa.tags",
+          "separator": ";",
+          "if": "ctx.event?.code == '430001'",
+          "tag": "asa_430001_split_tags"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss"
+          ],
+          "if": "ctx.event?.code == '430001'",
+          "tag": "asa_430001_date"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:9e9750f7f170a63b8a20787ac761ea1d545e077e9db7952e176b51031afbd8ee",
+  "incident_sha256": "sha256:c142645c1ed43b9ab5e4e95ffb226629bf12224899a001ffbb2f4918c0ac3069",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:605237bee2a7efb1c373c9793956675f880b03c14fbbc1770d0f74dcf2a9b820",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "event.action",
+      "cisco.asa.tags",
+      "source.ip",
+      "destination.ip"
+    ],
+    "expected_by_event_id": {
+      "e9b7b65766616a11c5da00092e748707116389799c6f2bf5992258d0038599b6": {
+        "message": "Nov 20 2026 20:01:01 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.10 dst=192.168.50.10 tags=ips,exploit,drop",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:01",
+            "severity": "4",
+            "tags_raw": "ips,exploit,drop",
+            "tags": [
+              "ips",
+              "exploit",
+              "drop"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "source": {
+          "ip": "203.0.113.10"
+        },
+        "destination": {
+          "ip": "192.168.50.10"
+        },
+        "@timestamp": "2026-11-20T20:01:01Z"
+      },
+      "89b24ca6187d3d0af4362089019b6ff28fac81588fb83cff67b99b2ef97c6283": {
+        "message": "Nov 20 2026 20:01:02 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.11 dst=192.168.50.11 tags=ips,malware,c2",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:02",
+            "severity": "4",
+            "tags_raw": "ips,malware,c2",
+            "tags": [
+              "ips",
+              "malware",
+              "c2"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "source": {
+          "ip": "203.0.113.11"
+        },
+        "destination": {
+          "ip": "192.168.50.11"
+        },
+        "@timestamp": "2026-11-20T20:01:02Z"
+      },
+      "0516044440fc92b8aa68138dcb0d98ade57a96d9f8e1992cb53bf40623f1d173": {
+        "message": "Nov 20 2026 20:01:03 asa-ips-03 %ASA-4-430001: IPS drop src=203.0.113.12 dst=192.168.50.12 tags=ips,sqli,block",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:03",
+            "severity": "4",
+            "tags_raw": "ips,sqli,block",
+            "tags": [
+              "ips",
+              "sqli",
+              "block"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-03"
+        },
+        "source": {
+          "ip": "203.0.113.12"
+        },
+        "destination": {
+          "ip": "192.168.50.12"
+        },
+        "@timestamp": "2026-11-20T20:01:03Z"
+      },
+      "d44043baf0ee21b67b13ad7a6a13315b69a952c642deb5cde72d7227ed583056": {
+        "message": "Nov 20 2026 20:01:04 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.13 dst=192.168.50.13 tags=ips,rce,high",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:04",
+            "severity": "4",
+            "tags_raw": "ips,rce,high",
+            "tags": [
+              "ips",
+              "rce",
+              "high"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "source": {
+          "ip": "203.0.113.13"
+        },
+        "destination": {
+          "ip": "192.168.50.13"
+        },
+        "@timestamp": "2026-11-20T20:01:04Z"
+      },
+      "855e3834249e9b60bd7b5a1757464cd14f88bf3c4b5b192aedcb395514bc8b35": {
+        "message": "Nov 20 2026 20:01:05 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.14 dst=192.168.50.14 tags=ips,scan,drop",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:05",
+            "severity": "4",
+            "tags_raw": "ips,scan,drop",
+            "tags": [
+              "ips",
+              "scan",
+              "drop"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "source": {
+          "ip": "203.0.113.14"
+        },
+        "destination": {
+          "ip": "192.168.50.14"
+        },
+        "@timestamp": "2026-11-20T20:01:05Z"
+      },
+      "13886036eb4ecccfc6ce79a61e1568d089895c646db5bf36d8a8adb72e8bd0fa": {
+        "message": "Nov 20 2026 20:02:01 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.20 dst=192.168.50.20 tags=ips,xss,block",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:02:01",
+            "severity": "4",
+            "tags_raw": "ips,xss,block",
+            "tags": [
+              "ips",
+              "xss",
+              "block"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "source": {
+          "ip": "203.0.113.20"
+        },
+        "destination": {
+          "ip": "192.168.50.20"
+        },
+        "@timestamp": "2026-11-20T20:02:01Z"
+      },
+      "b109e9d7df321ed97555c4b913d24c2204f4a5143cd1ba07e4c5a1335a182285": {
+        "message": "Nov 20 2026 20:02:02 asa-ips-03 %ASA-4-430001: IPS drop src=203.0.113.21 dst=192.168.50.21 tags=ips,trojan,drop",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:02:02",
+            "severity": "4",
+            "tags_raw": "ips,trojan,drop",
+            "tags": [
+              "ips",
+              "trojan",
+              "drop"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-03"
+        },
+        "source": {
+          "ip": "203.0.113.21"
+        },
+        "destination": {
+          "ip": "192.168.50.21"
+        },
+        "@timestamp": "2026-11-20T20:02:02Z"
+      },
+      "7630f164e6f6cde581e6fe949de6a53acb3f460b6c1c326d80d6e8be9a154230": {
+        "message": "Nov 20 2026 20:02:03 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.22 dst=192.168.50.22 tags=ips,shellcode,critical",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:02:03",
+            "severity": "4",
+            "tags_raw": "ips,shellcode,critical",
+            "tags": [
+              "ips",
+              "shellcode",
+              "critical"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "source": {
+          "ip": "203.0.113.22"
+        },
+        "destination": {
+          "ip": "192.168.50.22"
+        },
+        "@timestamp": "2026-11-20T20:02:03Z"
+      },
+      "3f260131b433544d8209de4a86ada776d62571fe4be8804f0f1f89bcb7d911a4": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "63c82fff5c3d074aa5d82841a3b81624bf62edd47126e384c38496cfee50aa3b": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      },
+      "c7122ff492c0b480c8b7d5fbe6c96bb95baae1135bfe11be396b860baa11f446": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "2ee193ca2f9db21794e9776f2375a0f92b968fff9041bdf5ec47387d4cb7b58b": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      },
+      "06c75f67a59e70c1c331c24c42957a69acff318792d29770e63f413b7a18eb0e": {
+        "message": "Nov 19 2026 08:12:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "e9b7b65766616a11c5da00092e748707116389799c6f2bf5992258d0038599b6",
+      "device": "asa-ips-01",
+      "message": "Nov 20 2026 20:01:01 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.10 dst=192.168.50.10 tags=ips,exploit,drop",
+      "expected": {
+        "message": "Nov 20 2026 20:01:01 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.10 dst=192.168.50.10 tags=ips,exploit,drop",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:01",
+            "severity": "4",
+            "tags_raw": "ips,exploit,drop",
+            "tags": [
+              "ips",
+              "exploit",
+              "drop"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "source": {
+          "ip": "203.0.113.10"
+        },
+        "destination": {
+          "ip": "192.168.50.10"
+        },
+        "@timestamp": "2026-11-20T20:01:01Z"
+      }
+    },
+    {
+      "event_id": "89b24ca6187d3d0af4362089019b6ff28fac81588fb83cff67b99b2ef97c6283",
+      "device": "asa-ips-02",
+      "message": "Nov 20 2026 20:01:02 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.11 dst=192.168.50.11 tags=ips,malware,c2",
+      "expected": {
+        "message": "Nov 20 2026 20:01:02 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.11 dst=192.168.50.11 tags=ips,malware,c2",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:02",
+            "severity": "4",
+            "tags_raw": "ips,malware,c2",
+            "tags": [
+              "ips",
+              "malware",
+              "c2"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "source": {
+          "ip": "203.0.113.11"
+        },
+        "destination": {
+          "ip": "192.168.50.11"
+        },
+        "@timestamp": "2026-11-20T20:01:02Z"
+      }
+    },
+    {
+      "event_id": "0516044440fc92b8aa68138dcb0d98ade57a96d9f8e1992cb53bf40623f1d173",
+      "device": "asa-ips-03",
+      "message": "Nov 20 2026 20:01:03 asa-ips-03 %ASA-4-430001: IPS drop src=203.0.113.12 dst=192.168.50.12 tags=ips,sqli,block",
+      "expected": {
+        "message": "Nov 20 2026 20:01:03 asa-ips-03 %ASA-4-430001: IPS drop src=203.0.113.12 dst=192.168.50.12 tags=ips,sqli,block",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:03",
+            "severity": "4",
+            "tags_raw": "ips,sqli,block",
+            "tags": [
+              "ips",
+              "sqli",
+              "block"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-03"
+        },
+        "source": {
+          "ip": "203.0.113.12"
+        },
+        "destination": {
+          "ip": "192.168.50.12"
+        },
+        "@timestamp": "2026-11-20T20:01:03Z"
+      }
+    },
+    {
+      "event_id": "d44043baf0ee21b67b13ad7a6a13315b69a952c642deb5cde72d7227ed583056",
+      "device": "asa-ips-01",
+      "message": "Nov 20 2026 20:01:04 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.13 dst=192.168.50.13 tags=ips,rce,high",
+      "expected": {
+        "message": "Nov 20 2026 20:01:04 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.13 dst=192.168.50.13 tags=ips,rce,high",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:04",
+            "severity": "4",
+            "tags_raw": "ips,rce,high",
+            "tags": [
+              "ips",
+              "rce",
+              "high"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "source": {
+          "ip": "203.0.113.13"
+        },
+        "destination": {
+          "ip": "192.168.50.13"
+        },
+        "@timestamp": "2026-11-20T20:01:04Z"
+      }
+    },
+    {
+      "event_id": "855e3834249e9b60bd7b5a1757464cd14f88bf3c4b5b192aedcb395514bc8b35",
+      "device": "asa-ips-02",
+      "message": "Nov 20 2026 20:01:05 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.14 dst=192.168.50.14 tags=ips,scan,drop",
+      "expected": {
+        "message": "Nov 20 2026 20:01:05 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.14 dst=192.168.50.14 tags=ips,scan,drop",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:01:05",
+            "severity": "4",
+            "tags_raw": "ips,scan,drop",
+            "tags": [
+              "ips",
+              "scan",
+              "drop"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "source": {
+          "ip": "203.0.113.14"
+        },
+        "destination": {
+          "ip": "192.168.50.14"
+        },
+        "@timestamp": "2026-11-20T20:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "3f260131b433544d8209de4a86ada776d62571fe4be8804f0f1f89bcb7d911a4",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "63c82fff5c3d074aa5d82841a3b81624bf62edd47126e384c38496cfee50aa3b",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "13886036eb4ecccfc6ce79a61e1568d089895c646db5bf36d8a8adb72e8bd0fa",
+      "device": "asa-ips-02",
+      "message": "Nov 20 2026 20:02:01 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.20 dst=192.168.50.20 tags=ips,xss,block",
+      "expected": {
+        "message": "Nov 20 2026 20:02:01 asa-ips-02 %ASA-4-430001: IPS drop src=203.0.113.20 dst=192.168.50.20 tags=ips,xss,block",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:02:01",
+            "severity": "4",
+            "tags_raw": "ips,xss,block",
+            "tags": [
+              "ips",
+              "xss",
+              "block"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "source": {
+          "ip": "203.0.113.20"
+        },
+        "destination": {
+          "ip": "192.168.50.20"
+        },
+        "@timestamp": "2026-11-20T20:02:01Z"
+      }
+    },
+    {
+      "event_id": "b109e9d7df321ed97555c4b913d24c2204f4a5143cd1ba07e4c5a1335a182285",
+      "device": "asa-ips-03",
+      "message": "Nov 20 2026 20:02:02 asa-ips-03 %ASA-4-430001: IPS drop src=203.0.113.21 dst=192.168.50.21 tags=ips,trojan,drop",
+      "expected": {
+        "message": "Nov 20 2026 20:02:02 asa-ips-03 %ASA-4-430001: IPS drop src=203.0.113.21 dst=192.168.50.21 tags=ips,trojan,drop",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:02:02",
+            "severity": "4",
+            "tags_raw": "ips,trojan,drop",
+            "tags": [
+              "ips",
+              "trojan",
+              "drop"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-03"
+        },
+        "source": {
+          "ip": "203.0.113.21"
+        },
+        "destination": {
+          "ip": "192.168.50.21"
+        },
+        "@timestamp": "2026-11-20T20:02:02Z"
+      }
+    },
+    {
+      "event_id": "7630f164e6f6cde581e6fe949de6a53acb3f460b6c1c326d80d6e8be9a154230",
+      "device": "asa-ips-01",
+      "message": "Nov 20 2026 20:02:03 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.22 dst=192.168.50.22 tags=ips,shellcode,critical",
+      "expected": {
+        "message": "Nov 20 2026 20:02:03 asa-ips-01 %ASA-4-430001: IPS drop src=203.0.113.22 dst=192.168.50.22 tags=ips,shellcode,critical",
+        "event": {
+          "module": "cisco_asa",
+          "code": "430001",
+          "action": "drop"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 20:02:03",
+            "severity": "4",
+            "tags_raw": "ips,shellcode,critical",
+            "tags": [
+              "ips",
+              "shellcode",
+              "critical"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "source": {
+          "ip": "203.0.113.22"
+        },
+        "destination": {
+          "ip": "192.168.50.22"
+        },
+        "@timestamp": "2026-11-20T20:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "c7122ff492c0b480c8b7d5fbe6c96bb95baae1135bfe11be396b860baa11f446",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "2ee193ca2f9db21794e9776f2375a0f92b968fff9041bdf5ec47387d4cb7b58b",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:02Z"
+      }
+    },
+    {
+      "event_id": "06c75f67a59e70c1c331c24c42957a69acff318792d29770e63f413b7a18eb0e",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:12:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-008-ips-threat-drop"
+  ],
+  "seeded_variants_used": false
+}

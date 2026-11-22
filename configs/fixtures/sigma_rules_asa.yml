@@ -1,0 +1,250 @@
+title: Cisco ASA TCP Connection Built (302013)
+id: asa-001-tcp-conn-built
+status: stable
+description: Detects Cisco ASA/FTD built TCP connection events (message code 302013).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "302013"
+    network.transport: "tcp"
+  condition: selection
+level: informational
+tags:
+  - attack.discovery
+---
+title: Cisco ASA TCP Connection Teardown (302014)
+id: asa-002-tcp-conn-teardown
+status: stable
+description: Detects Cisco ASA/FTD TCP connection teardown events (message code 302014).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "302014"
+  condition: selection
+level: informational
+tags:
+  - attack.command_and_control
+---
+title: Cisco ASA UDP Connection Built (302015)
+id: asa-003-udp-conn-built
+status: stable
+description: Detects Cisco ASA/FTD built UDP connection events (message code 302015).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "302015"
+    network.transport: "udp"
+  condition: selection
+level: informational
+tags:
+  - attack.command_and_control
+---
+title: Cisco ASA Access List Deny (106023)
+id: asa-004-acl-deny
+status: stable
+description: Detects denied connections enforced by Cisco ASA/FTD access control lists (106023).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "106023"
+    event.action: "deny"
+  condition: selection
+level: low
+tags:
+  - attack.initial_access
+---
+title: Cisco ASA SSH or AAA Authentication Failure (113015)
+id: asa-005-ssh-auth-failure
+status: stable
+description: Detects Cisco ASA/FTD local or AAA user authentication failure events (113015).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "113015"
+    event.outcome: "failure"
+  condition: selection
+level: medium
+tags:
+  - attack.credential_access
+  - attack.t1110
+---
+title: Cisco ASA VPN Session Login (113039)
+id: asa-006-vpn-session-login
+status: stable
+description: Detects Cisco ASA/FTD AnyConnect or IPsec VPN session establishment (113039).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "113039"
+  condition: selection
+level: informational
+tags:
+  - attack.initial_access
+  - attack.t1133
+---
+title: Cisco ASA Dynamic NAT Translation Created (305011)
+id: asa-007-nat-translation
+status: stable
+description: Detects Cisco ASA/FTD dynamic NAT translation built events (305011).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "305011"
+  condition: selection
+level: informational
+tags:
+  - attack.command_and_control
+---
+title: Cisco ASA/FTD IPS Threat Drop (430001)
+id: asa-008-ips-threat-drop
+status: stable
+description: Detects intrusion prevention threat drop events emitted by Cisco ASA/FTD (430001).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "430001"
+    event.action: "drop"
+  condition: selection
+level: high
+tags:
+  - attack.initial_access
+  - attack.t1190
+---
+title: Cisco ASA High-Risk RDP Connection Built (Port 3389)
+id: asa-009-high-risk-rdp-port
+status: stable
+description: Detects TCP connections to RDP port 3389 logged by Cisco ASA/FTD (302013).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "302013"
+    destination.port: 3389
+  condition: selection
+level: high
+tags:
+  - attack.lateral_movement
+  - attack.t1021.001
+---
+title: Cisco ASA High-Risk SMB Connection Built (Port 445)
+id: asa-010-high-risk-smb-port
+status: stable
+description: Detects TCP connections to SMB port 445 logged by Cisco ASA/FTD (302013).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "302013"
+    destination.port: 445
+  condition: selection
+level: high
+tags:
+  - attack.lateral_movement
+  - attack.t1021.002
+---
+title: Cisco ASA Administrative Configuration Change (111008)
+id: asa-011-admin-config-change
+status: stable
+description: Detects administrative command execution on Cisco ASA/FTD (111008).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "111008"
+  condition: selection
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1562.004
+---
+title: Cisco ASA Port Scan Threat Detected (733100)
+id: asa-012-port-scan-detected
+status: stable
+description: Detects Cisco ASA/FTD Threat Detection scanning alerts (733100).
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    event.code: "733100"
+  condition: selection
+level: high
+tags:
+  - attack.reconnaissance
+  - attack.t1046
+---
+title: Cisco ASA External UDP DNS Traffic (Port 53 Outside 10.0.0.0/8)
+id: asa-013-dns-udp-53-external
+status: stable
+description: Detects UDP DNS queries to destinations outside RFC1918 10.0.0.0/8.
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    destination.port: 53
+    network.transport: "udp"
+  filter_internal:
+    destination.ip|cidr: "10.0.0.0/8"
+  condition: selection and not filter_internal
+level: medium
+tags:
+  - attack.exfiltration
+  - attack.t1048
+---
+title: Cisco ASA RFC1918 Internal Host Outbound SSH (Port 22)
+id: asa-014-rfc1918-to-external-ssh
+status: stable
+description: Detects SSH traffic from 192.168.0.0/16 internal hosts to external IP addresses.
+logsource:
+  category: firewall
+  product: cisco_asa
+detection:
+  selection:
+    destination.port: 22
+    source.ip|cidr: "192.168.0.0/16"
+  filter_internal_dst:
+    destination.ip|cidr:
+      - "10.0.0.0/8"
+      - "172.16.0.0/12"
+      - "192.168.0.0/16"
+  condition: selection and not filter_internal_dst
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1021.004
+---
+title: Fortinet FortiGate Transfer Traffic Deny
+id: asa-015-fortinet-transfer-deny
+status: stable
+description: Cross-vendor transfer rule detecting denied traffic from Fortinet FortiGate firewalls.
+logsource:
+  category: firewall
+  product: fortinet
+detection:
+  selection:
+    event.module: "fortinet"
+    event.action: "deny"
+  condition: selection
+level: low
+tags:
+  - attack.initial_access

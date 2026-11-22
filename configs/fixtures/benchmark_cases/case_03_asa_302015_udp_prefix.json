@@ -1,0 +1,1293 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-2bb94555c1aab06a",
+  "slug": "case_03_asa_302015_udp_prefix",
+  "family": "cisco_asa_conn",
+  "drift_kind": "%ASA-6-302015 -> %FTD-6-302015 UDP prefix",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 302015 UDP connection built ingest pipeline",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "tag": "asa_302015_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "tag": "asa_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "udp",
+          "if": "ctx.network?.transport == 'UDP'",
+          "tag": "normalize_udp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:21c45680da449a69cb9c9cf8233c97040e4b70c809a35465d0f3461273c85663",
+  "incident_sha256": "sha256:a50c97ad9dfbd53d939655a2a2a3e5671636562c5e385734a20e2c4b812bc9e6",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:e4a53acc66c6c3c3208158a7275d0d40d5d7bf71e5a6f944f73aed1088c58bf3",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "source.ip",
+      "source.port",
+      "destination.ip",
+      "destination.port",
+      "network.transport"
+    ],
+    "expected_by_event_id": {
+      "0de952d60dfa09ea19f077258c9ce06e16b9aec5ca71102936fbe78e240836da": {
+        "message": "Nov 20 2026 12:01:01 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603001 for inside:192.168.14.10/54001 to outside:198.51.100.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603001"
+        },
+        "source": {
+          "ip": "192.168.14.10",
+          "port": 54001
+        },
+        "destination": {
+          "ip": "198.51.100.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:01Z"
+      },
+      "68e7ec956c0ed224eeb1a35a2cd49611394d9a1c6eacc86c9e7754ba0690772e": {
+        "message": "Nov 20 2026 12:01:02 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603002 for inside:192.168.14.11/54002 to outside:203.0.113.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603002"
+        },
+        "source": {
+          "ip": "192.168.14.11",
+          "port": 54002
+        },
+        "destination": {
+          "ip": "203.0.113.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:02Z"
+      },
+      "49d77e4a3cf80a026460d98cfc756934ed674d8f4e49b9e574f8c9d173c7d213": {
+        "message": "Nov 20 2026 12:01:03 asa-fw-03 %FTD-6-302015: Built outbound UDP connection 603003 for inside:192.168.14.12/54003 to outside:10.1.1.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603003"
+        },
+        "source": {
+          "ip": "192.168.14.12",
+          "port": 54003
+        },
+        "destination": {
+          "ip": "10.1.1.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:03Z"
+      },
+      "9e7b31800fc7dbbce66cd05d13d622086b3cc42dc864145f032276bdc5769f94": {
+        "message": "Nov 20 2026 12:01:04 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603004 for inside:192.168.14.13/54004 to outside:198.51.100.123/123",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:04",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603004"
+        },
+        "source": {
+          "ip": "192.168.14.13",
+          "port": 54004
+        },
+        "destination": {
+          "ip": "198.51.100.123",
+          "port": 123
+        },
+        "@timestamp": "2026-11-20T12:01:04Z"
+      },
+      "784092a1c5c3bd94cba0e6b43c0115b33133dc31e90709a874e52f27c77bee45": {
+        "message": "Nov 20 2026 12:01:05 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603005 for inside:192.168.14.14/54005 to outside:203.0.113.54/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:05",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603005"
+        },
+        "source": {
+          "ip": "192.168.14.14",
+          "port": 54005
+        },
+        "destination": {
+          "ip": "203.0.113.54",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:05Z"
+      },
+      "94cc7c1d414ae26f9ef5f350f51b2cff3eb8728586fa6c6bd3be3b5f4e73de77": {
+        "message": "Nov 20 2026 12:02:01 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603006 for inside:192.168.14.20/55001 to outside:198.51.100.55/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:02:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603006"
+        },
+        "source": {
+          "ip": "192.168.14.20",
+          "port": 55001
+        },
+        "destination": {
+          "ip": "198.51.100.55",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:02:01Z"
+      },
+      "f893eaec5cf4a23535b667f284a649463ced35409eca0d0c4df35ab48291b360": {
+        "message": "Nov 20 2026 12:02:02 asa-fw-03 %FTD-6-302015: Built outbound UDP connection 603007 for inside:192.168.14.21/55002 to outside:203.0.113.55/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:02:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603007"
+        },
+        "source": {
+          "ip": "192.168.14.21",
+          "port": 55002
+        },
+        "destination": {
+          "ip": "203.0.113.55",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:02:02Z"
+      },
+      "0ef1fc23a6177f4d01b2c3cb9f12554a03f57295ed61abf38bd1421fc184f0f3": {
+        "message": "Nov 20 2026 12:02:03 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603008 for inside:192.168.14.22/55003 to outside:10.2.2.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:02:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603008"
+        },
+        "source": {
+          "ip": "192.168.14.22",
+          "port": 55003
+        },
+        "destination": {
+          "ip": "10.2.2.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:02:03Z"
+      },
+      "a1c79e45f4d108a70d936183b61926cc1acd464b11cbf7b111cc459697a8c8d1": {
+        "message": "Nov 19 2026 09:10:01 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300001 for inside:192.168.10.10/53001 to outside:198.51.100.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "198.51.100.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:01Z"
+      },
+      "2430559a491facf1bd60f5af12ffa24be8c15a3300a1e33b2a6687983b361f79": {
+        "message": "Nov 19 2026 09:10:02 asa-fw-02 %ASA-6-302015: Built outbound UDP connection 300002 for inside:192.168.10.11/53002 to outside:10.0.0.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "10.0.0.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:02Z"
+      },
+      "608259ad3b06ae9ad5c477617132e98a0bf6635407d9a2dbedf6b2ed43d65134": {
+        "message": "Nov 19 2026 09:10:01 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300001 for inside:192.168.10.10/53001 to outside:198.51.100.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "198.51.100.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:01Z"
+      },
+      "e71917e444fca501f57cd0a5612f2e233164798a5800a586a70168174a37ab5f": {
+        "message": "Nov 19 2026 09:10:02 asa-fw-02 %ASA-6-302015: Built outbound UDP connection 300002 for inside:192.168.10.11/53002 to outside:10.0.0.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "10.0.0.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:02Z"
+      },
+      "315dab1b2af9fb5c872f4f6d93e247af6d60375763b9c82a076211f59ddb099f": {
+        "message": "Nov 19 2026 09:10:03 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300003 for inside:192.168.10.12/53003 to outside:203.0.113.123/123",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300003"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 53003
+        },
+        "destination": {
+          "ip": "203.0.113.123",
+          "port": 123
+        },
+        "@timestamp": "2026-11-19T09:10:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "0de952d60dfa09ea19f077258c9ce06e16b9aec5ca71102936fbe78e240836da",
+      "device": "asa-fw-01",
+      "message": "Nov 20 2026 12:01:01 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603001 for inside:192.168.14.10/54001 to outside:198.51.100.53/53",
+      "expected": {
+        "message": "Nov 20 2026 12:01:01 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603001 for inside:192.168.14.10/54001 to outside:198.51.100.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603001"
+        },
+        "source": {
+          "ip": "192.168.14.10",
+          "port": 54001
+        },
+        "destination": {
+          "ip": "198.51.100.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:01Z"
+      }
+    },
+    {
+      "event_id": "68e7ec956c0ed224eeb1a35a2cd49611394d9a1c6eacc86c9e7754ba0690772e",
+      "device": "asa-fw-02",
+      "message": "Nov 20 2026 12:01:02 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603002 for inside:192.168.14.11/54002 to outside:203.0.113.53/53",
+      "expected": {
+        "message": "Nov 20 2026 12:01:02 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603002 for inside:192.168.14.11/54002 to outside:203.0.113.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603002"
+        },
+        "source": {
+          "ip": "192.168.14.11",
+          "port": 54002
+        },
+        "destination": {
+          "ip": "203.0.113.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:02Z"
+      }
+    },
+    {
+      "event_id": "49d77e4a3cf80a026460d98cfc756934ed674d8f4e49b9e574f8c9d173c7d213",
+      "device": "asa-fw-03",
+      "message": "Nov 20 2026 12:01:03 asa-fw-03 %FTD-6-302015: Built outbound UDP connection 603003 for inside:192.168.14.12/54003 to outside:10.1.1.53/53",
+      "expected": {
+        "message": "Nov 20 2026 12:01:03 asa-fw-03 %FTD-6-302015: Built outbound UDP connection 603003 for inside:192.168.14.12/54003 to outside:10.1.1.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603003"
+        },
+        "source": {
+          "ip": "192.168.14.12",
+          "port": 54003
+        },
+        "destination": {
+          "ip": "10.1.1.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:03Z"
+      }
+    },
+    {
+      "event_id": "9e7b31800fc7dbbce66cd05d13d622086b3cc42dc864145f032276bdc5769f94",
+      "device": "asa-fw-01",
+      "message": "Nov 20 2026 12:01:04 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603004 for inside:192.168.14.13/54004 to outside:198.51.100.123/123",
+      "expected": {
+        "message": "Nov 20 2026 12:01:04 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603004 for inside:192.168.14.13/54004 to outside:198.51.100.123/123",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:04",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603004"
+        },
+        "source": {
+          "ip": "192.168.14.13",
+          "port": 54004
+        },
+        "destination": {
+          "ip": "198.51.100.123",
+          "port": 123
+        },
+        "@timestamp": "2026-11-20T12:01:04Z"
+      }
+    },
+    {
+      "event_id": "784092a1c5c3bd94cba0e6b43c0115b33133dc31e90709a874e52f27c77bee45",
+      "device": "asa-fw-02",
+      "message": "Nov 20 2026 12:01:05 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603005 for inside:192.168.14.14/54005 to outside:203.0.113.54/53",
+      "expected": {
+        "message": "Nov 20 2026 12:01:05 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603005 for inside:192.168.14.14/54005 to outside:203.0.113.54/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:01:05",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603005"
+        },
+        "source": {
+          "ip": "192.168.14.14",
+          "port": 54005
+        },
+        "destination": {
+          "ip": "203.0.113.54",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "a1c79e45f4d108a70d936183b61926cc1acd464b11cbf7b111cc459697a8c8d1",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 09:10:01 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300001 for inside:192.168.10.10/53001 to outside:198.51.100.53/53",
+      "expected": {
+        "message": "Nov 19 2026 09:10:01 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300001 for inside:192.168.10.10/53001 to outside:198.51.100.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "198.51.100.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:01Z"
+      }
+    },
+    {
+      "event_id": "2430559a491facf1bd60f5af12ffa24be8c15a3300a1e33b2a6687983b361f79",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 09:10:02 asa-fw-02 %ASA-6-302015: Built outbound UDP connection 300002 for inside:192.168.10.11/53002 to outside:10.0.0.53/53",
+      "expected": {
+        "message": "Nov 19 2026 09:10:02 asa-fw-02 %ASA-6-302015: Built outbound UDP connection 300002 for inside:192.168.10.11/53002 to outside:10.0.0.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "10.0.0.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "94cc7c1d414ae26f9ef5f350f51b2cff3eb8728586fa6c6bd3be3b5f4e73de77",
+      "device": "asa-fw-02",
+      "message": "Nov 20 2026 12:02:01 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603006 for inside:192.168.14.20/55001 to outside:198.51.100.55/53",
+      "expected": {
+        "message": "Nov 20 2026 12:02:01 asa-fw-02 %FTD-6-302015: Built outbound UDP connection 603006 for inside:192.168.14.20/55001 to outside:198.51.100.55/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:02:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603006"
+        },
+        "source": {
+          "ip": "192.168.14.20",
+          "port": 55001
+        },
+        "destination": {
+          "ip": "198.51.100.55",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:02:01Z"
+      }
+    },
+    {
+      "event_id": "f893eaec5cf4a23535b667f284a649463ced35409eca0d0c4df35ab48291b360",
+      "device": "asa-fw-03",
+      "message": "Nov 20 2026 12:02:02 asa-fw-03 %FTD-6-302015: Built outbound UDP connection 603007 for inside:192.168.14.21/55002 to outside:203.0.113.55/53",
+      "expected": {
+        "message": "Nov 20 2026 12:02:02 asa-fw-03 %FTD-6-302015: Built outbound UDP connection 603007 for inside:192.168.14.21/55002 to outside:203.0.113.55/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:02:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603007"
+        },
+        "source": {
+          "ip": "192.168.14.21",
+          "port": 55002
+        },
+        "destination": {
+          "ip": "203.0.113.55",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:02:02Z"
+      }
+    },
+    {
+      "event_id": "0ef1fc23a6177f4d01b2c3cb9f12554a03f57295ed61abf38bd1421fc184f0f3",
+      "device": "asa-fw-01",
+      "message": "Nov 20 2026 12:02:03 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603008 for inside:192.168.14.22/55003 to outside:10.2.2.53/53",
+      "expected": {
+        "message": "Nov 20 2026 12:02:03 asa-fw-01 %FTD-6-302015: Built outbound UDP connection 603008 for inside:192.168.14.22/55003 to outside:10.2.2.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 12:02:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "603008"
+        },
+        "source": {
+          "ip": "192.168.14.22",
+          "port": 55003
+        },
+        "destination": {
+          "ip": "10.2.2.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-20T12:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "608259ad3b06ae9ad5c477617132e98a0bf6635407d9a2dbedf6b2ed43d65134",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 09:10:01 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300001 for inside:192.168.10.10/53001 to outside:198.51.100.53/53",
+      "expected": {
+        "message": "Nov 19 2026 09:10:01 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300001 for inside:192.168.10.10/53001 to outside:198.51.100.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "198.51.100.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:01Z"
+      }
+    },
+    {
+      "event_id": "e71917e444fca501f57cd0a5612f2e233164798a5800a586a70168174a37ab5f",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 09:10:02 asa-fw-02 %ASA-6-302015: Built outbound UDP connection 300002 for inside:192.168.10.11/53002 to outside:10.0.0.53/53",
+      "expected": {
+        "message": "Nov 19 2026 09:10:02 asa-fw-02 %ASA-6-302015: Built outbound UDP connection 300002 for inside:192.168.10.11/53002 to outside:10.0.0.53/53",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "10.0.0.53",
+          "port": 53
+        },
+        "@timestamp": "2026-11-19T09:10:02Z"
+      }
+    },
+    {
+      "event_id": "315dab1b2af9fb5c872f4f6d93e247af6d60375763b9c82a076211f59ddb099f",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 09:10:03 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300003 for inside:192.168.10.12/53003 to outside:203.0.113.123/123",
+      "expected": {
+        "message": "Nov 19 2026 09:10:03 asa-fw-01 %ASA-6-302015: Built outbound UDP connection 300003 for inside:192.168.10.12/53003 to outside:203.0.113.123/123",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302015",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "udp",
+          "connection_id": "300003"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 53003
+        },
+        "destination": {
+          "ip": "203.0.113.123",
+          "port": 123
+        },
+        "@timestamp": "2026-11-19T09:10:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-003-udp-conn-built",
+    "asa-013-dns-udp-53-external"
+  ],
+  "seeded_variants_used": false
+}

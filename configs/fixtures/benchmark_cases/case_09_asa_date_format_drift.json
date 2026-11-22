@@ -1,0 +1,1039 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-d2a55e500406c776",
+  "slug": "case_09_asa_date_format_drift",
+  "family": "cisco_asa_auth",
+  "drift_kind": "Timestamp switched syslog -> ISO-8601 (date processor)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 113015 SSH auth failure pipeline with syslog-only date formats",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{DATA:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: AAA user authentication Rejected : reason = %{WORD:cisco.asa.reason} : local user = %{USERNAME:user.name} : ip = %{IPV4:source.ip}"
+          ],
+          "tag": "asa_113015_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss"
+          ],
+          "tag": "asa_113015_date"
+        }
+      },
+      {
+        "set": {
+          "field": "event.outcome",
+          "value": "failure",
+          "tag": "set_outcome_fail"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:69aff17e523d68205c9a6fa0485e3c596cbfb4538d0ff6e8467e5898cf20e120",
+  "incident_sha256": "sha256:d1db3295794192e3a0fe32b017c4a5186d41dd0f40d0d0fe6aaacc6fee9b1a7f",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:da79660adb39ccd961d75c65868fb6648556ca91a1689150896508986ad3495f",
+  "oracle": {
+    "critical_fields": [
+      "@timestamp",
+      "event.code",
+      "event.outcome",
+      "user.name",
+      "source.ip"
+    ],
+    "expected_by_event_id": {
+      "c05953a6182a1053be98ccf03640935d4180d0fd7af50a034fd5d0abfe5e7e90": {
+        "message": "2026-11-20T18:01:01Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = admin1 : ip = 198.51.100.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:01Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "admin1"
+        },
+        "source": {
+          "ip": "198.51.100.201"
+        },
+        "@timestamp": "2026-11-20T18:01:01Z"
+      },
+      "af27b740a4ff0d1ba3c0381971bf6a90d3cbf268d914d53bce964b610c2d1162": {
+        "message": "2026-11-20T18:01:02Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = admin2 : ip = 198.51.100.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:02Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "admin2"
+        },
+        "source": {
+          "ip": "198.51.100.202"
+        },
+        "@timestamp": "2026-11-20T18:01:02Z"
+      },
+      "391dedf1935ed024a6df459a25e89b1447c3fa389fe17aedb2ac31c655ecf847": {
+        "message": "2026-11-20T18:01:03Z asa-auth-03 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = root : ip = 198.51.100.203",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:03Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "root"
+        },
+        "source": {
+          "ip": "198.51.100.203"
+        },
+        "@timestamp": "2026-11-20T18:01:03Z"
+      },
+      "07e6f774c7d6fa694d946e9999428ba362ccb2754fb4ccec4b0bbb726a2409be": {
+        "message": "2026-11-20T18:01:04Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = netops : ip = 203.0.113.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:04Z",
+            "severity": "6",
+            "reason": "LockedOut"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "netops"
+        },
+        "source": {
+          "ip": "203.0.113.201"
+        },
+        "@timestamp": "2026-11-20T18:01:04Z"
+      },
+      "51c885f38728d6125283cc9bb2a318af0c04b3bd4ac8b7ca49da96f3978edefa": {
+        "message": "2026-11-20T18:01:05Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = secops : ip = 203.0.113.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:05Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "secops"
+        },
+        "source": {
+          "ip": "203.0.113.202"
+        },
+        "@timestamp": "2026-11-20T18:01:05Z"
+      },
+      "4d4f2cf5bbea529b19318d23843601859bf5b2ef0e98caa4d4b6f51daa98e63f": {
+        "message": "2026-11-20T18:02:01Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = devops : ip = 198.51.100.204",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:02:01Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "devops"
+        },
+        "source": {
+          "ip": "198.51.100.204"
+        },
+        "@timestamp": "2026-11-20T18:02:01Z"
+      },
+      "1f29b8421c6a90fa46e7131022d749344d9f0bcc13e0c5c7edd8e4f79fef69cb": {
+        "message": "2026-11-20T18:02:02Z asa-auth-03 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = auditor : ip = 203.0.113.203",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:02:02Z",
+            "severity": "6",
+            "reason": "LockedOut"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "auditor"
+        },
+        "source": {
+          "ip": "203.0.113.203"
+        },
+        "@timestamp": "2026-11-20T18:02:02Z"
+      },
+      "da36dfd24b0dfa09ce5ac44783c1a14affe105f457feb78e77d50e861bb4e7e3": {
+        "message": "2026-11-20T18:02:03Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = backup : ip = 198.51.100.205",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:02:03Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "backup"
+        },
+        "source": {
+          "ip": "198.51.100.205"
+        },
+        "@timestamp": "2026-11-20T18:02:03Z"
+      },
+      "cb9cc3e66459ca66037690bbd27a9eccbd0cd90c2986aebced63cc857809eaf0": {
+        "message": "Nov 19 2026 09:40:01 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_bak : ip = 192.0.2.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:01",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_bak"
+        },
+        "source": {
+          "ip": "192.0.2.201"
+        },
+        "@timestamp": "2026-11-19T09:40:01Z"
+      },
+      "302d4e541b79a7ba03829dae552af39717a3399d774429ae1f58b209f7d84df6": {
+        "message": "Nov 19 2026 09:40:02 asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_mon : ip = 192.0.2.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:02",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_mon"
+        },
+        "source": {
+          "ip": "192.0.2.202"
+        },
+        "@timestamp": "2026-11-19T09:40:02Z"
+      },
+      "585e23e0d520e85209bd482e060f5b8b3d64c16c40726614cbc6d00d0287e490": {
+        "message": "Nov 19 2026 09:40:01 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_bak : ip = 192.0.2.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:01",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_bak"
+        },
+        "source": {
+          "ip": "192.0.2.201"
+        },
+        "@timestamp": "2026-11-19T09:40:01Z"
+      },
+      "5c10fbcce79741a5a8db44f99690b531ee051d4e5d6ace60fc029674291bf76e": {
+        "message": "Nov 19 2026 09:40:02 asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_mon : ip = 192.0.2.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:02",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_mon"
+        },
+        "source": {
+          "ip": "192.0.2.202"
+        },
+        "@timestamp": "2026-11-19T09:40:02Z"
+      },
+      "0fbfcffd96812d3f2eee0d863404e03e9515c819767953b12f6303f16b3b3198": {
+        "message": "Nov 19 2026 09:40:03 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = svc_net : ip = 192.0.2.203",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:03",
+            "severity": "6",
+            "reason": "LockedOut"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_net"
+        },
+        "source": {
+          "ip": "192.0.2.203"
+        },
+        "@timestamp": "2026-11-19T09:40:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "c05953a6182a1053be98ccf03640935d4180d0fd7af50a034fd5d0abfe5e7e90",
+      "device": "asa-auth-01",
+      "message": "2026-11-20T18:01:01Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = admin1 : ip = 198.51.100.201",
+      "expected": {
+        "message": "2026-11-20T18:01:01Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = admin1 : ip = 198.51.100.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:01Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "admin1"
+        },
+        "source": {
+          "ip": "198.51.100.201"
+        },
+        "@timestamp": "2026-11-20T18:01:01Z"
+      }
+    },
+    {
+      "event_id": "af27b740a4ff0d1ba3c0381971bf6a90d3cbf268d914d53bce964b610c2d1162",
+      "device": "asa-auth-02",
+      "message": "2026-11-20T18:01:02Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = admin2 : ip = 198.51.100.202",
+      "expected": {
+        "message": "2026-11-20T18:01:02Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = admin2 : ip = 198.51.100.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:02Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "admin2"
+        },
+        "source": {
+          "ip": "198.51.100.202"
+        },
+        "@timestamp": "2026-11-20T18:01:02Z"
+      }
+    },
+    {
+      "event_id": "391dedf1935ed024a6df459a25e89b1447c3fa389fe17aedb2ac31c655ecf847",
+      "device": "asa-auth-03",
+      "message": "2026-11-20T18:01:03Z asa-auth-03 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = root : ip = 198.51.100.203",
+      "expected": {
+        "message": "2026-11-20T18:01:03Z asa-auth-03 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = root : ip = 198.51.100.203",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:03Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "root"
+        },
+        "source": {
+          "ip": "198.51.100.203"
+        },
+        "@timestamp": "2026-11-20T18:01:03Z"
+      }
+    },
+    {
+      "event_id": "07e6f774c7d6fa694d946e9999428ba362ccb2754fb4ccec4b0bbb726a2409be",
+      "device": "asa-auth-01",
+      "message": "2026-11-20T18:01:04Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = netops : ip = 203.0.113.201",
+      "expected": {
+        "message": "2026-11-20T18:01:04Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = netops : ip = 203.0.113.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:04Z",
+            "severity": "6",
+            "reason": "LockedOut"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "netops"
+        },
+        "source": {
+          "ip": "203.0.113.201"
+        },
+        "@timestamp": "2026-11-20T18:01:04Z"
+      }
+    },
+    {
+      "event_id": "51c885f38728d6125283cc9bb2a318af0c04b3bd4ac8b7ca49da96f3978edefa",
+      "device": "asa-auth-02",
+      "message": "2026-11-20T18:01:05Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = secops : ip = 203.0.113.202",
+      "expected": {
+        "message": "2026-11-20T18:01:05Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = secops : ip = 203.0.113.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:01:05Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "secops"
+        },
+        "source": {
+          "ip": "203.0.113.202"
+        },
+        "@timestamp": "2026-11-20T18:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "cb9cc3e66459ca66037690bbd27a9eccbd0cd90c2986aebced63cc857809eaf0",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:40:01 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_bak : ip = 192.0.2.201",
+      "expected": {
+        "message": "Nov 19 2026 09:40:01 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_bak : ip = 192.0.2.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:01",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_bak"
+        },
+        "source": {
+          "ip": "192.0.2.201"
+        },
+        "@timestamp": "2026-11-19T09:40:01Z"
+      }
+    },
+    {
+      "event_id": "302d4e541b79a7ba03829dae552af39717a3399d774429ae1f58b209f7d84df6",
+      "device": "asa-auth-02",
+      "message": "Nov 19 2026 09:40:02 asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_mon : ip = 192.0.2.202",
+      "expected": {
+        "message": "Nov 19 2026 09:40:02 asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_mon : ip = 192.0.2.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:02",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_mon"
+        },
+        "source": {
+          "ip": "192.0.2.202"
+        },
+        "@timestamp": "2026-11-19T09:40:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "4d4f2cf5bbea529b19318d23843601859bf5b2ef0e98caa4d4b6f51daa98e63f",
+      "device": "asa-auth-02",
+      "message": "2026-11-20T18:02:01Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = devops : ip = 198.51.100.204",
+      "expected": {
+        "message": "2026-11-20T18:02:01Z asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = devops : ip = 198.51.100.204",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:02:01Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "devops"
+        },
+        "source": {
+          "ip": "198.51.100.204"
+        },
+        "@timestamp": "2026-11-20T18:02:01Z"
+      }
+    },
+    {
+      "event_id": "1f29b8421c6a90fa46e7131022d749344d9f0bcc13e0c5c7edd8e4f79fef69cb",
+      "device": "asa-auth-03",
+      "message": "2026-11-20T18:02:02Z asa-auth-03 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = auditor : ip = 203.0.113.203",
+      "expected": {
+        "message": "2026-11-20T18:02:02Z asa-auth-03 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = auditor : ip = 203.0.113.203",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:02:02Z",
+            "severity": "6",
+            "reason": "LockedOut"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "auditor"
+        },
+        "source": {
+          "ip": "203.0.113.203"
+        },
+        "@timestamp": "2026-11-20T18:02:02Z"
+      }
+    },
+    {
+      "event_id": "da36dfd24b0dfa09ce5ac44783c1a14affe105f457feb78e77d50e861bb4e7e3",
+      "device": "asa-auth-01",
+      "message": "2026-11-20T18:02:03Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = backup : ip = 198.51.100.205",
+      "expected": {
+        "message": "2026-11-20T18:02:03Z asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = backup : ip = 198.51.100.205",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-20T18:02:03Z",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "backup"
+        },
+        "source": {
+          "ip": "198.51.100.205"
+        },
+        "@timestamp": "2026-11-20T18:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "585e23e0d520e85209bd482e060f5b8b3d64c16c40726614cbc6d00d0287e490",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:40:01 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_bak : ip = 192.0.2.201",
+      "expected": {
+        "message": "Nov 19 2026 09:40:01 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_bak : ip = 192.0.2.201",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:01",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_bak"
+        },
+        "source": {
+          "ip": "192.0.2.201"
+        },
+        "@timestamp": "2026-11-19T09:40:01Z"
+      }
+    },
+    {
+      "event_id": "5c10fbcce79741a5a8db44f99690b531ee051d4e5d6ace60fc029674291bf76e",
+      "device": "asa-auth-02",
+      "message": "Nov 19 2026 09:40:02 asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_mon : ip = 192.0.2.202",
+      "expected": {
+        "message": "Nov 19 2026 09:40:02 asa-auth-02 %ASA-6-113015: AAA user authentication Rejected : reason = BadPassword : local user = svc_mon : ip = 192.0.2.202",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:02",
+            "severity": "6",
+            "reason": "BadPassword"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_mon"
+        },
+        "source": {
+          "ip": "192.0.2.202"
+        },
+        "@timestamp": "2026-11-19T09:40:02Z"
+      }
+    },
+    {
+      "event_id": "0fbfcffd96812d3f2eee0d863404e03e9515c819767953b12f6303f16b3b3198",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:40:03 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = svc_net : ip = 192.0.2.203",
+      "expected": {
+        "message": "Nov 19 2026 09:40:03 asa-auth-01 %ASA-6-113015: AAA user authentication Rejected : reason = LockedOut : local user = svc_net : ip = 192.0.2.203",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:40:03",
+            "severity": "6",
+            "reason": "LockedOut"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "svc_net"
+        },
+        "source": {
+          "ip": "192.0.2.203"
+        },
+        "@timestamp": "2026-11-19T09:40:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-005-ssh-auth-failure"
+  ],
+  "seeded_variants_used": false
+}

@@ -1,0 +1,1020 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-013f92615dbda000",
+  "slug": "case_10_asa_gsub_quote_strip",
+  "family": "cisco_asa_auth",
+  "drift_kind": "Extra double quotes around user.name (gsub)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 113015 auth pipeline with single-quote-only gsub",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: AAA auth fail user=%{NOTSPACE:user.name} src=%{IPV4:source.ip}"
+          ],
+          "tag": "asa_113015_quote_grok"
+        }
+      },
+      {
+        "gsub": {
+          "field": "user.name",
+          "pattern": "'",
+          "replacement": "",
+          "tag": "asa_strip_user_quotes"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss"
+          ],
+          "tag": "asa_date"
+        }
+      },
+      {
+        "set": {
+          "field": "event.outcome",
+          "value": "failure",
+          "tag": "set_outcome_fail"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:7413766a15872b6154fad473e476adfaca522fdcf4a52229521f4cc2f5935ab5",
+  "incident_sha256": "sha256:5c9116e072cc5ee5b25bff6091071d9276efea5fdcfe2b9a8b9a4afddeef5d16",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:e4d604e78a31e74e22b9fd32a39e24d4359b92e17401e43974da0ed218e0f93d",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "event.outcome",
+      "user.name",
+      "source.ip"
+    ],
+    "expected_by_event_id": {
+      "94e31003b5482cd3a1a5e5b9dab8268ef8866af4795d164239d486e9472d742b": {
+        "message": "Nov 20 2026 19:01:01 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"ops_user1\" src=198.51.100.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ops_user1"
+        },
+        "source": {
+          "ip": "198.51.100.211"
+        },
+        "@timestamp": "2026-11-20T19:01:01Z"
+      },
+      "fac70918f038336ea91130e06ff0cb22a4d25dc730ac67ce76fff02bb79abd46": {
+        "message": "Nov 20 2026 19:01:02 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"ops_user2\" src=198.51.100.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ops_user2"
+        },
+        "source": {
+          "ip": "198.51.100.212"
+        },
+        "@timestamp": "2026-11-20T19:01:02Z"
+      },
+      "c02a4991df5b1af03944d9206be5366d44e0ec3bf85df3bdaf77a482076dbd9a": {
+        "message": "Nov 20 2026 19:01:03 asa-auth-03 %ASA-6-113015: AAA auth fail user=\"ops_user3\" src=198.51.100.213",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ops_user3"
+        },
+        "source": {
+          "ip": "198.51.100.213"
+        },
+        "@timestamp": "2026-11-20T19:01:03Z"
+      },
+      "e7d836a3657dedaeea296d5513ad5f10d043acca69964fc7af3425f7a5d7acc2": {
+        "message": "Nov 20 2026 19:01:04 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"sec_lead\" src=203.0.113.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:04",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "sec_lead"
+        },
+        "source": {
+          "ip": "203.0.113.211"
+        },
+        "@timestamp": "2026-11-20T19:01:04Z"
+      },
+      "68ee25b6f7e3e8fb2e7838e9a9f46f3493d04e98085be84330268aa23179b86b": {
+        "message": "Nov 20 2026 19:01:05 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"net_admin\" src=203.0.113.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:05",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "net_admin"
+        },
+        "source": {
+          "ip": "203.0.113.212"
+        },
+        "@timestamp": "2026-11-20T19:01:05Z"
+      },
+      "ab160c870d4bc25d4ec327169a51e9980cc0736405b237b35e358918271e8cc8": {
+        "message": "Nov 20 2026 19:02:01 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"soc_tier1\" src=198.51.100.214",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:02:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "soc_tier1"
+        },
+        "source": {
+          "ip": "198.51.100.214"
+        },
+        "@timestamp": "2026-11-20T19:02:01Z"
+      },
+      "bdc154f543f23f2858b4864b31b271079c042624b52140fe5ab0257a7dfa9720": {
+        "message": "Nov 20 2026 19:02:02 asa-auth-03 %ASA-6-113015: AAA auth fail user=\"soc_tier2\" src=203.0.113.213",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:02:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "soc_tier2"
+        },
+        "source": {
+          "ip": "203.0.113.213"
+        },
+        "@timestamp": "2026-11-20T19:02:02Z"
+      },
+      "0fe8327b828541fd1b3d3ad922f6d2eac139a4cf03a1a80a31bc30505653af9a": {
+        "message": "Nov 20 2026 19:02:03 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"db_admin\" src=198.51.100.215",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:02:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "db_admin"
+        },
+        "source": {
+          "ip": "198.51.100.215"
+        },
+        "@timestamp": "2026-11-20T19:02:03Z"
+      },
+      "16494d44b597f23cbaf9b18b91a872c20ca2f479d835b6ee363aec6b3008a817": {
+        "message": "Nov 19 2026 09:50:01 asa-auth-01 %ASA-6-113015: AAA auth fail user='jdoe' src=192.0.2.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "jdoe"
+        },
+        "source": {
+          "ip": "192.0.2.211"
+        },
+        "@timestamp": "2026-11-19T09:50:01Z"
+      },
+      "07b57e8341a01909f38c093f0cc00f6277366d3a06399289e79014343913c7e5": {
+        "message": "Nov 19 2026 09:50:02 asa-auth-02 %ASA-6-113015: AAA auth fail user='asmith' src=192.0.2.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "asmith"
+        },
+        "source": {
+          "ip": "192.0.2.212"
+        },
+        "@timestamp": "2026-11-19T09:50:02Z"
+      },
+      "e692e86fb701260881d2e94f178be8c5104b7735d64cbbe9d929464e50f4adef": {
+        "message": "Nov 19 2026 09:50:01 asa-auth-01 %ASA-6-113015: AAA auth fail user='jdoe' src=192.0.2.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "jdoe"
+        },
+        "source": {
+          "ip": "192.0.2.211"
+        },
+        "@timestamp": "2026-11-19T09:50:01Z"
+      },
+      "701d136c63c7d941aca96c0305c03dfed5ea10677d3c014ef656a19f66fe8540": {
+        "message": "Nov 19 2026 09:50:02 asa-auth-02 %ASA-6-113015: AAA auth fail user='asmith' src=192.0.2.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "asmith"
+        },
+        "source": {
+          "ip": "192.0.2.212"
+        },
+        "@timestamp": "2026-11-19T09:50:02Z"
+      },
+      "1ef0696ebec21e0e3da56896112d3cfe74d88307deff589fffd7ea155152c5e7": {
+        "message": "Nov 19 2026 09:50:03 asa-auth-01 %ASA-6-113015: AAA auth fail user='mlee' src=192.0.2.213",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "mlee"
+        },
+        "source": {
+          "ip": "192.0.2.213"
+        },
+        "@timestamp": "2026-11-19T09:50:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "94e31003b5482cd3a1a5e5b9dab8268ef8866af4795d164239d486e9472d742b",
+      "device": "asa-auth-01",
+      "message": "Nov 20 2026 19:01:01 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"ops_user1\" src=198.51.100.211",
+      "expected": {
+        "message": "Nov 20 2026 19:01:01 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"ops_user1\" src=198.51.100.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ops_user1"
+        },
+        "source": {
+          "ip": "198.51.100.211"
+        },
+        "@timestamp": "2026-11-20T19:01:01Z"
+      }
+    },
+    {
+      "event_id": "fac70918f038336ea91130e06ff0cb22a4d25dc730ac67ce76fff02bb79abd46",
+      "device": "asa-auth-02",
+      "message": "Nov 20 2026 19:01:02 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"ops_user2\" src=198.51.100.212",
+      "expected": {
+        "message": "Nov 20 2026 19:01:02 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"ops_user2\" src=198.51.100.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ops_user2"
+        },
+        "source": {
+          "ip": "198.51.100.212"
+        },
+        "@timestamp": "2026-11-20T19:01:02Z"
+      }
+    },
+    {
+      "event_id": "c02a4991df5b1af03944d9206be5366d44e0ec3bf85df3bdaf77a482076dbd9a",
+      "device": "asa-auth-03",
+      "message": "Nov 20 2026 19:01:03 asa-auth-03 %ASA-6-113015: AAA auth fail user=\"ops_user3\" src=198.51.100.213",
+      "expected": {
+        "message": "Nov 20 2026 19:01:03 asa-auth-03 %ASA-6-113015: AAA auth fail user=\"ops_user3\" src=198.51.100.213",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "ops_user3"
+        },
+        "source": {
+          "ip": "198.51.100.213"
+        },
+        "@timestamp": "2026-11-20T19:01:03Z"
+      }
+    },
+    {
+      "event_id": "e7d836a3657dedaeea296d5513ad5f10d043acca69964fc7af3425f7a5d7acc2",
+      "device": "asa-auth-01",
+      "message": "Nov 20 2026 19:01:04 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"sec_lead\" src=203.0.113.211",
+      "expected": {
+        "message": "Nov 20 2026 19:01:04 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"sec_lead\" src=203.0.113.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:04",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "sec_lead"
+        },
+        "source": {
+          "ip": "203.0.113.211"
+        },
+        "@timestamp": "2026-11-20T19:01:04Z"
+      }
+    },
+    {
+      "event_id": "68ee25b6f7e3e8fb2e7838e9a9f46f3493d04e98085be84330268aa23179b86b",
+      "device": "asa-auth-02",
+      "message": "Nov 20 2026 19:01:05 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"net_admin\" src=203.0.113.212",
+      "expected": {
+        "message": "Nov 20 2026 19:01:05 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"net_admin\" src=203.0.113.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:01:05",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "net_admin"
+        },
+        "source": {
+          "ip": "203.0.113.212"
+        },
+        "@timestamp": "2026-11-20T19:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "16494d44b597f23cbaf9b18b91a872c20ca2f479d835b6ee363aec6b3008a817",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:50:01 asa-auth-01 %ASA-6-113015: AAA auth fail user='jdoe' src=192.0.2.211",
+      "expected": {
+        "message": "Nov 19 2026 09:50:01 asa-auth-01 %ASA-6-113015: AAA auth fail user='jdoe' src=192.0.2.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "jdoe"
+        },
+        "source": {
+          "ip": "192.0.2.211"
+        },
+        "@timestamp": "2026-11-19T09:50:01Z"
+      }
+    },
+    {
+      "event_id": "07b57e8341a01909f38c093f0cc00f6277366d3a06399289e79014343913c7e5",
+      "device": "asa-auth-02",
+      "message": "Nov 19 2026 09:50:02 asa-auth-02 %ASA-6-113015: AAA auth fail user='asmith' src=192.0.2.212",
+      "expected": {
+        "message": "Nov 19 2026 09:50:02 asa-auth-02 %ASA-6-113015: AAA auth fail user='asmith' src=192.0.2.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "asmith"
+        },
+        "source": {
+          "ip": "192.0.2.212"
+        },
+        "@timestamp": "2026-11-19T09:50:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "ab160c870d4bc25d4ec327169a51e9980cc0736405b237b35e358918271e8cc8",
+      "device": "asa-auth-02",
+      "message": "Nov 20 2026 19:02:01 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"soc_tier1\" src=198.51.100.214",
+      "expected": {
+        "message": "Nov 20 2026 19:02:01 asa-auth-02 %ASA-6-113015: AAA auth fail user=\"soc_tier1\" src=198.51.100.214",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:02:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "soc_tier1"
+        },
+        "source": {
+          "ip": "198.51.100.214"
+        },
+        "@timestamp": "2026-11-20T19:02:01Z"
+      }
+    },
+    {
+      "event_id": "bdc154f543f23f2858b4864b31b271079c042624b52140fe5ab0257a7dfa9720",
+      "device": "asa-auth-03",
+      "message": "Nov 20 2026 19:02:02 asa-auth-03 %ASA-6-113015: AAA auth fail user=\"soc_tier2\" src=203.0.113.213",
+      "expected": {
+        "message": "Nov 20 2026 19:02:02 asa-auth-03 %ASA-6-113015: AAA auth fail user=\"soc_tier2\" src=203.0.113.213",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:02:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-03"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "soc_tier2"
+        },
+        "source": {
+          "ip": "203.0.113.213"
+        },
+        "@timestamp": "2026-11-20T19:02:02Z"
+      }
+    },
+    {
+      "event_id": "0fe8327b828541fd1b3d3ad922f6d2eac139a4cf03a1a80a31bc30505653af9a",
+      "device": "asa-auth-01",
+      "message": "Nov 20 2026 19:02:03 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"db_admin\" src=198.51.100.215",
+      "expected": {
+        "message": "Nov 20 2026 19:02:03 asa-auth-01 %ASA-6-113015: AAA auth fail user=\"db_admin\" src=198.51.100.215",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 19:02:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "db_admin"
+        },
+        "source": {
+          "ip": "198.51.100.215"
+        },
+        "@timestamp": "2026-11-20T19:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "e692e86fb701260881d2e94f178be8c5104b7735d64cbbe9d929464e50f4adef",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:50:01 asa-auth-01 %ASA-6-113015: AAA auth fail user='jdoe' src=192.0.2.211",
+      "expected": {
+        "message": "Nov 19 2026 09:50:01 asa-auth-01 %ASA-6-113015: AAA auth fail user='jdoe' src=192.0.2.211",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "jdoe"
+        },
+        "source": {
+          "ip": "192.0.2.211"
+        },
+        "@timestamp": "2026-11-19T09:50:01Z"
+      }
+    },
+    {
+      "event_id": "701d136c63c7d941aca96c0305c03dfed5ea10677d3c014ef656a19f66fe8540",
+      "device": "asa-auth-02",
+      "message": "Nov 19 2026 09:50:02 asa-auth-02 %ASA-6-113015: AAA auth fail user='asmith' src=192.0.2.212",
+      "expected": {
+        "message": "Nov 19 2026 09:50:02 asa-auth-02 %ASA-6-113015: AAA auth fail user='asmith' src=192.0.2.212",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "asmith"
+        },
+        "source": {
+          "ip": "192.0.2.212"
+        },
+        "@timestamp": "2026-11-19T09:50:02Z"
+      }
+    },
+    {
+      "event_id": "1ef0696ebec21e0e3da56896112d3cfe74d88307deff589fffd7ea155152c5e7",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:50:03 asa-auth-01 %ASA-6-113015: AAA auth fail user='mlee' src=192.0.2.213",
+      "expected": {
+        "message": "Nov 19 2026 09:50:03 asa-auth-01 %ASA-6-113015: AAA auth fail user='mlee' src=192.0.2.213",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:50:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113015",
+          "outcome": "failure",
+          "module": "cisco_asa"
+        },
+        "user": {
+          "name": "mlee"
+        },
+        "source": {
+          "ip": "192.0.2.213"
+        },
+        "@timestamp": "2026-11-19T09:50:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-005-ssh-auth-failure"
+  ],
+  "seeded_variants_used": false
+}

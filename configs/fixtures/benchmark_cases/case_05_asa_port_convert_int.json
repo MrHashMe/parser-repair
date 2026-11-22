@@ -1,0 +1,1305 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-29616f79a02327fd",
+  "slug": "case_05_asa_port_convert_int",
+  "family": "cisco_asa_conn",
+  "drift_kind": "destination.port string -> integer (G5 mapping)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 302013/302014 pipeline with wrong destination.port convert type",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Teardown %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302014')",
+          "tag": "legacy_302014_grok"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "asa_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "tag": "asa_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302014')",
+          "tag": "legacy_convert_dst_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "string",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "asa_302013_convert_dst_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:4676b09ea1bb74c6eb454ebca6e2e5e0c52f679250df3ed78e4959fc3321f675",
+  "incident_sha256": "sha256:a9244c9d52d814f610db1dd61c2226e2dd0367b19b0d56a32a37723004c4a46c",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:28d3fcbf12371a697e1c19e4900cc4d0151e98b225a603a55b5a52498a86d09a",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "destination.port",
+      "source.ip",
+      "destination.ip",
+      "network.transport"
+    ],
+    "expected_by_event_id": {
+      "a46b69995b467f19393e582e26d32b51d98a24ae36fd5eea53e82c6d59ebef78": {
+        "message": "Nov 20 2026 14:01:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705001 for inside:192.168.15.10/55101 to outside:198.51.100.70/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705001"
+        },
+        "source": {
+          "ip": "192.168.15.10",
+          "port": 55101
+        },
+        "destination": {
+          "ip": "198.51.100.70",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-20T14:01:01Z"
+      },
+      "9f47a12bdbcb0b1f420d2afc647bf2f640b27c7f8c42c949b330b154e90f6200": {
+        "message": "Nov 20 2026 14:01:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705002 for inside:192.168.15.11/55102 to outside:198.51.100.71/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705002"
+        },
+        "source": {
+          "ip": "192.168.15.11",
+          "port": 55102
+        },
+        "destination": {
+          "ip": "198.51.100.71",
+          "port": 445
+        },
+        "@timestamp": "2026-11-20T14:01:02Z"
+      },
+      "ba6e12424b72d3e788019b23d640bb5b6e7b3b1f7941d7b02968f71add67b81d": {
+        "message": "Nov 20 2026 14:01:03 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 705003 for inside:192.168.15.12/55103 to outside:198.51.100.72/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705003"
+        },
+        "source": {
+          "ip": "192.168.15.12",
+          "port": 55103
+        },
+        "destination": {
+          "ip": "198.51.100.72",
+          "port": 443
+        },
+        "@timestamp": "2026-11-20T14:01:03Z"
+      },
+      "cbb2458004efa52f340e84da59a3a5d94daaa8df4ab751895e267540040e1826": {
+        "message": "Nov 20 2026 14:01:04 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705004 for inside:192.168.15.13/55104 to outside:203.0.113.70/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:04",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705004"
+        },
+        "source": {
+          "ip": "192.168.15.13",
+          "port": 55104
+        },
+        "destination": {
+          "ip": "203.0.113.70",
+          "port": 22
+        },
+        "@timestamp": "2026-11-20T14:01:04Z"
+      },
+      "6d053474f75cc4c5d0b433dca933e4ba700e4d8f4ae6cddeed1b2653165a814f": {
+        "message": "Nov 20 2026 14:01:05 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705005 for inside:192.168.15.14/55105 to outside:198.51.100.73/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:05",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705005"
+        },
+        "source": {
+          "ip": "192.168.15.14",
+          "port": 55105
+        },
+        "destination": {
+          "ip": "198.51.100.73",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-20T14:01:05Z"
+      },
+      "2e78578d1a45465aa68fd956e3c8337357515adae63e5fd9bd9b2e90f4f4d45c": {
+        "message": "Nov 20 2026 14:02:01 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705006 for inside:192.168.15.20/55201 to outside:198.51.100.74/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:02:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705006"
+        },
+        "source": {
+          "ip": "192.168.15.20",
+          "port": 55201
+        },
+        "destination": {
+          "ip": "198.51.100.74",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-20T14:02:01Z"
+      },
+      "08a3048880a240fcc9aa759e289538d6a357ca1840a624eb513eb73f3c4d8e54": {
+        "message": "Nov 20 2026 14:02:02 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 705007 for inside:192.168.15.21/55202 to outside:198.51.100.75/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:02:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705007"
+        },
+        "source": {
+          "ip": "192.168.15.21",
+          "port": 55202
+        },
+        "destination": {
+          "ip": "198.51.100.75",
+          "port": 445
+        },
+        "@timestamp": "2026-11-20T14:02:02Z"
+      },
+      "c378645c79202734fcdbba7fe99f666674164a9c9a8b936293f06e6b951d3d13": {
+        "message": "Nov 20 2026 14:02:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705008 for inside:192.168.15.22/55203 to outside:203.0.113.71/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:02:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705008"
+        },
+        "source": {
+          "ip": "192.168.15.22",
+          "port": 55203
+        },
+        "destination": {
+          "ip": "203.0.113.71",
+          "port": 22
+        },
+        "@timestamp": "2026-11-20T14:02:03Z"
+      },
+      "f85608ee6c63cf5a780e24290960bb61ba9641254c17085a4e68b8b18fa2f40f": {
+        "message": "Nov 19 2026 09:20:01 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500001 for inside:192.168.10.10/41001 to outside:198.51.100.10/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 41001
+        },
+        "destination": {
+          "ip": "198.51.100.10",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T09:20:01Z"
+      },
+      "4ca72263bb0251dad21682505adf0832bab83aaed33b3a3efed7ed1bfd0ae8e1": {
+        "message": "Nov 19 2026 09:20:02 asa-fw-02 %ASA-6-302014: Teardown TCP connection 500002 for inside:192.168.10.11/41002 to outside:198.51.100.11/80",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 41002
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 80
+        },
+        "@timestamp": "2026-11-19T09:20:02Z"
+      },
+      "accc54010e8efdcce2065521eb4846079f74eee0574072a72f4efb36ff7f4599": {
+        "message": "Nov 19 2026 09:20:01 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500001 for inside:192.168.10.10/41001 to outside:198.51.100.10/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 41001
+        },
+        "destination": {
+          "ip": "198.51.100.10",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T09:20:01Z"
+      },
+      "b6ab14e732f82d2bb92b91886033f1aa66b9afa5240831b196093fd32b52745e": {
+        "message": "Nov 19 2026 09:20:02 asa-fw-02 %ASA-6-302014: Teardown TCP connection 500002 for inside:192.168.10.11/41002 to outside:198.51.100.11/80",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 41002
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 80
+        },
+        "@timestamp": "2026-11-19T09:20:02Z"
+      },
+      "ec1a946c48b33df197313593bd8a8cdac55dc3fb5f5f56b29b62e965db1c748f": {
+        "message": "Nov 19 2026 09:20:03 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500003 for inside:192.168.10.12/41003 to outside:198.51.100.12/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500003"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 41003
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T09:20:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "a46b69995b467f19393e582e26d32b51d98a24ae36fd5eea53e82c6d59ebef78",
+      "device": "asa-fw-01",
+      "message": "Nov 20 2026 14:01:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705001 for inside:192.168.15.10/55101 to outside:198.51.100.70/3389",
+      "expected": {
+        "message": "Nov 20 2026 14:01:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705001 for inside:192.168.15.10/55101 to outside:198.51.100.70/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705001"
+        },
+        "source": {
+          "ip": "192.168.15.10",
+          "port": 55101
+        },
+        "destination": {
+          "ip": "198.51.100.70",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-20T14:01:01Z"
+      }
+    },
+    {
+      "event_id": "9f47a12bdbcb0b1f420d2afc647bf2f640b27c7f8c42c949b330b154e90f6200",
+      "device": "asa-fw-02",
+      "message": "Nov 20 2026 14:01:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705002 for inside:192.168.15.11/55102 to outside:198.51.100.71/445",
+      "expected": {
+        "message": "Nov 20 2026 14:01:02 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705002 for inside:192.168.15.11/55102 to outside:198.51.100.71/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705002"
+        },
+        "source": {
+          "ip": "192.168.15.11",
+          "port": 55102
+        },
+        "destination": {
+          "ip": "198.51.100.71",
+          "port": 445
+        },
+        "@timestamp": "2026-11-20T14:01:02Z"
+      }
+    },
+    {
+      "event_id": "ba6e12424b72d3e788019b23d640bb5b6e7b3b1f7941d7b02968f71add67b81d",
+      "device": "asa-fw-03",
+      "message": "Nov 20 2026 14:01:03 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 705003 for inside:192.168.15.12/55103 to outside:198.51.100.72/443",
+      "expected": {
+        "message": "Nov 20 2026 14:01:03 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 705003 for inside:192.168.15.12/55103 to outside:198.51.100.72/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705003"
+        },
+        "source": {
+          "ip": "192.168.15.12",
+          "port": 55103
+        },
+        "destination": {
+          "ip": "198.51.100.72",
+          "port": 443
+        },
+        "@timestamp": "2026-11-20T14:01:03Z"
+      }
+    },
+    {
+      "event_id": "cbb2458004efa52f340e84da59a3a5d94daaa8df4ab751895e267540040e1826",
+      "device": "asa-fw-01",
+      "message": "Nov 20 2026 14:01:04 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705004 for inside:192.168.15.13/55104 to outside:203.0.113.70/22",
+      "expected": {
+        "message": "Nov 20 2026 14:01:04 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705004 for inside:192.168.15.13/55104 to outside:203.0.113.70/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:04",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705004"
+        },
+        "source": {
+          "ip": "192.168.15.13",
+          "port": 55104
+        },
+        "destination": {
+          "ip": "203.0.113.70",
+          "port": 22
+        },
+        "@timestamp": "2026-11-20T14:01:04Z"
+      }
+    },
+    {
+      "event_id": "6d053474f75cc4c5d0b433dca933e4ba700e4d8f4ae6cddeed1b2653165a814f",
+      "device": "asa-fw-02",
+      "message": "Nov 20 2026 14:01:05 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705005 for inside:192.168.15.14/55105 to outside:198.51.100.73/3389",
+      "expected": {
+        "message": "Nov 20 2026 14:01:05 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705005 for inside:192.168.15.14/55105 to outside:198.51.100.73/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:01:05",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705005"
+        },
+        "source": {
+          "ip": "192.168.15.14",
+          "port": 55105
+        },
+        "destination": {
+          "ip": "198.51.100.73",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-20T14:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "f85608ee6c63cf5a780e24290960bb61ba9641254c17085a4e68b8b18fa2f40f",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 09:20:01 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500001 for inside:192.168.10.10/41001 to outside:198.51.100.10/443",
+      "expected": {
+        "message": "Nov 19 2026 09:20:01 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500001 for inside:192.168.10.10/41001 to outside:198.51.100.10/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 41001
+        },
+        "destination": {
+          "ip": "198.51.100.10",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T09:20:01Z"
+      }
+    },
+    {
+      "event_id": "4ca72263bb0251dad21682505adf0832bab83aaed33b3a3efed7ed1bfd0ae8e1",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 09:20:02 asa-fw-02 %ASA-6-302014: Teardown TCP connection 500002 for inside:192.168.10.11/41002 to outside:198.51.100.11/80",
+      "expected": {
+        "message": "Nov 19 2026 09:20:02 asa-fw-02 %ASA-6-302014: Teardown TCP connection 500002 for inside:192.168.10.11/41002 to outside:198.51.100.11/80",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 41002
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 80
+        },
+        "@timestamp": "2026-11-19T09:20:02Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "2e78578d1a45465aa68fd956e3c8337357515adae63e5fd9bd9b2e90f4f4d45c",
+      "device": "asa-fw-02",
+      "message": "Nov 20 2026 14:02:01 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705006 for inside:192.168.15.20/55201 to outside:198.51.100.74/3389",
+      "expected": {
+        "message": "Nov 20 2026 14:02:01 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 705006 for inside:192.168.15.20/55201 to outside:198.51.100.74/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:02:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705006"
+        },
+        "source": {
+          "ip": "192.168.15.20",
+          "port": 55201
+        },
+        "destination": {
+          "ip": "198.51.100.74",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-20T14:02:01Z"
+      }
+    },
+    {
+      "event_id": "08a3048880a240fcc9aa759e289538d6a357ca1840a624eb513eb73f3c4d8e54",
+      "device": "asa-fw-03",
+      "message": "Nov 20 2026 14:02:02 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 705007 for inside:192.168.15.21/55202 to outside:198.51.100.75/445",
+      "expected": {
+        "message": "Nov 20 2026 14:02:02 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 705007 for inside:192.168.15.21/55202 to outside:198.51.100.75/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:02:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705007"
+        },
+        "source": {
+          "ip": "192.168.15.21",
+          "port": 55202
+        },
+        "destination": {
+          "ip": "198.51.100.75",
+          "port": 445
+        },
+        "@timestamp": "2026-11-20T14:02:02Z"
+      }
+    },
+    {
+      "event_id": "c378645c79202734fcdbba7fe99f666674164a9c9a8b936293f06e6b951d3d13",
+      "device": "asa-fw-01",
+      "message": "Nov 20 2026 14:02:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705008 for inside:192.168.15.22/55203 to outside:203.0.113.71/22",
+      "expected": {
+        "message": "Nov 20 2026 14:02:03 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 705008 for inside:192.168.15.22/55203 to outside:203.0.113.71/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 20 2026 14:02:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "705008"
+        },
+        "source": {
+          "ip": "192.168.15.22",
+          "port": 55203
+        },
+        "destination": {
+          "ip": "203.0.113.71",
+          "port": 22
+        },
+        "@timestamp": "2026-11-20T14:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "accc54010e8efdcce2065521eb4846079f74eee0574072a72f4efb36ff7f4599",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 09:20:01 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500001 for inside:192.168.10.10/41001 to outside:198.51.100.10/443",
+      "expected": {
+        "message": "Nov 19 2026 09:20:01 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500001 for inside:192.168.10.10/41001 to outside:198.51.100.10/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500001"
+        },
+        "source": {
+          "ip": "192.168.10.10",
+          "port": 41001
+        },
+        "destination": {
+          "ip": "198.51.100.10",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T09:20:01Z"
+      }
+    },
+    {
+      "event_id": "b6ab14e732f82d2bb92b91886033f1aa66b9afa5240831b196093fd32b52745e",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 09:20:02 asa-fw-02 %ASA-6-302014: Teardown TCP connection 500002 for inside:192.168.10.11/41002 to outside:198.51.100.11/80",
+      "expected": {
+        "message": "Nov 19 2026 09:20:02 asa-fw-02 %ASA-6-302014: Teardown TCP connection 500002 for inside:192.168.10.11/41002 to outside:198.51.100.11/80",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:02",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500002"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 41002
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 80
+        },
+        "@timestamp": "2026-11-19T09:20:02Z"
+      }
+    },
+    {
+      "event_id": "ec1a946c48b33df197313593bd8a8cdac55dc3fb5f5f56b29b62e965db1c748f",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 09:20:03 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500003 for inside:192.168.10.12/41003 to outside:198.51.100.12/443",
+      "expected": {
+        "message": "Nov 19 2026 09:20:03 asa-fw-01 %ASA-6-302014: Teardown TCP connection 500003 for inside:192.168.10.12/41003 to outside:198.51.100.12/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:20:03",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302014",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "tcp",
+          "connection_id": "500003"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 41003
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T09:20:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-001-tcp-conn-built",
+    "asa-009-high-risk-rdp-port",
+    "asa-010-high-risk-smb-port",
+    "asa-014-rfc1918-to-external-ssh"
+  ],
+  "seeded_variants_used": false
+}

@@ -1,0 +1,1059 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-7b3cd52ba66d2734",
+  "slug": "case_16_fortinet_transfer_kv",
+  "family": "fortinet_transfer",
+  "drift_kind": "Non-ASA transfer: Fortinet FortiGate KV delimiter space -> semicolon",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "fortinet-firewall",
+  "base_pipeline": "logs-fortinet_fortigate.log-default",
+  "base_pipeline_body": {
+    "description": "Fortinet FortiGate firewall transfer ingest pipeline (kv + rename)",
+    "processors": [
+      {
+        "kv": {
+          "field": "message",
+          "field_split": " ",
+          "value_split": "=",
+          "target_field": "fortinet.firewall",
+          "tag": "forti_kv"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.firewall.action",
+          "target_field": "event.action",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_rename_action"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.firewall.srcip",
+          "target_field": "source.ip",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_rename_srcip"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.firewall.dstip",
+          "target_field": "destination.ip",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_rename_dstip"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.firewall.srcport",
+          "target_field": "source.port",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_rename_srcport"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.firewall.dstport",
+          "target_field": "destination.port",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_rename_dstport"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "forti_convert_srcport"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "forti_convert_dstport"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "fortinet",
+          "tag": "forti_set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:0add2ca015a1843fb52126b30d11fceb3d68191631c0c6dccff77bfcd84cb814",
+  "incident_sha256": "sha256:30caf74212de582cc54dd4a89487063ff7fa45be2f5a619cae2c236daffb1670",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-fortinet_fortigate.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "message": {
+        "type": "text"
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "action": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "kind": {
+            "type": "keyword"
+          },
+          "category": {
+            "type": "keyword"
+          },
+          "original": {
+            "type": "keyword"
+          },
+          "severity": {
+            "type": "integer"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "protocol": {
+            "type": "keyword"
+          },
+          "bytes": {
+            "type": "long"
+          },
+          "connection_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "threat": {
+        "dynamic": "strict",
+        "properties": {
+          "indicator": {
+            "dynamic": "strict",
+            "properties": {
+              "type": {
+                "type": "keyword"
+              },
+              "description": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "payload": {
+                "type": "keyword"
+              },
+              "parsed": {
+                "dynamic": "strict",
+                "properties": {
+                  "action": {
+                    "type": "keyword"
+                  },
+                  "signature": {
+                    "type": "keyword"
+                  },
+                  "severity": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "command": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "checksum_hex": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "firewall": {
+            "dynamic": "strict",
+            "properties": {
+              "devname": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "msg": {
+                "type": "keyword"
+              },
+              "srcip": {
+                "type": "keyword"
+              },
+              "dstip": {
+                "type": "keyword"
+              },
+              "srcport": {
+                "type": "keyword"
+              },
+              "dstport": {
+                "type": "keyword"
+              },
+              "action": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:cdc28293b3a24af1e2349f270a224f4918ad08ded5ee11a4df2cdec66b2cb5a2",
+  "oracle": {
+    "critical_fields": [
+      "event.module",
+      "event.action",
+      "source.ip",
+      "source.port",
+      "destination.ip",
+      "destination.port"
+    ],
+    "expected_by_event_id": {
+      "7b42efca418cf642dd8e9e46a813848301228ae0e9146825b0eb7cbe9ce96190": {
+        "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.51;srcport=52001;dstip=198.51.100.90;dstport=443;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.51",
+          "port": 52001
+        },
+        "destination": {
+          "ip": "198.51.100.90",
+          "port": 443
+        }
+      },
+      "5191cec9ec1bc97ca706795f9c2625b6fde9623c395f8ee4fdf0f8d5de0db60d": {
+        "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.52;srcport=52002;dstip=198.51.100.91;dstport=80;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.52",
+          "port": 52002
+        },
+        "destination": {
+          "ip": "198.51.100.91",
+          "port": 80
+        }
+      },
+      "fccb93b60e599f7945b0e6501369ced0de09aeca0b99241339ff65eb04b1b5ea": {
+        "message": "devname=fgt-edge-03;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.53;srcport=52003;dstip=203.0.113.90;dstport=22;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-03",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.53",
+          "port": 52003
+        },
+        "destination": {
+          "ip": "203.0.113.90",
+          "port": 22
+        }
+      },
+      "d015fe7055d90f90145dbdb0e0eedd97cf8438807960369bc6bb8a6969b73945": {
+        "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.54;srcport=52004;dstip=198.51.100.92;dstport=445;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.54",
+          "port": 52004
+        },
+        "destination": {
+          "ip": "198.51.100.92",
+          "port": 445
+        }
+      },
+      "b967509e82a5323b3e2673919f2567597b56f4b16d9c173a1e191149e839c37f": {
+        "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.55;srcport=52005;dstip=198.51.100.93;dstport=3389;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.55",
+          "port": 52005
+        },
+        "destination": {
+          "ip": "198.51.100.93",
+          "port": 3389
+        }
+      },
+      "b936f389d4f8a14614a6b4aab898f81731b152e615e2790009c979eac16107b0": {
+        "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.61;srcport=53001;dstip=198.51.100.94;dstport=443;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.61",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "198.51.100.94",
+          "port": 443
+        }
+      },
+      "60d4b3784efe9600d7fcf3c8450df540d29ad2aed2a9daaed8d235ec8f19c277": {
+        "message": "devname=fgt-edge-03;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.62;srcport=53002;dstip=203.0.113.91;dstport=22;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-03",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.62",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "203.0.113.91",
+          "port": 22
+        }
+      },
+      "6cf44315b2d737a98b1f7f3978002b5f20bbc1e436a8b209951183aeb908b6d4": {
+        "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.63;srcport=53003;dstip=198.51.100.95;dstport=445;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.63",
+          "port": 53003
+        },
+        "destination": {
+          "ip": "198.51.100.95",
+          "port": 445
+        }
+      },
+      "b8c2efec8143769dea93306d030ad00d55c5f90b9d20b0c2290240bc336e59d8": {
+        "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.41 srcport=51001 dstip=198.51.100.80 dstport=443 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.41",
+          "port": 51001
+        },
+        "destination": {
+          "ip": "198.51.100.80",
+          "port": 443
+        }
+      },
+      "d55a5997713471b584ddd0b675333eae6ac992efd8bfb51d4ccad37480a29d36": {
+        "message": "devname=fgt-edge-02 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.42 srcport=51002 dstip=198.51.100.81 dstport=80 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.42",
+          "port": 51002
+        },
+        "destination": {
+          "ip": "198.51.100.81",
+          "port": 80
+        }
+      },
+      "9b8176378104c0248593fd187e4d1079046a3034f6eeb5138e061aaea7fba369": {
+        "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.41 srcport=51001 dstip=198.51.100.80 dstport=443 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.41",
+          "port": 51001
+        },
+        "destination": {
+          "ip": "198.51.100.80",
+          "port": 443
+        }
+      },
+      "6294c1e6b266a08c3fef2f34ebcbee7cab3b9e79efc47fd541b067402ae62e8e": {
+        "message": "devname=fgt-edge-02 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.42 srcport=51002 dstip=198.51.100.81 dstport=80 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.42",
+          "port": 51002
+        },
+        "destination": {
+          "ip": "198.51.100.81",
+          "port": 80
+        }
+      },
+      "158315e0471dead61180b3a8b5c888abb9d59a52a9fc45d3c04c33b69efa9ce0": {
+        "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"accept\" srcip=192.0.2.43 srcport=51003 dstip=198.51.100.82 dstport=443 proto=\"6\" msg=\"Allowed\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Allowed"
+          }
+        },
+        "event": {
+          "action": "accept",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.43",
+          "port": 51003
+        },
+        "destination": {
+          "ip": "198.51.100.82",
+          "port": 443
+        }
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "7b42efca418cf642dd8e9e46a813848301228ae0e9146825b0eb7cbe9ce96190",
+      "device": "fgt-edge-01",
+      "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.51;srcport=52001;dstip=198.51.100.90;dstport=443;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.51;srcport=52001;dstip=198.51.100.90;dstport=443;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.51",
+          "port": 52001
+        },
+        "destination": {
+          "ip": "198.51.100.90",
+          "port": 443
+        }
+      }
+    },
+    {
+      "event_id": "5191cec9ec1bc97ca706795f9c2625b6fde9623c395f8ee4fdf0f8d5de0db60d",
+      "device": "fgt-edge-02",
+      "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.52;srcport=52002;dstip=198.51.100.91;dstport=80;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.52;srcport=52002;dstip=198.51.100.91;dstport=80;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.52",
+          "port": 52002
+        },
+        "destination": {
+          "ip": "198.51.100.91",
+          "port": 80
+        }
+      }
+    },
+    {
+      "event_id": "fccb93b60e599f7945b0e6501369ced0de09aeca0b99241339ff65eb04b1b5ea",
+      "device": "fgt-edge-03",
+      "message": "devname=fgt-edge-03;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.53;srcport=52003;dstip=203.0.113.90;dstport=22;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-03;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.53;srcport=52003;dstip=203.0.113.90;dstport=22;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-03",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.53",
+          "port": 52003
+        },
+        "destination": {
+          "ip": "203.0.113.90",
+          "port": 22
+        }
+      }
+    },
+    {
+      "event_id": "d015fe7055d90f90145dbdb0e0eedd97cf8438807960369bc6bb8a6969b73945",
+      "device": "fgt-edge-01",
+      "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.54;srcport=52004;dstip=198.51.100.92;dstport=445;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.54;srcport=52004;dstip=198.51.100.92;dstport=445;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.54",
+          "port": 52004
+        },
+        "destination": {
+          "ip": "198.51.100.92",
+          "port": 445
+        }
+      }
+    },
+    {
+      "event_id": "b967509e82a5323b3e2673919f2567597b56f4b16d9c173a1e191149e839c37f",
+      "device": "fgt-edge-02",
+      "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.55;srcport=52005;dstip=198.51.100.93;dstport=3389;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.55;srcport=52005;dstip=198.51.100.93;dstport=3389;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.55",
+          "port": 52005
+        },
+        "destination": {
+          "ip": "198.51.100.93",
+          "port": 3389
+        }
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "b8c2efec8143769dea93306d030ad00d55c5f90b9d20b0c2290240bc336e59d8",
+      "device": "fgt-edge-01",
+      "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.41 srcport=51001 dstip=198.51.100.80 dstport=443 proto=\"6\" msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.41 srcport=51001 dstip=198.51.100.80 dstport=443 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.41",
+          "port": 51001
+        },
+        "destination": {
+          "ip": "198.51.100.80",
+          "port": 443
+        }
+      }
+    },
+    {
+      "event_id": "d55a5997713471b584ddd0b675333eae6ac992efd8bfb51d4ccad37480a29d36",
+      "device": "fgt-edge-02",
+      "message": "devname=fgt-edge-02 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.42 srcport=51002 dstip=198.51.100.81 dstport=80 proto=\"6\" msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-02 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.42 srcport=51002 dstip=198.51.100.81 dstport=80 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.42",
+          "port": 51002
+        },
+        "destination": {
+          "ip": "198.51.100.81",
+          "port": 80
+        }
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "b936f389d4f8a14614a6b4aab898f81731b152e615e2790009c979eac16107b0",
+      "device": "fgt-edge-02",
+      "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.61;srcport=53001;dstip=198.51.100.94;dstport=443;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-02;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.61;srcport=53001;dstip=198.51.100.94;dstport=443;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.61",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "198.51.100.94",
+          "port": 443
+        }
+      }
+    },
+    {
+      "event_id": "60d4b3784efe9600d7fcf3c8450df540d29ad2aed2a9daaed8d235ec8f19c277",
+      "device": "fgt-edge-03",
+      "message": "devname=fgt-edge-03;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.62;srcport=53002;dstip=203.0.113.91;dstport=22;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-03;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.62;srcport=53002;dstip=203.0.113.91;dstport=22;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-03",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.62",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "203.0.113.91",
+          "port": 22
+        }
+      }
+    },
+    {
+      "event_id": "6cf44315b2d737a98b1f7f3978002b5f20bbc1e436a8b209951183aeb908b6d4",
+      "device": "fgt-edge-01",
+      "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.63;srcport=53003;dstip=198.51.100.95;dstport=445;proto=\"6\";msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-01;logid=\"0000000013\";type=\"traffic\";action=\"deny\";srcip=192.0.2.63;srcport=53003;dstip=198.51.100.95;dstport=445;proto=\"6\";msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.63",
+          "port": 53003
+        },
+        "destination": {
+          "ip": "198.51.100.95",
+          "port": 445
+        }
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "9b8176378104c0248593fd187e4d1079046a3034f6eeb5138e061aaea7fba369",
+      "device": "fgt-edge-01",
+      "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.41 srcport=51001 dstip=198.51.100.80 dstport=443 proto=\"6\" msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.41 srcport=51001 dstip=198.51.100.80 dstport=443 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.41",
+          "port": 51001
+        },
+        "destination": {
+          "ip": "198.51.100.80",
+          "port": 443
+        }
+      }
+    },
+    {
+      "event_id": "6294c1e6b266a08c3fef2f34ebcbee7cab3b9e79efc47fd541b067402ae62e8e",
+      "device": "fgt-edge-02",
+      "message": "devname=fgt-edge-02 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.42 srcport=51002 dstip=198.51.100.81 dstport=80 proto=\"6\" msg=\"Policy violation\"",
+      "expected": {
+        "message": "devname=fgt-edge-02 logid=\"0000000013\" type=\"traffic\" action=\"deny\" srcip=192.0.2.42 srcport=51002 dstip=198.51.100.81 dstport=80 proto=\"6\" msg=\"Policy violation\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-02",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Policy violation"
+          }
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.42",
+          "port": 51002
+        },
+        "destination": {
+          "ip": "198.51.100.81",
+          "port": 80
+        }
+      }
+    },
+    {
+      "event_id": "158315e0471dead61180b3a8b5c888abb9d59a52a9fc45d3c04c33b69efa9ce0",
+      "device": "fgt-edge-01",
+      "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"accept\" srcip=192.0.2.43 srcport=51003 dstip=198.51.100.82 dstport=443 proto=\"6\" msg=\"Allowed\"",
+      "expected": {
+        "message": "devname=fgt-edge-01 logid=\"0000000013\" type=\"traffic\" action=\"accept\" srcip=192.0.2.43 srcport=51003 dstip=198.51.100.82 dstport=443 proto=\"6\" msg=\"Allowed\"",
+        "fortinet": {
+          "firewall": {
+            "devname": "fgt-edge-01",
+            "logid": "0000000013",
+            "type": "traffic",
+            "proto": "6",
+            "msg": "Allowed"
+          }
+        },
+        "event": {
+          "action": "accept",
+          "module": "fortinet"
+        },
+        "source": {
+          "ip": "192.0.2.43",
+          "port": 51003
+        },
+        "destination": {
+          "ip": "198.51.100.82",
+          "port": 443
+        }
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-015-fortinet-transfer-deny"
+  ],
+  "seeded_variants_used": false
+}

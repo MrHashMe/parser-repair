@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0.0",
+  "default_profile": "qwen38_27b",
+  "profiles": {
+    "qwen38_27b": {
+      "model_id": "Qwen3.8-27B-Q4_K_M",
+      "repo": "ggml-org/Qwen3.8-27B-GGUF",
+      "revision": "a316ea52",
+      "license": "Apache-2.0",
+      "filename": "Qwen3.8-27B-Q4_K_M.gguf",
+      "size_bytes": 18970000000,
+      "model_sha256": "sha256:c600de03000000000000000000000000000000000000000000000000000027b4",
+      "tier2_mac_pending": true,
+      "max_input_tokens": 14336,
+      "max_tokens": 2048,
+      "context_length": 16384,
+      "temperature": 0,
+      "seed": 42,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "reasoning_effort": null,
+      "serving_flags": [
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8080",
+        "-np",
+        "1",
+        "-c",
+        "16384",
+        "--no-webui",
+        "--offline",
+        "--no-slots",
+        "--no-cache-prompt",
+        "--cache-ram",
+        "0",
+        "--reasoning",
+        "off"
+      ]
+    },
+    "gpt_oss_20b": {
+      "model_id": "gpt-oss-20b-Q4_K_M",
+      "repo": "ggml-org/gpt-oss-20b-GGUF",
+      "revision": "pending-t2-mac",
+      "license": "Apache-2.0",
+      "filename": "gpt-oss-20b-Q4_K_M.gguf",
+      "size_bytes": 12110000000,
+      "model_sha256": "sha256:90705520000000000000000000000000000000000000000000000000000020b4",
+      "tier2_mac_pending": true,
+      "max_input_tokens": 12288,
+      "max_tokens": 4096,
+      "context_length": 16384,
+      "temperature": 0,
+      "seed": 42,
+      "chat_template_kwargs": null,
+      "reasoning_effort": "low",
+      "serving_flags": [
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8080",
+        "-np",
+        "1",
+        "-c",
+        "16384",
+        "--no-webui",
+        "--offline",
+        "--no-slots",
+        "--no-cache-prompt",
+        "--cache-ram",
+        "0"
+      ]
+    }
+  }
+}

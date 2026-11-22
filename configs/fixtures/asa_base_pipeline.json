@@ -1,0 +1,56 @@
+{
+  "description": "Canonical Cisco ASA 302013 TCP connection built ingest pipeline (base P0)",
+  "processors": [
+    {
+      "grok": {
+        "field": "message",
+        "patterns": [
+          "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+        ],
+        "tag": "asa_302013_grok",
+        "description": "Extract Cisco ASA 302013 TCP connection fields"
+      }
+    },
+    {
+      "date": {
+        "field": "cisco.asa.timestamp",
+        "formats": [
+          "MMM dd yyyy HH:mm:ss",
+          "MMM  d yyyy HH:mm:ss"
+        ],
+        "tag": "asa_date"
+      }
+    },
+    {
+      "convert": {
+        "field": "source.port",
+        "type": "integer",
+        "ignore_missing": true,
+        "tag": "convert_source_port"
+      }
+    },
+    {
+      "convert": {
+        "field": "destination.port",
+        "type": "integer",
+        "ignore_missing": true,
+        "tag": "convert_destination_port"
+      }
+    },
+    {
+      "set": {
+        "field": "network.transport",
+        "value": "tcp",
+        "if": "ctx.network?.transport == 'TCP'",
+        "tag": "normalize_tcp"
+      }
+    },
+    {
+      "set": {
+        "field": "event.module",
+        "value": "cisco_asa",
+        "tag": "set_module"
+      }
+    }
+  ]
+}
