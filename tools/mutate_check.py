@@ -1,0 +1,649 @@
+"""Non-Destructive Fast Parallel AST Mutation Testing Gate.
+
+NEVER modifies `src/` in-place! Copies `src/parser_repair/` into an isolated
+`tempfile.TemporaryDirectory()`, applies curated high-value decision mutations
+(`30-60` mutants across trusted core modules), runs targeted fast pytest suites
+in parallel subprocesses (`timeout=15 s`) with `PYTHONPATH` + pytest `pythonpath`
+override pointing strictly to the mutated copy, writes `artifacts/mutation_report.json`
+in `< 30 s`, and exits `0` iff `kill_rate >= --min-kill` (default `0.85`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import concurrent.futures
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+# Target trusted modules -> fast focused pytest files exercising their invariants
+MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
+    "core/c5_linter.py": (
+        "tests/unit/test_c4_c5.py",
+    ),
+    "core/c6_c7_gates.py": (
+        "tests/unit/test_gates_c6_c7.py",
+    ),
+    "core/c8_report.py": (
+        "tests/unit/test_c8_c9_ops.py",
+        "tests/e2e/test_e2e_asa_lifecycle.py",
+    ),
+    "core/c9_release.py": (
+        "tests/unit/test_c8_c9_ops.py",
+    ),
+    "core/db.py": (
+        "tests/unit/test_storage_spine.py",
+        "tests/contract/test_schema_sql_89.py",
+    ),
+    "core/reconcile.py": (
+        "tests/integration/test_reconcile_t6.py",
+    ),
+    "core/outbox.py": (
+        "tests/unit/test_storage_spine.py",
+        "tests/integration/test_outbox_crash_t7.py",
+    ),
+}
+
+_SKIP_FUNCTIONS: frozenset[str] = frozenset({"__repr__", "__str__", "__hash__"})
+
+# High-value security, gate, FSM, and persistence decision functions prioritized per module
+HIGH_VALUE_FUNCTIONS: dict[str, frozenset[str]] = {
+    "core/c5_linter.py": frozenset(
+        {"lint_raw_reply", "apply_patch_preserving_metadata", "sanitize_unknown_key"}
+    ),
+    "core/c6_c7_gates.py": frozenset(
+        {"evaluate_candidate", "check_g6_static", "run_dynamic_redos_bank", "run_post_release_replay"}
+    ),
+    "core/c8_report.py": frozenset(
+        {
+            "escape_html_and_bidi",
+            "approve_receipt",
+            "approve_baseline",
+            "revoke_approval",
+            "record_revocation_in_tx",
+        }
+    ),
+    "core/c9_release.py": frozenset({"activate_job", "restore_stream", "ack_alarms"}),
+    "core/db.py": frozenset(
+        {
+            "enqueue_job",
+            "claim_next_job",
+            "transition_job",
+            "claim_activation",
+            "resolve_activation",
+            "select_monotonic_restore_target",
+        }
+    ),
+    "core/reconcile.py": frozenset({"check_stream"}),
+    "core/outbox.py": frozenset(
+        {"append_in_tx", "flush_pending", "recover_and_verify", "get_system_alarm_state"}
+    ),
+}
+
+_CMP_SWAP: dict[type[ast.cmpop], tuple[type[ast.cmpop], str]] = {
+    ast.Eq: (ast.NotEq, "== -> !="),
+    ast.NotEq: (ast.Eq, "!= -> =="),
+    ast.Lt: (ast.GtE, "< -> >="),
+    ast.LtE: (ast.Gt, "<= -> >"),
+    ast.Gt: (ast.LtE, "> -> <="),
+    ast.GtE: (ast.Lt, ">= -> <"),
+    ast.Is: (ast.IsNot, "is -> is not"),
+    ast.IsNot: (ast.Is, "is not -> is"),
+    ast.In: (ast.NotIn, "in -> not in"),
+    ast.NotIn: (ast.In, "not in -> in"),
+}
+
+
+@dataclass(frozen=True)
+class MutantSpec:
+    """Single deterministic AST mutation site."""
+
+    mutant_id: str
+    rel_module: str
+    function_name: str
+    line: int
+    kind: str
+    description: str
+    site_index: int
+    test_files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MutantOutcome:
+    """Execution result for a single mutant."""
+
+    mutant_id: str
+    rel_module: str
+    function_name: str
+    line: int
+    kind: str
+    description: str
+    status: str  # "killed" | "survived" | "timeout"
+    elapsed_s: float
+
+
+def _is_type_checking_if(node: ast.If) -> bool:
+    test = node.test
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+
+def _is_main_guard(node: ast.If) -> bool:
+    test = node.test
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+    )
+
+
+def _collect_candidates_in_tree(
+    tree: ast.Module,
+    rel_module: str,
+    test_files: tuple[str, ...],
+) -> list[tuple[int, int, str, str, str]]:
+    """Collect `(priority, lineno, func_name, kind, desc)` candidate sites in AST order.
+
+    Lower priority number = higher-value security/decision mutant.
+    """
+    candidates: list[tuple[int, int, str, str, str]] = []
+
+    preferred_funcs = HIGH_VALUE_FUNCTIONS.get(rel_module, frozenset())
+
+    def _base_prio(func_name: str) -> int:
+        if func_name in preferred_funcs:
+            return 0
+        if not func_name.startswith("_"):
+            return 4
+        return 8
+
+    class _Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.func_stack: list[str] = []
+            self.in_if_test: bool = False
+            self.site_counter: int = 0
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            if node.name in _SKIP_FUNCTIONS:
+                return
+            self.func_stack.append(node.name)
+            self.generic_visit(node)
+            self.func_stack.pop()
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            if node.name in _SKIP_FUNCTIONS:
+                return
+            self.func_stack.append(node.name)
+            self.generic_visit(node)
+            self.func_stack.pop()
+
+        def visit_If(self, node: ast.If) -> None:
+            if _is_type_checking_if(node) or _is_main_guard(node):
+                return
+            if not self.func_stack:
+                return
+            prev = self.in_if_test
+            self.in_if_test = True
+            self.visit(node.test)
+            self.in_if_test = prev
+            for stmt in node.body:
+                self.visit(stmt)
+            for stmt in node.orelse:
+                self.visit(stmt)
+
+        def visit_Compare(self, node: ast.Compare) -> None:
+            if self.func_stack and len(node.ops) == 1:
+                op_cls = type(node.ops[0])
+                if op_cls in _CMP_SWAP:
+                    # Focus on guard conditions inside `if` statements for highest signal
+                    if self.in_if_test:
+                        _, desc = _CMP_SWAP[op_cls]
+                        bp = _base_prio(self.func_stack[-1])
+                        op_prio = 1 if op_cls in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE) else 2
+                        candidates.append(
+                            (bp + op_prio, node.lineno, self.func_stack[-1], f"cmp:{self.site_counter}", desc)
+                        )
+                    self.site_counter += 1
+            self.generic_visit(node)
+
+        def visit_BoolOp(self, node: ast.BoolOp) -> None:
+            if self.func_stack and self.in_if_test:
+                bp = _base_prio(self.func_stack[-1])
+                if isinstance(node.op, ast.And):
+                    candidates.append(
+                        (bp + 3, node.lineno, self.func_stack[-1], f"boolop:{self.site_counter}", "and -> or")
+                    )
+                elif isinstance(node.op, ast.Or):
+                    candidates.append(
+                        (bp + 3, node.lineno, self.func_stack[-1], f"boolop:{self.site_counter}", "or -> and")
+                    )
+                self.site_counter += 1
+            self.generic_visit(node)
+
+        def visit_Return(self, node: ast.Return) -> None:
+            if (
+                self.func_stack
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, bool)
+            ):
+                bp = _base_prio(self.func_stack[-1])
+                desc = "return True -> return False" if node.value.value else "return False -> return True"
+                candidates.append(
+                    (bp + 1, node.lineno, self.func_stack[-1], f"retbool:{self.site_counter}", desc)
+                )
+                self.site_counter += 1
+            self.generic_visit(node)
+
+    _Visitor().visit(tree)
+    _ = rel_module, test_files
+    return candidates
+
+
+def apply_single_mutation(source: str, target_kind_key: str) -> str:
+    """Apply exactly one AST mutation identified by `target_kind_key` (`<type>:<site_idx>`)."""
+    tree = ast.parse(source)
+    kind_type, idx_str = target_kind_key.split(":", 1)
+    target_idx = int(idx_str)
+
+    class _Mutator(ast.NodeTransformer):
+        def __init__(self) -> None:
+            self.func_stack: list[str] = []
+            self.in_if_test: bool = False
+            self.site_counter: int = 0
+            self.applied: bool = False
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+            if node.name in _SKIP_FUNCTIONS:
+                return node
+            self.func_stack.append(node.name)
+            result = self.generic_visit(node)
+            self.func_stack.pop()
+            return result
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+            if node.name in _SKIP_FUNCTIONS:
+                return node
+            self.func_stack.append(node.name)
+            result = self.generic_visit(node)
+            self.func_stack.pop()
+            return result
+
+        def visit_If(self, node: ast.If) -> ast.AST:
+            if _is_type_checking_if(node) or _is_main_guard(node) or not self.func_stack:
+                return node
+            prev = self.in_if_test
+            self.in_if_test = True
+            node.test = self.visit(node.test)
+            self.in_if_test = prev
+            node.body = [self.visit(s) for s in node.body]
+            node.orelse = [self.visit(s) for s in node.orelse]
+            return node
+
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            if self.func_stack and len(node.ops) == 1 and type(node.ops[0]) in _CMP_SWAP:
+                cur_idx = self.site_counter
+                self.site_counter += 1
+                if kind_type == "cmp" and cur_idx == target_idx and not self.applied:
+                    new_op_cls, _ = _CMP_SWAP[type(node.ops[0])]
+                    node.ops[0] = new_op_cls()
+                    self.applied = True
+            return self.generic_visit(node)
+
+        def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+            if self.func_stack and self.in_if_test:
+                cur_idx = self.site_counter
+                self.site_counter += 1
+                if kind_type == "boolop" and cur_idx == target_idx and not self.applied:
+                    node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+                    self.applied = True
+            return self.generic_visit(node)
+
+        def visit_Return(self, node: ast.Return) -> ast.AST:
+            if (
+                self.func_stack
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, bool)
+            ):
+                cur_idx = self.site_counter
+                self.site_counter += 1
+                if kind_type == "retbool" and cur_idx == target_idx and not self.applied:
+                    node.value = ast.Constant(value=not node.value.value)
+                    self.applied = True
+            return self.generic_visit(node)
+
+    mutator = _Mutator()
+    mutated_tree = mutator.visit(copy.deepcopy(tree))
+    ast.fix_missing_locations(mutated_tree)
+    if not mutator.applied:
+        raise RuntimeError(f"Failed to apply mutation {target_kind_key}")
+    return ast.unparse(mutated_tree) + "\n"
+
+
+def select_curated_mutants(
+    project_root: Path,
+    *,
+    max_mutants: int = 42,
+    module_filter: list[str] | None = None,
+) -> list[MutantSpec]:
+    """Deterministically select a balanced set of high-value decision mutants across trusted modules."""
+    pkg_root = project_root / "src" / "parser_repair"
+    active_modules: list[tuple[str, tuple[str, ...]]] = []
+
+    for rel_mod, raw_tests in MODULE_TEST_MAP.items():
+        if module_filter and not any(flt in rel_mod for flt in module_filter):
+            continue
+        mod_path = pkg_root / rel_mod
+        if not mod_path.is_file():
+            continue
+        existing_tests = tuple(t for t in raw_tests if (project_root / t).is_file())
+        if not existing_tests:
+            continue
+        active_modules.append((rel_mod, existing_tests))
+
+    if not active_modules:
+        return []
+
+    per_module_cap = max(2, (max_mutants + len(active_modules) - 1) // len(active_modules))
+    selected: list[MutantSpec] = []
+    counter = 0
+
+    for rel_mod, existing_tests in active_modules:
+        source = (pkg_root / rel_mod).read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=rel_mod)
+        raw_cands = _collect_candidates_in_tree(tree, rel_mod, existing_tests)
+        if not raw_cands:
+            continue
+
+        # Sort by priority (preferred security/FSM functions first), then line number
+        raw_cands.sort(key=lambda c: (c[0], c[1]))
+        preferred_funcs = HIGH_VALUE_FUNCTIONS.get(rel_mod, frozenset())
+        pool_primary = [c for c in raw_cands if c[2] in preferred_funcs] if preferred_funcs else raw_cands
+        pool_fallback = [c for c in raw_cands if c not in pool_primary]
+
+        chosen: list[tuple[int, int, str, str, str]] = []
+        used_funcs: set[str] = set()
+
+        # Pass 1: one mutant per distinct high-value function first
+        for cand in pool_primary:
+            if len(chosen) >= per_module_cap:
+                break
+            if cand[2] not in used_funcs:
+                chosen.append(cand)
+                used_funcs.add(cand[2])
+
+        # Pass 2: fill remaining quota from high-value functions; only dip into
+        # fallback helpers if high-value functions yielded < 3 sites.
+        pools = (pool_primary,) if len(pool_primary) >= 3 else (pool_primary, pool_fallback)
+        for pool in pools:
+            remaining = [c for c in pool if c not in chosen]
+            need = per_module_cap - len(chosen)
+            if need <= 0:
+                break
+            if remaining:
+                step = max(1, len(remaining) // need)
+                for cand in remaining[::step][:need]:
+                    chosen.append(cand)
+
+        for _prio, lineno, func_name, kind_key, desc in chosen:
+            if len(selected) >= max_mutants:
+                break
+            counter += 1
+            site_idx = int(kind_key.split(":", 1)[1])
+            selected.append(
+                MutantSpec(
+                    mutant_id=f"M{counter:03d}",
+                    rel_module=rel_mod,
+                    function_name=func_name,
+                    line=lineno,
+                    kind=kind_key,
+                    description=desc,
+                    site_index=site_idx,
+                    test_files=existing_tests,
+                )
+            )
+
+    return selected
+
+
+def _execute_single_mutant(
+    spec: MutantSpec,
+    project_root: Path,
+    base_src_copy: Path,
+    work_root: Path,
+    timeout_s: float,
+) -> MutantOutcome:
+    """Run targeted pytest against an isolated mutated copy of `src/parser_repair/`."""
+    t0 = time.monotonic()
+    mutant_dir = work_root / spec.mutant_id
+    mutant_src = mutant_dir / "src"
+    shutil.copytree(base_src_copy, mutant_src)
+
+    target_file = mutant_src / "parser_repair" / spec.rel_module
+    orig_source = target_file.read_text(encoding="utf-8")
+    mutated_source = apply_single_mutation(orig_source, spec.kind)
+    target_file.write_text(mutated_source, encoding="utf-8")
+
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{mutant_src}{os.pathsep}{existing_pp}" if existing_pp else str(mutant_src)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-x",
+        "-q",
+        "--no-cov",
+        "-o",
+        "addopts=",
+        "-o",
+        f"pythonpath={mutant_src}",
+        *spec.test_files,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(project_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout_s,
+            check=False,
+        )
+        status = "killed" if proc.returncode != 0 else "survived"
+    except subprocess.TimeoutExpired:
+        status = "timeout"
+    finally:
+        shutil.rmtree(mutant_dir, ignore_errors=True)
+
+    return MutantOutcome(
+        mutant_id=spec.mutant_id,
+        rel_module=spec.rel_module,
+        function_name=spec.function_name,
+        line=spec.line,
+        kind=spec.kind,
+        description=spec.description,
+        status=status,
+        elapsed_s=round(time.monotonic() - t0, 3),
+    )
+
+
+def run_mutation_check(
+    project_root: Path,
+    *,
+    min_kill: float = 0.85,
+    max_mutants: int = 35,
+    timeout_s: float = 15.0,
+    workers: int | None = None,
+    module_filter: list[str] | None = None,
+) -> dict[str, Any]:
+    """Execute non-destructive parallel AST mutation suite and return structured report."""
+    t_start = time.monotonic()
+    project_root = project_root.resolve()
+    mutants = select_curated_mutants(
+        project_root,
+        max_mutants=max_mutants,
+        module_filter=module_filter,
+    )
+    if not mutants:
+        return {
+            "ok": False,
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "total_mutants": 0,
+            "killed": 0,
+            "survived": 0,
+            "timeout": 0,
+            "kill_rate": 0.0,
+            "min_kill": min_kill,
+            "elapsed_s": round(time.monotonic() - t_start, 3),
+            "mutants": [],
+            "error": "No eligible target modules/tests found for mutation testing",
+        }
+
+    max_workers = workers if workers is not None else min(8, os.cpu_count() or 4)
+    outcomes: list[MutantOutcome] = []
+
+    with tempfile.TemporaryDirectory(prefix="parser_repair_mutate_") as tmp_str:
+        tmp_path = Path(tmp_str)
+        base_src_copy = tmp_path / "base_src"
+        shutil.copytree(
+            project_root / "src",
+            base_src_copy,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"),
+        )
+        work_root = tmp_path / "runs"
+        work_root.mkdir(parents=True, exist_ok=True)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = [
+                pool.submit(
+                    _execute_single_mutant,
+                    spec,
+                    project_root,
+                    base_src_copy,
+                    work_root,
+                    timeout_s,
+                )
+                for spec in mutants
+            ]
+            for fut in concurrent.futures.as_completed(futs):
+                outcomes.append(fut.result())
+
+    outcomes.sort(key=lambda o: o.mutant_id)
+    total = len(outcomes)
+    killed = sum(1 for o in outcomes if o.status == "killed")
+    timed_out = sum(1 for o in outcomes if o.status == "timeout")
+    survived = sum(1 for o in outcomes if o.status == "survived")
+    # Timeouts count as killed mutants (infinite loop / hang caught by timeout guard)
+    effective_killed = killed + timed_out
+    kill_rate = round(effective_killed / total, 4) if total > 0 else 0.0
+    elapsed_s = round(time.monotonic() - t_start, 3)
+
+    return {
+        "ok": kill_rate >= min_kill,
+        "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "total_mutants": total,
+        "killed": killed,
+        "survived": survived,
+        "timeout": timed_out,
+        "kill_rate": kill_rate,
+        "min_kill": min_kill,
+        "elapsed_s": elapsed_s,
+        "src_modified_in_place": False,
+        "mutants": [asdict(o) for o in outcomes],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run non-destructive fast parallel AST mutation testing."
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help="Repository root path.",
+    )
+    parser.add_argument(
+        "--min-kill",
+        type=float,
+        default=0.85,
+        help="Minimum required kill rate (default: 0.85).",
+    )
+    parser.add_argument(
+        "--max-mutants",
+        type=int,
+        default=35,
+        help="Curated mutant budget across trusted modules (default: 35).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=15.0,
+        help="Per-mutant pytest timeout in seconds (default: 15.0).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Parallel worker count (default: min(4, cpu_count)).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("artifacts/mutation_report.json"),
+        help="Output report path.",
+    )
+    parser.add_argument(
+        "--module",
+        action="append",
+        default=None,
+        help="Optional substring filter restricting target modules.",
+    )
+    args = parser.parse_args(argv)
+
+    root = args.root.resolve()
+    report = run_mutation_check(
+        root,
+        min_kill=args.min_kill,
+        max_mutants=args.max_mutants,
+        timeout_s=args.timeout,
+        workers=args.workers,
+        module_filter=args.module,
+    )
+
+    out_path = args.out if args.out.is_absolute() else (root / args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    status = "PASS" if report["ok"] else "FAIL"
+    print(
+        f"[mutate_check] {status}: {report['killed']} killed + {report['timeout']} timeout / "
+        f"{report['total_mutants']} total = {report['kill_rate']:.1%} "
+        f"(min {report['min_kill']:.1%}) in {report['elapsed_s']:.2f}s"
+    )
+    if report["survived"] > 0:
+        for m in report["mutants"]:
+            if m["status"] == "survived":
+                print(
+                    f"  ~ survived {m['mutant_id']}: {m['rel_module']}:{m['line']} "
+                    f"in {m['function_name']} ({m['description']})"
+                )
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

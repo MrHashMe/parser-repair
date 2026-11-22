@@ -1,0 +1,62 @@
+name: CI Quality & Conformance Gate
+
+on:
+  push:
+    branches: ["main", "feature/**", "fix/**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install package and verification dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[api,viz,dev]"
+
+      - name: Static lint, strict typing, ADR-020 AST gate, spec parity & mutation kill (>=85%)
+        run: python tools/tasks.py check-arch
+
+      - name: Declarative local IaC audit (Terraform, Compose, Dockerfile)
+        run: python tools/tasks.py infra-plan
+
+      - name: Full test suite with >=85% line & branch coverage
+        run: python tools/tasks.py test
+
+      - name: Lecture 9 Chaos fault-injection suite (6/6 drills)
+        run: python tools/tasks.py chaos
+
+      - name: 16-case Tier-1 benchmark, vector figures & pandas tables
+        run: python tools/tasks.py figures
+
+      - name: CycloneDX 1.5 SBOM & dependency policy audit
+        run: python tools/tasks.py sbom
+
+      - name: Headless 1-click live demo verification
+        run: python tools/tasks.py demo
+
+      - name: Strict submission verification & evidence bundle build
+        run: python tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parser-repair-ci-artifacts
+          path: artifacts/
+          retention-days: 14

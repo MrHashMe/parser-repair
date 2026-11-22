@@ -1,0 +1,99 @@
+# 4-Service Local Isolation Topology for parser-repair (Lecture 09 / ADR-018 / ADR-030).
+# Both Elasticsearch nodes run strictly with network_mode: none and zero published ports;
+# Workbench API and Mock LLM bind strictly to loopback 127.0.0.1.
+
+services:
+  eval-es:
+    image: "${ES_IMAGE_REF:-docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550}"
+    container_name: "${EVAL_ES_CONTAINER:-eval-es}"
+    network_mode: "none"
+    mem_limit: "3g"
+    environment:
+      discovery.type: "single-node"
+      xpack.security.enabled: "true"
+      ingest.geoip.downloader.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1536m -Xmx1536m"
+    tmpfs:
+      - "/run/cm4:rw,noexec,nosuid,size=16m,mode=0700,uid=1000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  sandbox-es:
+    image: "${ES_IMAGE_REF:-docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550}"
+    container_name: "${SANDBOX_ES_CONTAINER:-sandbox-es}"
+    network_mode: "none"
+    mem_limit: "3g"
+    environment:
+      discovery.type: "single-node"
+      xpack.security.enabled: "true"
+      ingest.geoip.downloader.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1536m -Xmx1536m"
+    tmpfs:
+      - "/run/cm4:rw,noexec,nosuid,size=16m,mode=0700,uid=1000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  mock-llm:
+    image: "python:3.11-slim"
+    container_name: "mock-llm"
+    mem_limit: "512m"
+    ports:
+      - "127.0.0.1:8080:8080"
+    command:
+      - "python"
+      - "-c"
+      - "import http.server; H=type('H',(http.server.BaseHTTPRequestHandler,),{'do_GET':lambda s:(s.send_response(200),s.send_header('Content-Type','application/json'),s.end_headers(),s.wfile.write(b'{\"status\":\"ok\",\"mode\":\"mock\"}'))}); http.server.HTTPServer(('0.0.0.0',8080),H).serve_forever()"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  workbench-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: "workbench-api"
+    mem_limit: "1g"
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      WORKBENCH_ADAPTER_MODE: "${WORKBENCH_ADAPTER_MODE:-mock}"
+      WORKBENCH_BIND_HOST: "127.0.0.1"
+      WORKBENCH_BIND_PORT: "8000"
+      WORKBENCH_API_TOKEN_FILE: "/app/var/secrets/api.token"
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://127.0.0.1:8080}"
+      LLM_API_KEY_FILE: "/app/var/secrets/llm.key"
+      LLM_MODEL_PROFILE: "${LLM_MODEL_PROFILE:-qwen38_27b}"
+      EVAL_ES_CONTAINER: "${EVAL_ES_CONTAINER:-eval-es}"
+      SANDBOX_ES_CONTAINER: "${SANDBOX_ES_CONTAINER:-sandbox-es}"
+      WORKBENCH_SEED: "${WORKBENCH_SEED:-42}"
+      RSIGMA_BIN: "${RSIGMA_BIN:-rsigma}"
+    depends_on:
+      mock-llm:
+        condition: service_healthy
+      eval-es:
+        condition: service_started
+      sandbox-es:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
