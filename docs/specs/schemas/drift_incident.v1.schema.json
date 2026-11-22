@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/drift_incident.v1.schema.json",
+  "title": "DriftIncident v1",
+  "description": "Per-message-type drift or infrastructure incident emitted by C1 Monitor after scanning replay results on sandbox-es.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "job_id",
+    "producer",
+    "created_at",
+    "case_id",
+    "stream",
+    "base_sha256",
+    "normalized_message_id",
+    "raw_prefixes",
+    "parse_error_count",
+    "missing_critical_field_count",
+    "oracle_free_violation_count",
+    "total_events_seen",
+    "failing_event_ids",
+    "reason_code"
+  ],
+  "properties": {
+    "schema": { "const": "DriftIncident v1" },
+    "job_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+    "producer": { "const": "C1 Monitor" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "case_id": {
+      "oneOf": [
+        { "type": "string", "pattern": "^case-[0-9a-f]{16}$" },
+        { "type": "null" }
+      ]
+    },
+    "stream": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "base_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "normalized_message_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "raw_prefixes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "enum": ["ASA", "FTD", "OTHER"] }
+    },
+    "parse_error_count": { "type": "integer", "minimum": 0 },
+    "missing_critical_field_count": { "type": "integer", "minimum": 0 },
+    "oracle_free_violation_count": { "type": "integer", "minimum": 0 },
+    "total_events_seen": { "type": "integer", "minimum": 0 },
+    "failing_event_ids": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+    },
+    "reason_code": {
+      "type": ["string", "null"],
+      "enum": ["no_input", "es_error", null]
+    }
+  },
+  "if": {
+    "properties": { "reason_code": { "type": "string" } },
+    "required": ["reason_code"]
+  },
+  "then": {
+    "properties": { "case_id": { "type": "null" } }
+  },
+  "else": {
+    "properties": { "case_id": { "type": "string", "pattern": "^case-[0-9a-f]{16}$" } }
+  }
+}

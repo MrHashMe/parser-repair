@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/run_record.v1.schema.json",
+  "title": "RunRecord v1",
+  "description": "Hash-chained JSONL run and experiment-tracking record written via SQLite record_outbox + F_FULLFSYNC (ADR-009, ADR-024). Indexed in rebuildable runs.csv; never holds raw log lines, error text, or model text.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "seq",
+    "prev_sha256",
+    "job_id",
+    "producer",
+    "created_at",
+    "step",
+    "commit_sha",
+    "bundle_sha256",
+    "environment_sha256",
+    "model_sha256",
+    "method",
+    "mode",
+    "seed",
+    "outcome",
+    "raised_by",
+    "reason_code",
+    "cas_digests",
+    "tokens",
+    "timings_ms",
+    "metrics"
+  ],
+  "properties": {
+    "schema": { "const": "RunRecord v1" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "prev_sha256": { "$ref": "#/$defs/sha256" },
+    "job_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+    "producer": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "step": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "commit_sha": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+    "bundle_sha256": { "$ref": "#/$defs/sha256" },
+    "environment_sha256": { "$ref": "#/$defs/sha256" },
+    "model_sha256": {
+      "oneOf": [
+        { "$ref": "#/$defs/sha256" },
+        { "type": "null" }
+      ]
+    },
+    "method": { "type": ["string", "null"], "enum": ["c4", "b1_v1", "manual", null] },
+    "mode": { "type": "string", "enum": ["workflow", "benchmark", "system"] },
+    "seed": { "type": ["integer", "null"], "minimum": 0 },
+    "outcome": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "raised_by": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+    "reason_code": {
+      "type": ["string", "null"],
+      "enum": [
+        "queue_full",
+        "session_locked",
+        "refuse_run",
+        "illegal_transition",
+        "dependency_error",
+        "interrupted",
+        "c4_timeout",
+        "job_budget",
+        "inconclusive",
+        "memory_ceiling",
+        "case_too_long",
+        "receipt_changed",
+        "receipt_stale",
+        "approval_revoked",
+        "readback_mismatch",
+        "unapproved_write",
+        "outcome_alarm",
+        "backup_failed",
+        "no_input",
+        "es_error",
+        "oversize",
+        "control_character",
+        "not_json",
+        "wrong_schema_version",
+        "script_or_condition",
+        "processor_not_allowed",
+        "unknown_key",
+        "schema_violation",
+        "redos_risk",
+        "bad_pointer",
+        null
+      ]
+    },
+    "cas_digests": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sha256" }
+    },
+    "tokens": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prompt_tokens", "completion_tokens", "total_tokens"],
+          "properties": {
+            "prompt_tokens": { "type": "integer", "minimum": 0 },
+            "completion_tokens": { "type": "integer", "minimum": 0 },
+            "total_tokens": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "timings_ms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "c2_ms",
+        "c3_ms",
+        "c4_prefill_ms",
+        "c4_decode_ms",
+        "c5_ms",
+        "c6_sim_ms",
+        "c6_g5_ms",
+        "c6_rsigma_ms",
+        "c9_ms",
+        "total_ms"
+      ],
+      "properties": {
+        "c2_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c3_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c4_prefill_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c4_decode_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c5_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c6_sim_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c6_g5_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c6_rsigma_ms": { "type": ["number", "null"], "minimum": 0 },
+        "c9_ms": { "type": ["number", "null"], "minimum": 0 },
+        "total_ms": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": { "type": ["number", "boolean", "null"] }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

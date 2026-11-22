@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/deletion_record.v1.schema.json",
+  "title": "DeletionRecord v1",
+  "description": "Hash-chained tombstone record written when the operator manually deletes expired raw events, processed CAS blobs, held-out lines, C8 HTML reports, or re-replay outputs (30-day retention). Start-up CAS/report verification honors verified tombstones as expected-absent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "job_id",
+    "producer",
+    "created_at",
+    "operator",
+    "retention_policy",
+    "reason",
+    "deleted_items"
+  ],
+  "properties": {
+    "schema": { "const": "DeletionRecord v1" },
+    "job_id": { "type": "null" },
+    "producer": { "const": "CLI" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "operator": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "retention_policy": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "deleted_items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["artifact_class", "sha256", "relative_path", "deleted_at"],
+        "properties": {
+          "artifact_class": {
+            "type": "string",
+            "enum": [
+              "raw_event",
+              "processed_cas",
+              "heldout_cas",
+              "c8_report",
+              "rereplay_output"
+            ]
+          },
+          "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "relative_path": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "deleted_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

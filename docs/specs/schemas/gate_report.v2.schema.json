@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/gate_report.v2.schema.json",
+  "title": "GateReport v2",
+  "description": "Deterministic candidate acceptance report produced by C6 Gates. Version 2 adds G4 per-event Sigma verdict arrays and G5 simulated-ingest destination doc-count verification over pilot v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "job_id",
+    "producer",
+    "created_at",
+    "case_id",
+    "proposal_sha256",
+    "candidate_sha256",
+    "replay_report_sha256",
+    "scope",
+    "overall_pass",
+    "gates"
+  ],
+  "properties": {
+    "schema": { "const": "GateReport v2" },
+    "job_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "producer": { "const": "C6 Gates" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "case_id": { "type": "string", "pattern": "^case-[0-9a-f]{16}$" },
+    "proposal_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "candidate_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "replay_report_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "scope": { "type": "string", "enum": ["search_pass", "held_out"] },
+    "overall_pass": { "type": "boolean" },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["g1", "g2", "g3", "g4", "g5", "g6"],
+      "properties": {
+        "g1": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "old_events_checked", "changed_count"],
+          "properties": {
+            "status": { "type": "string", "enum": ["True", "False"] },
+            "old_events_checked": { "type": "integer", "minimum": 0 },
+            "changed_count": { "type": "integer", "minimum": 0 }
+          },
+          "if": {
+            "properties": { "status": { "const": "True" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "old_events_checked": { "minimum": 1 },
+              "changed_count": { "const": 0 }
+            }
+          }
+        },
+        "g2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "distinct_heldout_count",
+            "field_f1",
+            "missing_or_wrong_ref_fields",
+            "added_critical_fields"
+          ],
+          "properties": {
+            "status": { "type": "string", "enum": ["True", "False", "Inconclusive"] },
+            "distinct_heldout_count": { "type": "integer", "minimum": 0 },
+            "field_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "missing_or_wrong_ref_fields": { "type": "integer", "minimum": 0 },
+            "added_critical_fields": { "type": "integer", "minimum": 0 }
+          },
+          "if": {
+            "properties": { "status": { "const": "True" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "field_f1": { "type": "number", "minimum": 0.95, "maximum": 1 },
+              "missing_or_wrong_ref_fields": { "const": 0 },
+              "added_critical_fields": { "const": 0 }
+            }
+          }
+        },
+        "g3": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "deferred", "ocsf_version", "class_uid"],
+          "properties": {
+            "status": { "type": "string", "enum": ["True", "False", "N/A"] },
+            "deferred": { "type": "boolean" },
+            "ocsf_version": { "const": "1.9.0" },
+            "class_uid": { "const": 4001 }
+          }
+        },
+        "g4": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "vacuous",
+            "rsigma_version",
+            "rules_evaluated",
+            "lost_alerts",
+            "added_alerts",
+            "engine_errors",
+            "per_event_verdicts"
+          ],
+          "properties": {
+            "status": { "type": "string", "enum": ["True", "False", "N/A"] },
+            "vacuous": { "type": "boolean" },
+            "rsigma_version": { "const": "0.23.0" },
+            "rules_evaluated": { "type": "integer", "minimum": 0 },
+            "lost_alerts": { "type": "integer", "minimum": 0 },
+            "added_alerts": { "type": "integer", "minimum": 0 },
+            "engine_errors": { "type": "integer", "minimum": 0 },
+            "per_event_verdicts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["event_id", "rule_id", "expected_alert", "actual_alert", "match"],
+                "properties": {
+                  "event_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "rule_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                  "expected_alert": { "type": "boolean" },
+                  "actual_alert": { "type": "boolean" },
+                  "match": { "type": "boolean" }
+                }
+              }
+            }
+          },
+          "if": {
+            "properties": { "status": { "const": "True" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "rules_evaluated": { "minimum": 1 },
+              "lost_alerts": { "const": 0 },
+              "added_alerts": { "const": 0 },
+              "engine_errors": { "const": 0 }
+            }
+          }
+        },
+        "g5": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "pipeline_errors",
+            "undeclared_fields",
+            "wrong_type_fields",
+            "simulated_ingest_ran",
+            "destination_doc_count_post_check"
+          ],
+          "properties": {
+            "status": { "type": "string", "enum": ["True", "False"] },
+            "pipeline_errors": { "type": "integer", "minimum": 0 },
+            "undeclared_fields": { "type": "integer", "minimum": 0 },
+            "wrong_type_fields": { "type": "integer", "minimum": 0 },
+            "simulated_ingest_ran": { "type": "boolean" },
+            "destination_doc_count_post_check": { "type": "integer", "minimum": 0 }
+          },
+          "if": {
+            "properties": { "status": { "const": "True" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "pipeline_errors": { "const": 0 },
+              "undeclared_fields": { "const": 0 },
+              "wrong_type_fields": { "const": 0 },
+              "destination_doc_count_post_check": { "const": 0 }
+            }
+          }
+        },
+        "g6": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "copied_literals", "broadened_captures", "audit_required"],
+          "properties": {
+            "status": { "type": "string", "enum": ["True", "False", "Flagged"] },
+            "copied_literals": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "broadened_captures": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "audit_required": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "overall_pass": { "const": true } },
+        "required": ["overall_pass"]
+      },
+      "then": {
+        "properties": {
+          "gates": {
+            "properties": {
+              "g1": { "properties": { "status": { "const": "True" } } },
+              "g2": { "properties": { "status": { "const": "True" } } },
+              "g3": { "properties": { "status": { "enum": ["True", "N/A"] } } },
+              "g4": { "properties": { "status": { "enum": ["True", "N/A"] } } },
+              "g5": { "properties": { "status": { "const": "True" } } },
+              "g6": { "properties": { "status": { "enum": ["True", "Flagged"] } } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope": { "const": "held_out" },
+          "gates": {
+            "properties": {
+              "g2": {
+                "properties": { "status": { "const": "True" } },
+                "required": ["status"]
+              }
+            },
+            "required": ["g2"]
+          }
+        },
+        "required": ["scope", "gates"]
+      },
+      "then": {
+        "properties": {
+          "gates": {
+            "properties": {
+              "g2": {
+                "properties": {
+                  "distinct_heldout_count": { "minimum": 3 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "scope": { "const": "search_pass" } },
+        "required": ["scope"]
+      },
+      "then": {
+        "properties": {
+          "gates": {
+            "properties": {
+              "g2": {
+                "properties": {
+                  "distinct_heldout_count": { "const": 0 }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

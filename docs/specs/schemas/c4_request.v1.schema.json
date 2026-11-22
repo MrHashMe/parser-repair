@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/c4_request.v1.schema.json",
+  "title": "C4Request v1",
+  "description": "OpenAI-compatible /v1/chat/completions wire request sent by C4 Adapter to local llama-server (I2). Decoding limits and reasoning flags come from model.lock profiles.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "model",
+    "temperature",
+    "seed",
+    "max_tokens",
+    "stream",
+    "cache_prompt",
+    "messages",
+    "response_format"
+  ],
+  "properties": {
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "temperature": {
+      "const": 0
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_tokens": {
+      "type": "integer",
+      "minimum": 256,
+      "maximum": 8192,
+      "description": "OpenAI-compatible output token cap (2048 for Qwen3.8-27B thinking-off; 4096 for gpt-oss-20b reasoning-low)."
+    },
+    "stream": {
+      "const": false
+    },
+    "cache_prompt": {
+      "const": false
+    },
+    "chat_template_kwargs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enable_thinking": {
+          "type": "boolean"
+        }
+      }
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": ["low"],
+      "description": "Used only by fallback profiles such as gpt-oss-20b where thinking cannot be disabled."
+    },
+    "messages": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "prefixItems": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["role", "content"],
+          "properties": {
+            "role": { "const": "system" },
+            "content": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["role", "content"],
+          "properties": {
+            "role": { "const": "user" },
+            "content": { "type": "string", "minLength": 1 }
+          }
+        }
+      ],
+      "items": false
+    },
+    "response_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "json_schema"],
+      "properties": {
+        "type": { "const": "json_schema" },
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "strict", "schema"],
+          "properties": {
+            "name": { "const": "c4_raw_reply_v1" },
+            "strict": { "const": true },
+            "schema": { "type": "object" }
+          }
+        }
+      }
+    }
+  }
+}

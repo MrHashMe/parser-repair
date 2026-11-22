@@ -1,0 +1,471 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/patch_proposal.v1.schema.json",
+  "title": "PatchProposal v1",
+  "description": "Enriched I3 proposal validated by C5 Linter after C4 Adapter, B1 v1, or manual CLI attaches standard envelope, proposal_id, case_id, and provenance. Enforces allowlist-1.0.0 closed parameter sets.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "job_id",
+        "producer",
+        "created_at",
+        "proposal_id",
+        "case_id",
+        "provenance",
+        "kind",
+        "ops",
+        "explanation"
+      ],
+      "properties": {
+        "schema": { "const": "PatchProposal v1" },
+        "schema_version": { "const": "1.0.0" },
+        "job_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "producer": { "type": "string", "enum": ["C4 Proposer", "B1 v1 baseline", "CLI manual"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "proposal_id": { "type": "string", "pattern": "^prop-[0-9a-f]{16}$" },
+        "case_id": { "type": "string", "pattern": "^case-[0-9a-f]{16}$" },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "kind": { "const": "patch" },
+        "ops": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/op" }
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "job_id",
+        "producer",
+        "created_at",
+        "proposal_id",
+        "case_id",
+        "provenance",
+        "kind",
+        "abstention_reason"
+      ],
+      "properties": {
+        "schema": { "const": "PatchProposal v1" },
+        "schema_version": { "const": "1.0.0" },
+        "job_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "producer": { "type": "string", "enum": ["C4 Proposer", "B1 v1 baseline", "CLI manual"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "proposal_id": { "type": "string", "pattern": "^prop-[0-9a-f]{16}$" },
+        "case_id": { "type": "string", "pattern": "^case-[0-9a-f]{16}$" },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "kind": { "const": "abstain" },
+        "abstention_reason": { "$ref": "#/$defs/abstention_reason" }
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": { "producer": { "const": "C4 Proposer" } },
+        "required": ["producer"]
+      },
+      "then": {
+        "properties": {
+          "provenance": {
+            "properties": { "repairer": { "const": "c4" } },
+            "required": ["repairer"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "producer": { "const": "B1 v1 baseline" } },
+        "required": ["producer"]
+      },
+      "then": {
+        "properties": {
+          "provenance": {
+            "properties": { "repairer": { "const": "b1_v1" } },
+            "required": ["repairer"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "producer": { "const": "CLI manual" } },
+        "required": ["producer"]
+      },
+      "then": {
+        "properties": {
+          "provenance": {
+            "properties": { "repairer": { "const": "manual" } },
+            "required": ["repairer"]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "pipeline_name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,99}$"
+    },
+    "pointer": {
+      "type": "string",
+      "pattern": "^/processors/(0|[1-9][0-9]{0,3})$"
+    },
+    "field_name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repairer", "attempt", "model_id", "request_digest"],
+      "properties": {
+        "repairer": {
+          "type": "string",
+          "enum": ["c4", "b1_v1", "manual"]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "model_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "request_digest": {
+          "oneOf": [
+            { "$ref": "#/$defs/sha256" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "if": {
+        "properties": { "repairer": { "const": "c4" } },
+        "required": ["repairer"]
+      },
+      "then": {
+        "properties": {
+          "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "request_digest": { "$ref": "#/$defs/sha256" }
+        }
+      },
+      "else": {
+        "properties": {
+          "model_id": { "type": "null" },
+          "request_digest": { "type": "null" }
+        }
+      }
+    },
+    "abstention_reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "text"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "out_of_scope_processor",
+            "needs_script",
+            "needs_fixture_change",
+            "insufficient_evidence",
+            "other"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      }
+    },
+    "op": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "pipeline", "pointer", "processor"],
+          "properties": {
+            "op": { "const": "insert" },
+            "pipeline": { "$ref": "#/$defs/pipeline_name" },
+            "pointer": { "$ref": "#/$defs/pointer" },
+            "processor": { "$ref": "#/$defs/processor" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "pipeline", "pointer", "processor"],
+          "properties": {
+            "op": { "const": "replace" },
+            "pipeline": { "$ref": "#/$defs/pipeline_name" },
+            "pointer": { "$ref": "#/$defs/pointer" },
+            "processor": { "$ref": "#/$defs/processor" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "pipeline", "pointer"],
+          "properties": {
+            "op": { "const": "delete" },
+            "pipeline": { "$ref": "#/$defs/pipeline_name" },
+            "pointer": { "$ref": "#/$defs/pointer" }
+          }
+        }
+      ]
+    },
+    "processor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["grok"],
+          "properties": { "grok": { "$ref": "#/$defs/grok_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dissect"],
+          "properties": { "dissect": { "$ref": "#/$defs/dissect_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kv"],
+          "properties": { "kv": { "$ref": "#/$defs/kv_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rename"],
+          "properties": { "rename": { "$ref": "#/$defs/rename_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["date"],
+          "properties": { "date": { "$ref": "#/$defs/date_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["convert"],
+          "properties": { "convert": { "$ref": "#/$defs/convert_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gsub"],
+          "properties": { "gsub": { "$ref": "#/$defs/gsub_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["json"],
+          "properties": { "json": { "$ref": "#/$defs/json_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["split"],
+          "properties": { "split": { "$ref": "#/$defs/split_params" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["set"],
+          "properties": { "set": { "$ref": "#/$defs/set_params" } }
+        }
+      ]
+    },
+    "grok_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "patterns"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 2048 }
+        },
+        "pattern_definitions": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Z0-9_]{1,64}$" },
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 1024 }
+        },
+        "trace_match": { "type": "boolean" },
+        "ecs_compatibility": { "type": "string", "enum": ["v1", "disabled"] },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "dissect_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "pattern"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "pattern": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "append_separator": { "type": "string", "maxLength": 16 },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "kv_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "field_split", "value_split"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "field_split": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "value_split": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "target_field": { "$ref": "#/$defs/field_name" },
+        "include_keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/field_name" }
+        },
+        "exclude_keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/field_name" }
+        },
+        "prefix": { "type": "string", "maxLength": 64 },
+        "trim_key": { "type": "string", "maxLength": 32 },
+        "trim_value": { "type": "string", "maxLength": 32 },
+        "strip_brackets": { "type": "boolean" },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "rename_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "target_field"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "target_field": { "$ref": "#/$defs/field_name" },
+        "ignore_missing": { "type": "boolean" },
+        "override_target": { "type": "boolean" }
+      }
+    },
+    "date_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "formats"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "formats": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "target_field": { "$ref": "#/$defs/field_name" },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "locale": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "output_format": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "convert_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "type"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "type": {
+          "type": "string",
+          "enum": ["integer", "long", "float", "double", "string", "boolean", "auto", "ip"]
+        },
+        "target_field": { "$ref": "#/$defs/field_name" },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "gsub_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "pattern", "replacement"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "replacement": { "type": "string", "maxLength": 1024 },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "json_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "target_field": { "$ref": "#/$defs/field_name" },
+        "add_to_root": { "type": "boolean" },
+        "add_to_root_conflict_strategy": {
+          "type": "string",
+          "enum": ["replace", "merge", "fail"]
+        },
+        "allow_duplicate_keys": { "type": "boolean" },
+        "strict_json_parsing": { "type": "boolean" }
+      }
+    },
+    "split_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "separator"],
+      "properties": {
+        "field": { "$ref": "#/$defs/field_name" },
+        "separator": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "target_field": { "$ref": "#/$defs/field_name" },
+        "preserve_trailing": { "type": "boolean" },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "set_params": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["field", "value"],
+          "properties": {
+            "field": { "$ref": "#/$defs/field_name" },
+            "value": { "type": ["string", "number", "boolean", "null"] },
+            "override": { "type": "boolean" },
+            "ignore_empty_value": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["field", "copy_from"],
+          "properties": {
+            "field": { "$ref": "#/$defs/field_name" },
+            "copy_from": { "$ref": "#/$defs/field_name" },
+            "override": { "type": "boolean" },
+            "ignore_empty_value": { "type": "boolean" }
+          }
+        }
+      ]
+    }
+  }
+}

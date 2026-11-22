@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/release_manifest.v1.schema.json",
+  "title": "ReleaseManifest v1",
+  "description": "Immutable release ledger entry emitted by C9 Activate/restore after executing pipeline PUT and GET read-back on sandbox-es (I6).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "job_id",
+    "producer",
+    "created_at",
+    "stream",
+    "seq",
+    "action",
+    "approval_sha256",
+    "receipt_sha256",
+    "parser_sha256",
+    "restore_target_sha256",
+    "parser_tag",
+    "event_id_count",
+    "readback_matched",
+    "reason_code"
+  ],
+  "properties": {
+    "schema": { "const": "ReleaseManifest v1" },
+    "job_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+    "producer": { "const": "C9 Activate/restore" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "stream": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "seq": { "type": "integer", "minimum": 1 },
+    "action": { "type": "string", "enum": ["activate", "reinstall", "restore"] },
+    "approval_sha256": { "$ref": "#/$defs/sha256" },
+    "receipt_sha256": {
+      "oneOf": [
+        { "$ref": "#/$defs/sha256" },
+        { "type": "null" }
+      ]
+    },
+    "parser_sha256": { "$ref": "#/$defs/sha256" },
+    "restore_target_sha256": {
+      "oneOf": [
+        { "$ref": "#/$defs/sha256" },
+        { "type": "null" }
+      ]
+    },
+    "parser_tag": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "event_id_count": { "type": "integer", "minimum": 0 },
+    "readback_matched": { "type": "boolean" },
+    "reason_code": {
+      "type": ["string", "null"],
+      "enum": [
+        "readback_mismatch",
+        "dependency_error",
+        "interrupted",
+        "unapproved_write",
+        "outcome_alarm",
+        "approval_revoked",
+        null
+      ]
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

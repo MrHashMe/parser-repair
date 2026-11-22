@@ -1,0 +1,210 @@
+{
+  "allowlist_version": "allowlist-1.0.0",
+  "elasticsearch_version": "9.5.x",
+  "policy_mode": "default_deny",
+  "reply_limits": {
+    "max_reply_bytes": 8192,
+    "max_http_read_bytes": 65536,
+    "min_ops": 1,
+    "max_ops": 5,
+    "max_explanation_chars": 400
+  },
+  "field_name_policy": {
+    "pattern": "^[a-zA-Z0-9_.-]{1,128}$",
+    "ascii_only": true,
+    "rationale": "Prevents Unicode confusables, control characters, and delimiter smuggling in ECS field paths."
+  },
+  "control_character_policy": {
+    "rejected_unicode_categories": ["Cc", "Cf", "Co", "Cs", "Zl", "Zp"],
+    "exempted_codepoints": [
+      {
+        "codepoint": "U+0009",
+        "escape": "\\t",
+        "scope": "JSON structural whitespace and explicit processor pattern/replacement strings"
+      },
+      {
+        "codepoint": "U+000A",
+        "escape": "\\n",
+        "scope": "JSON structural whitespace and explicit processor pattern/replacement strings"
+      },
+      {
+        "codepoint": "U+000D",
+        "escape": "\\r",
+        "scope": "JSON structural whitespace and explicit processor pattern/replacement strings"
+      }
+    ],
+    "raw_unescaped_control_bytes_in_json_strings": "rejected",
+    "reason_code": "control_character"
+  },
+  "pointer_policy": {
+    "pointer_pattern": "^/processors/(0|[1-9][0-9]{0,3})$",
+    "insert_at_len_appends": true,
+    "max_ops_per_target": 1,
+    "multi_op_index_shift_rule": "If a proposal has >1 op on the same pipeline and includes any insert or delete op, ops on that pipeline must appear in strictly descending numeric index order so earlier structural ops never shift later pointers.",
+    "reason_code": "bad_pointer"
+  },
+  "banned_processors": [
+    "script",
+    "pipeline",
+    "foreach",
+    "reroute",
+    "enrich",
+    "inference",
+    "set_security_user",
+    "fail",
+    "drop",
+    "remove",
+    "terminate"
+  ],
+  "banned_parameters": [
+    "if",
+    "on_failure",
+    "ignore_failure",
+    "script"
+  ],
+  "replace_preserved_metadata": [
+    "if",
+    "on_failure",
+    "ignore_failure",
+    "tag",
+    "description"
+  ],
+  "redos_policy": {
+    "static_checks": [
+      "nested_unbounded_quantifiers",
+      "adjacent_overlapping_unbounded_quantifiers",
+      "overlapping_alternation_under_unbounded_quantifier",
+      "grok_definition_cycle",
+      "group_nesting_depth_ge_8",
+      "invalid_regex_syntax"
+    ],
+    "separator_parameters": {
+      "parameters": ["kv.field_split", "kv.value_split", "split.separator"],
+      "rule": "Must be a plain literal string or a single character class (no quantifiers, groups, or alternations)."
+    },
+    "dynamic_c6_probe_bank": {
+      "applies_to": ["gsub.pattern", "kv.field_split", "kv.value_split", "split.separator"],
+      "timeout_ms": 1000,
+      "probe_size_bytes": 8192,
+      "probe_classes": [
+        "repeated_alpha_mismatch_tail",
+        "repeated_digits_mismatch_tail",
+        "repeated_spaces_and_tabs_tail",
+        "repeated_ip_colon_port_tokens",
+        "repeated_kv_equals_quotes_brackets",
+        "nested_parentheses_and_slashes",
+        "mutated_case_failing_line_prefix_repeat",
+        "mutated_case_failing_line_suffix_repeat"
+      ],
+      "grok_watchdog_timeout_ms": 1000
+    },
+    "reason_code": "redos_risk"
+  },
+  "allowed_processors": {
+    "grok": {
+      "required_parameters": ["field", "patterns"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "patterns": { "type": "array<string>", "min_items": 1, "max_items": 20, "regex_checked": true },
+        "pattern_definitions": { "type": "map<string,string>", "key_pattern": "^[A-Z0-9_]{1,64}$", "regex_checked": true },
+        "trace_match": { "type": "boolean" },
+        "ecs_compatibility": { "type": "enum", "values": ["v1", "disabled"] },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "dissect": {
+      "required_parameters": ["field", "pattern"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "pattern": { "type": "string", "min_length": 1, "max_length": 2048 },
+        "append_separator": { "type": "string", "max_length": 16 },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "kv": {
+      "required_parameters": ["field", "field_split", "value_split"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "field_split": { "type": "string", "min_length": 1, "max_length": 64, "separator_checked": true },
+        "value_split": { "type": "string", "min_length": 1, "max_length": 64, "separator_checked": true },
+        "target_field": { "type": "field_name" },
+        "include_keys": { "type": "array<field_name>", "min_items": 1, "max_items": 64 },
+        "exclude_keys": { "type": "array<field_name>", "min_items": 1, "max_items": 64 },
+        "prefix": { "type": "string", "max_length": 64 },
+        "trim_key": { "type": "string", "max_length": 32 },
+        "trim_value": { "type": "string", "max_length": 32 },
+        "strip_brackets": { "type": "boolean" },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "rename": {
+      "required_parameters": ["field", "target_field"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "target_field": { "type": "field_name" },
+        "ignore_missing": { "type": "boolean" },
+        "override_target": { "type": "boolean" }
+      }
+    },
+    "date": {
+      "required_parameters": ["field", "formats"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "formats": { "type": "array<string>", "min_items": 1, "max_items": 16 },
+        "target_field": { "type": "field_name" },
+        "timezone": { "type": "string", "min_length": 1, "max_length": 64 },
+        "locale": { "type": "string", "min_length": 1, "max_length": 32 },
+        "output_format": { "type": "string", "min_length": 1, "max_length": 64 }
+      }
+    },
+    "convert": {
+      "required_parameters": ["field", "type"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "type": { "type": "enum", "values": ["integer", "long", "float", "double", "string", "boolean", "auto", "ip"] },
+        "target_field": { "type": "field_name" },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "gsub": {
+      "required_parameters": ["field", "pattern", "replacement"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "pattern": { "type": "string", "min_length": 1, "max_length": 1024, "regex_checked": true },
+        "replacement": { "type": "string", "max_length": 1024 },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "json": {
+      "required_parameters": ["field"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "target_field": { "type": "field_name" },
+        "add_to_root": { "type": "boolean" },
+        "add_to_root_conflict_strategy": { "type": "enum", "values": ["replace", "merge", "fail"] },
+        "allow_duplicate_keys": { "type": "boolean" },
+        "strict_json_parsing": { "type": "boolean" }
+      }
+    },
+    "split": {
+      "required_parameters": ["field", "separator"],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "separator": { "type": "string", "min_length": 1, "max_length": 64, "separator_checked": true },
+        "target_field": { "type": "field_name" },
+        "preserve_trailing": { "type": "boolean" },
+        "ignore_missing": { "type": "boolean" }
+      }
+    },
+    "set": {
+      "required_parameters_one_of": [["field", "value"], ["field", "copy_from"]],
+      "parameters": {
+        "field": { "type": "field_name" },
+        "value": { "type": "scalar_or_null" },
+        "copy_from": { "type": "field_name" },
+        "override": { "type": "boolean" },
+        "ignore_empty_value": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/approval.v1.schema.json",
+  "title": "Approval v1",
+  "description": "Human release authorization recorded by C8 Report and approval. Covers either an exact EvidenceReceipt v1 digest or a one-time Git-pinned baseline upstream package parser digest.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "approval_kind",
+        "job_id",
+        "producer",
+        "created_at",
+        "approver",
+        "receipt_sha256",
+        "parser_sha256",
+        "baseline_package_version",
+        "baseline_git_commit",
+        "report_sha256"
+      ],
+      "properties": {
+        "schema": { "const": "Approval v1" },
+        "approval_kind": { "const": "receipt" },
+        "job_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "producer": { "const": "C8 Report and approval" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "approver": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receipt_sha256": { "$ref": "#/$defs/sha256" },
+        "parser_sha256": { "type": "null" },
+        "baseline_package_version": { "type": "null" },
+        "baseline_git_commit": { "type": "null" },
+        "report_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "approval_kind",
+        "job_id",
+        "producer",
+        "created_at",
+        "approver",
+        "receipt_sha256",
+        "parser_sha256",
+        "baseline_package_version",
+        "baseline_git_commit",
+        "report_sha256"
+      ],
+      "properties": {
+        "schema": { "const": "Approval v1" },
+        "approval_kind": { "const": "baseline" },
+        "job_id": { "type": "null" },
+        "producer": { "const": "C8 Report and approval" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "approver": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receipt_sha256": { "type": "null" },
+        "parser_sha256": { "$ref": "#/$defs/sha256" },
+        "baseline_package_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "baseline_git_commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+        "report_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

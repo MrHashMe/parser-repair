@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/revocation_record.v1.schema.json",
+  "title": "RevocationRecord v1",
+  "description": "Immutable revocation of a prior Approval v1 recorded via CLI revoke -> C8. Checked by claim_activation, reconciliation check, and restore; never edited or deleted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "job_id",
+    "producer",
+    "created_at",
+    "approval_sha256",
+    "revoked_by",
+    "reason",
+    "triggered_refuse_run"
+  ],
+  "properties": {
+    "schema": { "const": "RevocationRecord v1" },
+    "job_id": { "type": "null" },
+    "producer": { "const": "C8 Report and approval" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "approval_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "revoked_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "triggered_refuse_run": { "type": "boolean" }
+  }
+}

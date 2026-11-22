@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maai-7102.local/schemas/replay_report.v1.schema.json",
+  "title": "ReplayReport v1",
+  "description": "Per-event pipeline replay output keyed by event_id, produced by C6/C7 Replay sandbox on eval-es or sandbox-es (also used to persist ADR-017 re-replay outputs in CAS/JSONL).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "job_id",
+    "producer",
+    "created_at",
+    "case_id",
+    "stream",
+    "pipeline_sha256",
+    "es_node",
+    "simulate_mode",
+    "event_count",
+    "error_count",
+    "events"
+  ],
+  "properties": {
+    "schema": { "const": "ReplayReport v1" },
+    "job_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+    "producer": { "const": "C6/C7 Replay sandbox" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "case_id": {
+      "oneOf": [
+        { "type": "string", "pattern": "^case-[0-9a-f]{16}$" },
+        { "type": "null" }
+      ]
+    },
+    "stream": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "pipeline_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "es_node": { "type": "string", "enum": ["eval-es", "sandbox-es"] },
+    "simulate_mode": { "type": "string", "enum": ["verbose", "non_verbose"] },
+    "event_count": { "type": "integer", "minimum": 0 },
+    "error_count": { "type": "integer", "minimum": 0 },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "status", "output_fields", "error_type", "error_reason"],
+        "properties": {
+          "event_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "status": { "type": "string", "enum": ["ok", "error"] },
+          "output_fields": { "type": ["object", "null"] },
+          "error_type": { "type": ["string", "null"], "maxLength": 128 },
+          "error_reason": { "type": ["string", "null"], "maxLength": 1024 }
+        }
+      }
+    }
+  }
+}
