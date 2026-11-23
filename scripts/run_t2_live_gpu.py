@@ -987,13 +987,24 @@ def render_fig6(steps: Sequence[dict[str, Any]], pdf_path: Path, png_path: Path,
     c.setLineWidth(1.8)
     for (x0, y0), (x1, y1) in zip(qpts, qpts[1:], strict=False):
         c.line(x0, y0, x1, y1)
-    for (x0, y0), s in zip(qpts, ok, strict=True):
+    for idx, ((x0, y0), s) in enumerate(zip(qpts, ok, strict=True)):
         c.setFillColor(HexColor(OKABE_ITO["orange"]))
         c.rect(x0 - 3.2, y0 - 3.2, 6.4, 6.4, stroke=0, fill=1)
         c.setFillColor(HexColor(OKABE_ITO["ink"]))
-        c.setFont("Helvetica", 6.4)
+        c.setFont("Helvetica", 6.3)
         vram = s.get("vram_peak_mib")
-        c.drawCentredString(x0, y0 + 6, f"{float(s['itl_ms']):.1f} ms" + (f" | {vram} MiB" if vram is not None else ""))
+        lbl = f"{float(s['itl_ms']):.1f} ms" + (f" ({vram / 1024.0:.2f} GiB)" if vram is not None else "")
+        dy = -14.0 if idx % 2 == 1 else 8.5
+        if idx == 0:
+            c.drawString(max(qx + 4.0, x0 - 4.0), y0 + dy, lbl)
+        elif idx == len(ok) - 1:
+            c.drawRightString(min(qx + qw - 2.0, x0 + 6.0), y0 + dy + 2.0, lbl)
+        elif idx == len(ok) - 2:
+            c.drawCentredString(x0 + 2.0, y0 - 16.0, lbl)
+        elif idx == len(ok) - 3:
+            c.drawRightString(x0 + 8.0, y0 + 9.0, lbl)
+        else:
+            c.drawCentredString(x0, y0 + dy, lbl)
     c.setStrokeColor(HexColor(OKABE_ITO["ink"]))
     c.setLineWidth(1.0)
     c.line(qx, qy, qx, qy + qh)
