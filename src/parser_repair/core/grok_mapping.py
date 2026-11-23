@@ -493,7 +493,7 @@ def check_docs_against_mapping_detailed(
     mapping_errors: list[dict[str, Any]] = []
 
     for doc_idx, entry in enumerate(docs):
-        if not isinstance(entry, Mapping) or "error" in entry:
+        if not isinstance(entry, Mapping) or entry.get("error") is not None:
             continue
         doc_obj = entry.get("doc")
         if isinstance(doc_obj, Mapping) and "_source" in doc_obj:

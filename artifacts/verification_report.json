@@ -1,7 +1,7 @@
 {
   "ok": true,
   "strict": true,
-  "generated_at": "2026-11-23T11:58:16Z",
+  "generated_at": "2026-11-23T12:14:56Z",
   "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
   "checks": {
     "docs_specs_immutable": {

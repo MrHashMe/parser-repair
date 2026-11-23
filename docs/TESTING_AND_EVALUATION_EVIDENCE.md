@@ -250,17 +250,17 @@ Generated cleanly from `artifacts/runs.csv` and `artifacts/runs_live_gpu.csv` vi
 | [`artifacts/figures/fig3_latency_ecdf.pdf`](../artifacts/figures/fig3_latency_ecdf.pdf) / [`.png`](../artifacts/figures/fig3_latency_ecdf.png) | `4,705 B` / `189,807 B` | Tier-1 log-scale latency ECDF across arms vs `NFR-1 (200s)` & `NFR-2 (900s)` ceilings. |
 | [`artifacts/figures/fig4_pareto_frontier.pdf`](../artifacts/figures/fig4_pareto_frontier.pdf) / [`.png`](../artifacts/figures/fig4_pareto_frontier.png) | `4,144 B` / `219,465 B` | Tier-1 3-axis Pareto frontier (`p95 latency` vs `audited pass rate`, bubble radius = non-pass rate). |
 | [`artifacts/figures/fig5_live_gpu_eval.pdf`](../artifacts/figures/fig5_live_gpu_eval.pdf) / [`.png`](../artifacts/figures/fig5_live_gpu_eval.png) | `3,907 B` / `179,666 B` | **Tier-2 RTX 5090 `n=32` 4-arm paired comparison** (`B1 v1 50.0%` vs `C4 7B 21.9%`, `No-C3 0.0%`, `No-Retry 18.8%`) with 10k cluster-bootstrap CIs and `ADR-033 Negative` annotation. |
-| [`artifacts/figures/fig6_live_gpu_perf.pdf`](../artifacts/figures/fig6_live_gpu_perf.pdf) / [`.png`](../artifacts/figures/fig6_live_gpu_perf.png) | `3,898 B` / `186,436 B` | **Tier-2 RTX 5090 `T2` 5-step latency/VRAM & `NFR-11` 96-call Bundle Gate** (`TTFT <= 1.24 s`, peak `10,670 MiB`, `81.25%` schema valid -> `gate_pass: false`). |
+| [`artifacts/figures/fig6_live_gpu_perf.pdf`](../artifacts/figures/fig6_live_gpu_perf.pdf) / [`.png`](../artifacts/figures/fig6_live_gpu_perf.png) | `3,898 B` / `186,436 B` | **Tier-2 RTX 5090 `T2` 5-step latency & VRAM scaling** (`168 -> 12,349` prompt tokens, `TTFT 0.20 -> 1.24 s` vs `200 s` `NFR-1`, `ITL 5.43 -> 7.02 ms/tok`, peak VRAM `10,670 MiB`). |
 | [`artifacts/tables/eval_summary.md`](../artifacts/tables/eval_summary.md) & [`.tex`](../artifacts/tables/eval_summary.tex) | `977 B` / `630 B` | Tier-1 `n=16` code-generated Markdown and LaTeX evaluation tables. |
 | [`artifacts/tables/eval_summary_live_gpu.md`](../artifacts/tables/eval_summary_live_gpu.md) & [`.tex`](../artifacts/tables/eval_summary_live_gpu.tex) | `868 B` / `969 B` | Tier-2 RTX 5090 `n=32` code-generated Markdown and LaTeX evaluation tables. |
 
 ---
 
-## 9. Supply-Chain SBOM (`0` CVEs), Policy Audit & Strict Verifier Bundle
+## 9. Supply-Chain SBOM, Offline Policy Audit & Strict Verifier Bundle
 
 - **CycloneDX 1.5 SBOM ([`artifacts/sbom.cdx.json`](../artifacts/sbom.cdx.json), `30,228 B`) & Policy Audit ([`artifacts/dep_audit.json`](../artifacts/dep_audit.json)):**
-  - `audit_mode: "offline_policy_audit_only"`, `network_calls_made: false` (`--allow-network` opt-in available), `sbom_scope: "transitive_closure"`.
-  - **`50` transitive CycloneDX 1.5 components** captured; **`18/18` `requirements.lock` pins matched** verbatim including **`setuptools==84.0.0`** (clearing CVE-2024-6345 & CVE-2025-47273 -> **`0` CVEs**); **`6/6` slim `requirements-api.lock` runtime pins matched** (`api_lockfile_forbidden_found: []` — zero dev/test/PDF/build packages inside the runtime Docker container); **`0` banned packages**; `0` errors / `0` warnings.
+  - `audit_mode: "offline_policy_audit_only"`, `network_calls_made: false` (`--allow-network` opt-in available for live `pip-audit` advisory scanning), `sbom_scope: "transitive_closure"`.
+  - **`50` transitive CycloneDX 1.5 components** captured; **`18/18` `requirements.lock` pins matched** verbatim including **`setuptools==84.0.0`** (clearing CVE-2024-6345 & CVE-2025-47273 from legacy `65.5.0`); **`6/6` slim `requirements-api.lock` runtime pins matched** (`api_lockfile_forbidden_found: []` — zero dev/test/PDF/build packages inside the runtime Docker container); **`0` banned packages**; `0` errors / `0` warnings.
 - **Strict Submission Verifier ([`artifacts/verification_report.json`](../artifacts/verification_report.json) & [`artifacts/archive_summary.json`](../artifacts/archive_summary.json)):**
   - Command: `python tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip`
   - Result: **`PASS` (`0` errors, `0` warnings)** across all **14 verification checks** — including live PDF page/section validation (`implementation_report_pdf: ok`) and automated XML metadata sanitization verification (`xml_metadata_sanitized: ok` confirming `hostname="redacted-host"` in `pytest.xml` and `<source>.</source>` in `coverage.xml`, both now tracked in Git).

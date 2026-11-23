@@ -56,7 +56,7 @@ Internal imports across all **40 modules** under `src/parser_repair/` obey the s
 ## 3. Prerequisites & Installation
 
 ### Prerequisites
-- **Required (Tier-1 Offline Verification):** Python **`3.11.x`** (`>=3.11,<3.12`, e.g., `uv python install 3.11` or `pyenv`), Git.
+- **Required (Tier-1 Offline Verification):** Python **`3.11–3.13`** (`>=3.11,<3.14`; tested on Python `3.11.7`), Git.
 - **Optional (Live Local Containers / Tier-2):** Docker Desktop / Colima (`docker compose`), Terraform `>= 1.6` (`kreuzwerker/docker`), local LM Studio or `llama-server` (`b11429`), `rsigma 0.23.0`, `elastic-package 0.126.4`.
 
 ### Online Installation (Fresh Virtualenv — Pinned)

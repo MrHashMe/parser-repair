@@ -1063,7 +1063,7 @@ def test_startup_mac_sh_is_posix_lf_only() -> None:
         "--noproxy '*'",
         "http://127.0.0.1:8080/health",
         "parser-repair startup-recover",
-        "exec uvicorn parser_repair.api.app:app",
+        "exec uvicorn parser_repair.api.app:create_app --factory",
         "--dry-run",
     ):
         assert needle in text, needle
@@ -1083,7 +1083,7 @@ def test_startup_mac_sh_dry_run_executes_nothing() -> None:
     proc = subprocess.run([sh, STARTUP_SH.as_posix(), "--dry-run"], capture_output=True, text=True, timeout=30, check=False)  # noqa: S603
     assert proc.returncode == 0, proc.stderr
     assert "[dry-run] parser-repair startup-recover" in proc.stdout
-    assert "[dry-run] exec uvicorn parser_repair.api.app:app --host 127.0.0.1 --port 8000" in proc.stdout
+    assert "[dry-run] exec uvicorn parser_repair.api.app:create_app --factory --host 127.0.0.1 --port 8000" in proc.stdout
     bad = subprocess.run([sh, STARTUP_SH.as_posix(), "--bogus"], capture_output=True, text=True, timeout=30, check=False)  # noqa: S603
     assert bad.returncode == 2
 
@@ -1149,3 +1149,21 @@ def test_http_llm_adapter_lmstudio_200_error_fallback_and_gbnf_normalize(tmp_pat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+
+def test_grok_mapping_validate_mapping_types_checks_entry_with_error_none() -> None:
+    """ES simulate entries containing `'error': None` must NOT bypass G5 mapping checks."""
+    from parser_repair.core.grok_mapping import check_docs_against_mapping_detailed
+
+    mapping = {"dynamic": "strict", "properties": {"event": {"properties": {"code": {"type": "keyword"}}}}}
+    docs = [
+        {
+            "error": None,
+            "doc": {"_source": {"_smuggled": "bad", "undeclared_field": 42}},
+        }
+    ]
+    undeclared, wrong_type, errs = check_docs_against_mapping_detailed(docs, mapping)
+    assert undeclared == 2
+    assert wrong_type == 0
+    assert len(errs) == 2

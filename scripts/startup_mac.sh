@@ -202,13 +202,13 @@ step_recover() {
 # Step 6: serve API on loopback (exec replaces this shell)
 # ---------------------------------------------------------------------------
 step_serve() {
-    log "step 6/6: uvicorn parser_repair.api.app:app --host $API_HOST --port $API_PORT"
+    log "step 6/6: uvicorn parser_repair.api.app:create_app --factory --host $API_HOST --port $API_PORT"
     if [ "$DRY_RUN" -eq 1 ]; then
-        printf '[dry-run] exec uvicorn parser_repair.api.app:app --host %s --port %s\n' "$API_HOST" "$API_PORT"
+        printf '[dry-run] exec uvicorn parser_repair.api.app:create_app --factory --host %s --port %s\n' "$API_HOST" "$API_PORT"
         log "dry run complete; nothing was executed"
         exit 0
     fi
-    exec uvicorn parser_repair.api.app:app --host "$API_HOST" --port "$API_PORT"
+    exec uvicorn parser_repair.api.app:create_app --factory --host "$API_HOST" --port "$API_PORT"
 }
 
 step_pf
