@@ -199,6 +199,7 @@ class WorkbenchError(Exception):
         *,
         context: dict[str, Any] | None = None,
     ) -> None:
+        """Initialize structured fail-closed error with closed ReasonCode and HTTP status."""
         resolved_code = (
             reason_code if isinstance(reason_code, ReasonCode) else ReasonCode(reason_code)
         )

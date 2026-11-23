@@ -139,6 +139,7 @@ class GrokExpansionError(ValueError):
     """Raised when Grok macro expansion breaches cycle, depth, size, or macro limits."""
 
     def __init__(self, code: str, detail: str) -> None:
+        """Store machine-readable Grok error `code` alongside human `detail`."""
         super().__init__(detail)
         self.code: str = code
         self.detail: str = detail
@@ -154,6 +155,7 @@ def validate_grok_definitions(
     visited: set[str] = set()
 
     def _dfs(name: str, depth: int) -> str | None:
+        """Depth-first cycle and nesting depth check for a single custom Grok definition."""
         if name in visiting or depth >= max_depth:
             return "grok_definition_cycle"
         if name in visited:
@@ -175,6 +177,114 @@ def validate_grok_definitions(
         if err is not None:
             return err
     return None
+
+
+class _GrokExpander:
+    """Stateful bounded Grok macro expander with cycle, depth, count, and length caps."""
+
+    def __init__(
+        self,
+        macros: dict[str, str],
+        *,
+        initial_chars: int,
+        max_chars: int,
+        max_expansions: int,
+        max_depth: int,
+        allow_unknown: bool,
+        emit_captures: bool,
+        rewrite_onig: bool,
+        group_map_out: dict[str, tuple[str, str | None]] | None,
+    ) -> None:
+        """Initialize expander bounds and capture-group tracking counters."""
+        self.macros = macros
+        self.max_chars = max_chars
+        self.max_expansions = max_expansions
+        self.max_depth = max_depth
+        self.allow_unknown = allow_unknown
+        self.emit_captures = emit_captures
+        self.rewrite_onig = rewrite_onig
+        self.group_map_out = group_map_out
+        self.group_counter = 0
+        self.expansion_calls = 0
+        self.total_work_chars = initial_chars
+
+    def _alloc_group(self, field_name: str, cast_type: str | None) -> str:
+        """Allocate a synthetic Python capture group name and register its target field."""
+        gname = f"__g{self.group_counter}"
+        self.group_counter += 1
+        if self.group_map_out is not None:
+            self.group_map_out[gname] = (field_name, cast_type)
+        return gname
+
+    def _replace_token(self, match: re.Match[str], stack: tuple[str, ...]) -> str:
+        """Expand one `%{MACRO[:field[:type]]}` token while enforcing expansion budgets."""
+        self.expansion_calls += 1
+        if self.expansion_calls > self.max_expansions:
+            raise GrokExpansionError(
+                "grok_expansion_oversize",
+                f"Grok pattern macro expansion count exceeded limit ({self.max_expansions})",
+            )
+        macro_name = match.group("macro")
+        field_name = match.group("field")
+        cast_type = match.group("ctype")
+        if macro_name in stack:
+            raise GrokExpansionError(
+                "grok_definition_cycle",
+                f"Grok pattern definition cycle detected for {macro_name}",
+            )
+        if macro_name in self.macros:
+            inner = self.expand(self.macros[macro_name], (*stack, macro_name))
+        elif self.allow_unknown:
+            inner = r"\S+"
+        else:
+            raise GrokExpansionError("unknown_grok_macro", f"Unknown Grok macro: {macro_name}")
+
+        if self.emit_captures and field_name:
+            gname = self._alloc_group(field_name, cast_type)
+            wrapped = f"(?P<{gname}>{inner})"
+        else:
+            wrapped = f"(?:{inner})"
+
+        self.total_work_chars += len(wrapped)
+        if self.total_work_chars > self.max_chars * 2:
+            raise GrokExpansionError(
+                "grok_expansion_oversize",
+                f"Expanded Grok pattern work exceeded cap ({self.max_chars})",
+            )
+        return wrapped
+
+    def _replace_onig(self, match: re.Match[str]) -> str:
+        """Convert an Oniguruma `(?<field>...)` named group into a Python capture group."""
+        gname = self._alloc_group(match.group(1), None)
+        return f"(?P<{gname}>"
+
+    def expand(self, expr: str, stack: tuple[str, ...]) -> str:
+        """Recursively expand `expr` under nesting depth and expanded-length limits."""
+        if len(stack) >= self.max_depth:
+            raise GrokExpansionError(
+                "grok_definition_cycle",
+                f"Grok pattern definition nesting exceeded depth {self.max_depth}",
+            )
+        if len(expr) > self.max_chars:
+            raise GrokExpansionError(
+                "grok_expansion_oversize",
+                f"Expanded Grok pattern exceeds maximum allowed length ({self.max_chars})",
+            )
+        expanded = GROK_TOKEN_RE.sub(lambda m: self._replace_token(m, stack), expr)
+        if len(expanded) > self.max_chars:
+            raise GrokExpansionError(
+                "grok_expansion_oversize",
+                f"Expanded Grok pattern exceeds maximum allowed length ({self.max_chars})",
+            )
+        if not self.rewrite_onig:
+            return expanded
+        final_expr = ONIG_NAMED_GROUP_RE.sub(self._replace_onig, expanded)
+        if len(final_expr) > self.max_chars:
+            raise GrokExpansionError(
+                "grok_expansion_oversize",
+                f"Expanded Grok pattern exceeds maximum allowed length ({self.max_chars})",
+            )
+        return final_expr
 
 
 def expand_grok_macros(
@@ -209,95 +319,18 @@ def expand_grok_macros(
             raise GrokExpansionError(def_err, f"Grok pattern_definitions failed {def_err}")
 
     emit_captures = capture_groups or (group_map_out is not None)
-    rewrite_onig = convert_oniguruma or emit_captures
-    group_counter = 0
-    expansion_calls = 0
-    total_work_chars = len(pattern)
-
-    def _expand(expr: str, stack: tuple[str, ...]) -> str:
-        nonlocal group_counter, expansion_calls, total_work_chars
-        if len(stack) >= max_depth:
-            raise GrokExpansionError(
-                "grok_definition_cycle",
-                f"Grok pattern definition nesting exceeded depth {max_depth}",
-            )
-        if len(expr) > max_chars:
-            raise GrokExpansionError(
-                "grok_expansion_oversize",
-                f"Expanded Grok pattern exceeds maximum allowed length ({max_chars})",
-            )
-
-        def _replace_token(match: re.Match[str]) -> str:
-            nonlocal group_counter, expansion_calls, total_work_chars
-            expansion_calls += 1
-            if expansion_calls > max_expansions:
-                raise GrokExpansionError(
-                    "grok_expansion_oversize",
-                    f"Grok pattern macro expansion count exceeded limit ({max_expansions})",
-                )
-            macro_name = match.group("macro")
-            field_name = match.group("field")
-            cast_type = match.group("ctype")
-            if macro_name in stack:
-                raise GrokExpansionError(
-                    "grok_definition_cycle",
-                    f"Grok pattern definition cycle detected for {macro_name}",
-                )
-            if macro_name in macros:
-                inner = _expand(macros[macro_name], (*stack, macro_name))
-            elif allow_unknown:
-                inner = r"\S+"
-            else:
-                raise GrokExpansionError(
-                    "unknown_grok_macro",
-                    f"Unknown Grok macro: {macro_name}",
-                )
-
-            if emit_captures and field_name:
-                gname = f"__g{group_counter}"
-                group_counter += 1
-                if group_map_out is not None:
-                    group_map_out[gname] = (field_name, cast_type)
-                wrapped = f"(?P<{gname}>{inner})"
-            else:
-                wrapped = f"(?:{inner})"
-
-            total_work_chars += len(wrapped)
-            if total_work_chars > max_chars * 2:
-                raise GrokExpansionError(
-                    "grok_expansion_oversize",
-                    f"Expanded Grok pattern work exceeded cap ({max_chars})",
-                )
-            return wrapped
-
-        expanded = GROK_TOKEN_RE.sub(_replace_token, expr)
-        if len(expanded) > max_chars:
-            raise GrokExpansionError(
-                "grok_expansion_oversize",
-                f"Expanded Grok pattern exceeds maximum allowed length ({max_chars})",
-            )
-
-        if not rewrite_onig:
-            return expanded
-
-        def _replace_onig(match: re.Match[str]) -> str:
-            nonlocal group_counter
-            field_name = match.group(1)
-            gname = f"__g{group_counter}"
-            group_counter += 1
-            if group_map_out is not None:
-                group_map_out[gname] = (field_name, None)
-            return f"(?P<{gname}>"
-
-        final_expr = ONIG_NAMED_GROUP_RE.sub(_replace_onig, expanded)
-        if len(final_expr) > max_chars:
-            raise GrokExpansionError(
-                "grok_expansion_oversize",
-                f"Expanded Grok pattern exceeds maximum allowed length ({max_chars})",
-            )
-        return final_expr
-
-    return _expand(pattern, ())
+    expander = _GrokExpander(
+        macros,
+        initial_chars=len(pattern),
+        max_chars=max_chars,
+        max_expansions=max_expansions,
+        max_depth=max_depth,
+        allow_unknown=allow_unknown,
+        emit_captures=emit_captures,
+        rewrite_onig=convert_oniguruma or emit_captures,
+        group_map_out=group_map_out,
+    )
+    return expander.expand(pattern, ())
 
 
 def expand_grok_with_captures(
@@ -411,6 +444,50 @@ def is_valid_iso_date_str(raw: str) -> bool:
     return True
 
 
+def _validate_es_ip_reason(value: Any) -> str | None:
+    """Validate an ES `ip` mapping field value."""
+    if not isinstance(value, str):
+        return f"expected ip string, got {type(value).__name__}"
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return f"[{value}] is not an IP string literal"
+    return None
+
+
+def _validate_es_int_reason(value: Any, es_type: str, field_path: str) -> str | None:
+    """Validate an ES signed integer mapping value including port range guards."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return f"expected {es_type}, got {type(value).__name__}"
+    lo, hi = ES_INT_BOUNDS[es_type]
+    if not (lo <= value <= hi):
+        return f"value [{value}] out of signed {es_type} range [{lo}, {hi}]"
+    if (field_path == "port" or field_path.endswith(".port")) and not (0 <= value <= 65535):
+        return f"port value [{value}] out of valid TCP/UDP port range [0, 65535]"
+    return None
+
+
+def _validate_es_float_reason(value: Any, es_type: str) -> str | None:
+    """Validate an ES floating-point mapping value, rejecting bools and NaN/Inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return f"expected {es_type}, got {type(value).__name__}"
+    if not math.isfinite(value):
+        return f"non-finite {es_type} value [{value!r}] rejected"
+    return None
+
+
+def _validate_es_date_reason(value: Any) -> str | None:
+    """Validate an ES `date` mapping value (epoch millis int or ISO-8601 string)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        lo, hi = ES_INT_BOUNDS["long"]
+        if not (lo <= value <= hi):
+            return f"epoch date [{value}] out of signed long range"
+        return None
+    if not isinstance(value, str) or not is_valid_iso_date_str(value):
+        return f"failed to parse date field [{value!r}]"
+    return None
+
+
 def validate_es_mapping_type_reason(
     value: Any,
     es_type: str,
@@ -426,49 +503,19 @@ def validate_es_mapping_type_reason(
                 return err
         return None
     if es_type == "ip":
-        if not isinstance(value, str):
-            return f"expected ip string, got {type(value).__name__}"
-        try:
-            ipaddress.ip_address(value)
-        except ValueError:
-            return f"[{value}] is not an IP string literal"
-        return None
+        return _validate_es_ip_reason(value)
     if es_type in ES_INT_BOUNDS:
-        if isinstance(value, bool) or not isinstance(value, int):
-            return f"expected {es_type}, got {type(value).__name__}"
-        lo, hi = ES_INT_BOUNDS[es_type]
-        if not (lo <= value <= hi):
-            return f"value [{value}] out of signed {es_type} range [{lo}, {hi}]"
-        if (field_path == "port" or field_path.endswith(".port")) and not (0 <= value <= 65535):
-            return f"port value [{value}] out of valid TCP/UDP port range [0, 65535]"
-        return None
+        return _validate_es_int_reason(value, es_type, field_path)
     if es_type in ("float", "double", "half_float", "scaled_float"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return f"expected {es_type}, got {type(value).__name__}"
-        if not math.isfinite(value):
-            return f"non-finite {es_type} value [{value!r}] rejected"
-        return None
+        return _validate_es_float_reason(value, es_type)
     if es_type == "boolean":
-        if not isinstance(value, bool):
-            return f"expected boolean, got {type(value).__name__}"
-        return None
+        return None if isinstance(value, bool) else f"expected boolean, got {type(value).__name__}"
     if es_type in ("keyword", "text", "wildcard"):
-        if not isinstance(value, str):
-            return f"expected {es_type} string, got {type(value).__name__}"
-        return None
+        return None if isinstance(value, str) else f"expected {es_type} string, got {type(value).__name__}"
     if es_type == "date":
-        if isinstance(value, int) and not isinstance(value, bool):
-            lo, hi = ES_INT_BOUNDS["long"]
-            if not (lo <= value <= hi):
-                return f"epoch date [{value}] out of signed long range"
-            return None
-        if not isinstance(value, str) or not is_valid_iso_date_str(value):
-            return f"failed to parse date field [{value!r}]"
-        return None
+        return _validate_es_date_reason(value)
     if es_type in ("object", "nested", "flattened"):
-        if not isinstance(value, dict):
-            return f"expected {es_type} object, got {type(value).__name__}"
-        return None
+        return None if isinstance(value, dict) else f"expected {es_type} object, got {type(value).__name__}"
     return None
 
 

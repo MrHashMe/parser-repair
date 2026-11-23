@@ -22,9 +22,10 @@
 #   - In Tier-2 `live` mode, run `workbench-api` directly on host Python (`WORKBENCH_ADAPTER_MODE=live`)
 #     so `DockerESAdapter` invokes host `docker exec -i` against the `--network none` ES containers and
 #     `HttpLLMAdapter` calls host loopback `llama-server` on `http://127.0.0.1:8080`.
-#   - In Tier-1 Compose `WORKBENCH_ADAPTER_MODE=mock`, `workbench-api` uses in-process `MockLLMAdapter`
-#     while `mock-llm` serves loopback-bridge HTTP smoke drills (`curl http://127.0.0.1:8080/health`,
-#     `POST /tokenize`, `POST /v1/chat/completions`) and Tier-2 host-run `llama-server` contract tests.
+#   - In Tier-1 Compose `WORKBENCH_ADAPTER_MODE=mock` with `WORKBENCH_USE_HTTP_MOCK_LLM=1`,
+#     `workbench-api` routes LLM HTTP calls over `workbench-bridge` to `http://mock-llm:8080`
+#     (`GET /health`, `POST /tokenize`, `POST /v1/chat/completions`) while keeping
+#     `adapter_mode="mock"` and `adapter_is_mock=True` honestly stamped.
 
 networks:
   workbench-bridge:
@@ -84,9 +85,9 @@ services:
     restart: unless-stopped
 
   mock-llm:
-    # Loopback-bridge HTTP stub for smoke drills (`curl http://127.0.0.1:8080/health`) and Tier-2
-    # host-run `llama-server` wire-contract tests (emits schema-valid C4RawReply v1 JSON).
-    # Note: in `WORKBENCH_ADAPTER_MODE=mock`, `workbench-api` uses in-process `MockLLMAdapter`.
+    # Loopback-bridge HTTP stub for Compose `workbench-api` (`WORKBENCH_USE_HTTP_MOCK_LLM=1`),
+    # smoke drills (`curl http://127.0.0.1:8080/health`), and wire-contract tests (emits
+    # schema-valid C4RawReply v1 JSON while keeping adapter_is_mock=True).
     # Tier-2 note: floating python:3.11-slim tag pending @sha256 digest pin on Tier-2 Mac pull.
     image: "python:3.11-slim"
     container_name: "mock-llm"
@@ -151,9 +152,10 @@ services:
       # (Create `var/secrets/api.token` BEFORE running `docker compose up` — see Quick-Start above!)
       - "./var/secrets:/app/var/secrets:ro"
     environment:
-      # In WORKBENCH_ADAPTER_MODE=mock, workbench-api uses in-process MockLLMAdapter/MockESAdapter;
-      # mock-llm runs alongside for loopback-bridge HTTP smoke drills & llama-server contract tests.
+      # In Compose mock mode, workbench-api uses MockESAdapter and routes HTTP LLM calls to
+      # mock-llm:8080 via WORKBENCH_USE_HTTP_MOCK_LLM=1 (keeping adapter_is_mock=True).
       WORKBENCH_ADAPTER_MODE: "${WORKBENCH_ADAPTER_MODE:-mock}"
+      WORKBENCH_USE_HTTP_MOCK_LLM: "1"
       # Container listens on internal bridge interface; host port stays strictly 127.0.0.1:8000
       API_HOST: "0.0.0.0"
       WORKBENCH_BIND_HOST: "127.0.0.1"

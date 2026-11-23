@@ -2,12 +2,13 @@
 
 NEVER modifies `src/` in-place! Copies `src/parser_repair/` into an isolated
 `tempfile.TemporaryDirectory()`, applies curated high-value decision mutations
-(`34` balanced core FSM/gate/persistence mutants + `16` surgical security,
-concurrency, and pipeline guard mutants = `50` total mutants across 19 modules),
-runs targeted fast pytest suites in parallel subprocesses (`timeout=45 s`) with
-`PYTHONPATH` + pytest `pythonpath` override pointing strictly to the mutated copy,
-writes `artifacts/mutation_report.json`, and exits `0` iff `timed_out == 0` AND
-strict `kill_rate = killed / total >= --min-kill` (default `0.85`).
+(`34` balanced core FSM/gate/persistence mutants + `51` surgical security,
+concurrency, and pipeline guard mutants = `85` total mutants across all 34
+functional non-init modules), runs targeted fast pytest suites in parallel
+subprocesses (`timeout=45 s`) with `PYTHONPATH` + pytest `pythonpath` override
+pointing strictly to the mutated copy, writes `artifacts/mutation_report.json`,
+and exits `0` iff `timed_out == 0` AND strict `kill_rate = killed / total >= --min-kill`
+(default `0.85`).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
         "tests/unit/test_c4_c5.py",
     ),
     "core/c6_c7_gates.py": (
+        "tests/adversarial/test_rt3_gates_es_sigma.py::test_rt3_high4_g6_broadened_captures_and_thompson_prefixed_redos",
         "tests/unit/test_gates_c6_c7.py",
     ),
     "core/c8_report.py": (
@@ -43,14 +45,14 @@ MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
         "tests/unit/test_c8_c9_ops.py::test_c8_kill_m014_stale_voided_receipt_rejected_without_superseding_job",
     ),
     "core/c9_release.py": (
+        "tests/unit/test_c8_c9_ops.py::test_c9_superseded_branches_es_down_and_ack_refusals",
+        "tests/unit/test_c8_c9_ops.py::test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards",
+        "tests/unit/test_c8_c9_ops.py::test_c9_multi_stream_ack_alarms_blocks_refuse_run_bypass",
         "tests/unit/test_c8_c9_ops.py::test_c9_t12b_readback_mismatch_reinstall_order",
         "tests/unit/test_c8_c9_ops.py::test_c9_monotonic_outcome_alarm_restore_p2_p1_p0_manual_recovery",
         "tests/unit/test_c8_c9_ops.py::test_c9_recover_interrupted_activations_all_branches",
-        "tests/unit/test_c8_c9_ops.py::test_c9_superseded_branches_es_down_and_ack_refusals",
-        "tests/unit/test_c8_c9_ops.py::test_c9_multi_stream_ack_alarms_blocks_refuse_run_bypass",
         "tests/unit/test_c8_c9_ops.py::test_h2_ack_alarms_refuses_when_required_cas_blob_missing_without_tombstone",
         "tests/unit/test_c8_c9_ops.py::test_h3_activate_job_commits_superseded_on_concurrent_revocation",
-        "tests/unit/test_c8_c9_ops.py::test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards",
     ),
     "core/db.py": (
         "tests/unit/test_storage_spine.py",
@@ -62,6 +64,7 @@ MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
     "core/outbox.py": (
         "tests/unit/test_storage_spine.py",
         "tests/integration/test_outbox_crash_t7.py",
+        "tests/stress/test_rt2_concurrency_crash.py::test_rt2_02_outbox_flush_recovers_torn_unflushed_tail_and_fails_closed_on_flushed_damage",
     ),
 }
 
@@ -116,7 +119,7 @@ class TargetedGuardSpec:
     test_files: tuple[str, ...]
 
 
-# 16 surgical AST mutants covering critical security, concurrency, and pipeline guards across 16 modules
+# 51 surgical AST mutants covering critical security, concurrency, and pipeline guards across all 34 functional modules
 TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
     TargetedGuardSpec(
         guard_key="c5_underscore_prefix",
@@ -191,6 +194,18 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         ),
     ),
     TargetedGuardSpec(
+        guard_key="evidence_redact_llm_rationale",
+        rel_module="core/evidence_export.py",
+        function_name="_redact_exported_cas_doc",
+        mode="disable_if",
+        test_substr="schema_name == 'PatchProposal v1'",
+        body_substr="[REDACTED]",
+        description="guard: disable LLM explanation redaction in exported evidence zip (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt1_security_fuzz.py::test_rt1_08_evidence_zip_redacts_heldout_raw_logs_and_llm_rationale",
+        ),
+    ),
+    TargetedGuardSpec(
         guard_key="evaluator_adr033_n_clusters",
         rel_module="core/evaluator.py",
         function_name="symmetric_verdict",
@@ -215,6 +230,18 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         ),
     ),
     TargetedGuardSpec(
+        guard_key="es_docker_tls_ca_cert_guard",
+        rel_module="adapters/es_docker.py",
+        function_name="DockerESAdapter._exec_curl",
+        mode="force_if_true",
+        test_substr="self._allow_insecure_tls",
+        body_substr="tls_args = ['-k']",
+        description="guard: bypass fail-closed TLS CA certificate requirement (elif allow_insecure_tls -> True)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_docker_es_adapter_tls_fails_closed_without_ca_cert",
+        ),
+    ),
+    TargetedGuardSpec(
         guard_key="worker_refuse_run_guard",
         rel_module="core/worker.py",
         function_name="_require_not_refuse_run",
@@ -224,6 +251,18 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         description="guard: disable worker refuse_run execution lock check (if alarm_state.refuse_run -> False)",
         test_files=(
             "tests/integration/test_reconcile_t6.py::test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="worker_memory_ceiling_guard",
+        rel_module="core/worker.py",
+        function_name="_MemoryWatchdog._poll_once",
+        mode="disable_if",
+        test_substr="used > self._ceiling_bytes",
+        body_substr="self._breach_event.set()",
+        description="guard: disable worker async memory ceiling latch (if used > ceiling -> False)",
+        test_files=(
+            "tests/unit/test_c8_c9_ops.py::test_worker_async_memory_watchdog_breach_mid_call_and_zero_thread_leak",
         ),
     ),
     TargetedGuardSpec(
@@ -287,6 +326,18 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         ),
     ),
     TargetedGuardSpec(
+        guard_key="c4_retry_feedback_closed_tokens_guard",
+        rel_module="core/c4_adapter.py",
+        function_name="format_retry_feedback",
+        mode="disable_if",
+        test_substr="raw_code not in _VALID_FEEDBACK_TOKENS",
+        body_substr="continue",
+        description="guard: disable C4 retry feedback closed reason-code filter (if -> False)",
+        test_files=(
+            "tests/unit/test_c4_c5.py::test_h4_gate_feedback_tokens_consistent_in_c4_adapter_and_repair_case",
+        ),
+    ),
+    TargetedGuardSpec(
         guard_key="startup_cas_refuse_run_guard",
         rel_module="core/startup_check.py",
         function_name="run_startup_check",
@@ -308,6 +359,378 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         description="guard: disable constant-time Bearer token comparison (if not hmac.compare_digest -> False)",
         test_files=(
             "tests/integration/test_api_fastapi.py::test_api_auth_boundaries_and_health_degradation",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="api_loopback_host_header_guard",
+        rel_module="api/app.py",
+        function_name="_is_allowed_loopback_host_header",
+        mode="force_if_true",
+        test_substr="allow_testserver and host_part == 'testserver'",
+        body_substr="return True",
+        description="guard: bypass loopback Host header DNS-rebinding check (if -> True)",
+        test_files=(
+            "tests/adversarial/test_rt1_security_fuzz.py::test_rt1_06_07_09_13_14_api_auth_host_size_strict_json_and_headers",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="errors_conflict_409_mapping",
+        rel_module="errors.py",
+        function_name="default_http_status",
+        mode="disable_if",
+        test_substr="code in _CONFLICT_409_CODES",
+        body_substr="return 409",
+        description="guard: disable HTTP 409 conflict status mapping for closed ReasonCodes (if -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_errors_taxonomy_and_http_mappings",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="errors_unavailable_503_mapping",
+        rel_module="errors.py",
+        function_name="default_http_status",
+        mode="disable_if",
+        test_substr="code in _UNAVAILABLE_503_CODES",
+        body_substr="return 503",
+        description="guard: disable HTTP 503 unavailable status mapping for closed ReasonCodes (if -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_errors_taxonomy_and_http_mappings",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="config_loopback_url_guard",
+        rel_module="config.py",
+        function_name="validate_loopback_url",
+        mode="disable_if",
+        test_substr="host not in allowed_hosts",
+        body_substr="loopback host",
+        description="guard: disable ADR-018 non-loopback URL rejection (if -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_config_from_env_and_loopback_guards",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="config_loopback_bind_host_guard",
+        rel_module="config.py",
+        function_name="WorkbenchConfig.__post_init__",
+        mode="disable_if",
+        test_substr="self.bind_host not in _LOOPBACK_HOSTS",
+        body_substr="Non-loopback bind_host",
+        description="guard: disable ADR-018/ADR-030 non-loopback bind_host rejection (if -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_config_from_env_and_loopback_guards",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="platform_io_secret_0600_guard",
+        rel_module="core/platform_io.py",
+        function_name="check_secret_file_permissions",
+        mode="disable_if",
+        test_substr="mode & 63",
+        body_substr="Secret file permissions must be 0600",
+        description="guard: disable POSIX 0600 secret permission enforcement (if mode & 0o077 -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_check_secret_file_permissions_windows_and_posix_monkeypatch",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="platform_io_unc_path_guard",
+        rel_module="core/platform_io.py",
+        function_name="resolve_contained_dir",
+        mode="disable_if",
+        test_substr="raw.startswith(('\\\\\\\\', '//'))",
+        body_substr="UNC path",
+        description="guard: disable UNC path rejection in resolve_contained_dir (if -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_durable_fsync_and_posix_relpath",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="grok_mapping_scalar_conflict_guard",
+        rel_module="core/grok_mapping.py",
+        function_name="lookup_mapping_field",
+        mode="disable_if",
+        test_substr="entry_type not in ('object', 'nested')",
+        body_substr="return (None, is_strict, entry_type)",
+        description="guard: disable object-on-scalar mapping conflict detection (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_grok_mapping_canonical_macros_validators_and_helpers",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="grok_mapping_es_port_range_guard",
+        rel_module="core/grok_mapping.py",
+        function_name="_validate_es_int_reason",
+        mode="disable_if",
+        test_substr="0 <= value <= 65535",
+        body_substr="TCP/UDP port range",
+        description="guard: disable ES mapping TCP/UDP port [0, 65535] bounds check (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_grok_mapping_canonical_macros_validators_and_helpers",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="schemas_json_depth_guard",
+        rel_module="core/schemas.py",
+        function_name="check_json_depth",
+        mode="disable_if",
+        test_substr="depth > max_depth",
+        body_substr="ReasonCode.SCHEMA_VIOLATION",
+        description="guard: disable Layer-0 iterative JSON nesting depth ceiling (if depth > max_depth -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_check_json_depth_guard_and_config_compose_fields",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="schemas_strict_pattern_ecma_end_guard",
+        rel_module="core/schemas.py",
+        function_name="_strict_pattern_validator",
+        mode="disable_if",
+        test_substr="re.search(strict_pat, instance) is None",
+        body_substr="ValidationError",
+        description="guard: disable ECMA-262 strict end-of-string pattern anchor check (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt1_security_fuzz.py::test_rt1_15_schema_registry_rejects_trailing_newline_on_anchored_patterns",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="cas_get_bytes_integrity_guard",
+        rel_module="core/cas.py",
+        function_name="CASStore.get_bytes",
+        mode="disable_if",
+        test_substr="sha256_prefixed(data) != digest",
+        body_substr="CAS object corruption detected",
+        description="guard: disable SHA-256 read integrity check in CASStore.get_bytes (if -> False)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_cas_detects_corruption_on_get_put_and_verify_all",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="cas_verify_all_tombstone_missing_guard",
+        rel_module="core/cas.py",
+        function_name="CASStore.verify_all",
+        mode="force_if_true",
+        test_substr="digest in tombstones",
+        body_substr="tombstoned_absent_count += 1",
+        description="guard: bypass missing-untombstoned CAS blob failure (if digest in tombstones -> True)",
+        test_files=(
+            "tests/unit/test_storage_spine.py::test_cas_verify_all_honors_tombstones_and_rejects_missing_untombstoned",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="es_access_c9_role_guard",
+        rel_module="core/es_access.py",
+        function_name="write_pipeline_c9_only",
+        mode="disable_if",
+        test_substr="role != ROLE_C9",
+        body_substr="Forbidden ES write role",
+        description="guard: disable ADR-020 sole C9 write role RBAC check (if role != ROLE_C9 -> False)",
+        test_files=(
+            "tests/integration/test_es_access.py::test_write_pipeline_c9_only_enforces_role_and_canonical_roundtrip",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="es_access_template_hash_mapping_guard",
+        rel_module="core/es_access.py",
+        function_name="ESReadClient.get_index_template_hash",
+        mode="disable_if",
+        test_substr="callable(getter)",
+        body_substr="self.get_index_mapping",
+        description="guard: bypass destination index mapping hashing in get_index_template_hash (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_docker_es_adapter_cli_wrapping_and_rbac",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="es_mock_put_pipeline_rbac_guard",
+        rel_module="adapters/es_mock.py",
+        function_name="MockESAdapter.put_pipeline",
+        mode="disable_if",
+        test_substr="role != _ROLE_C9",
+        body_substr="ES 403 Forbidden",
+        description="guard: disable MockESAdapter put_pipeline C9 RBAC guard (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_mock_es_rbac_timestamps_and_chaos_controls",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="es_mock_banned_processor_guard",
+        rel_module="adapters/es_mock.py",
+        function_name="MockESAdapter._run_single_processor",
+        mode="disable_if",
+        test_substr="handler is None",
+        body_substr="illegal_argument_exception",
+        description="guard: disable MockESAdapter banned/unknown processor rejection (if handler is None -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_mock_es_convert_errors_ignore_failure_and_banned_processor",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="llm_mock_custom_reply_oversize_guard",
+        rel_module="adapters/llm_mock.py",
+        function_name="MockLLMAdapter.chat_completions",
+        mode="disable_if",
+        test_substr="len(raw) > max_read_bytes",
+        body_substr="ReasonCode.OVERSIZE",
+        description="guard: disable MockLLMAdapter reply max_read_bytes cap (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_mock_llm_custom_replies_and_empty_case_abstain",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="llm_mock_c4_timeout_guard",
+        rel_module="adapters/llm_mock.py",
+        function_name="MockLLMAdapter.chat_completions",
+        mode="disable_if",
+        test_substr="self.scenario == 'c4_timeout'",
+        body_substr="ReasonCode.C4_TIMEOUT",
+        description="guard: disable MockLLMAdapter c4_timeout classification branch (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_mock_llm_tokenize_timeouts_and_all_10_c5_scenarios",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="llm_http_inner_content_oversize_guard",
+        rel_module="adapters/llm_http.py",
+        function_name="HttpLLMAdapter.chat_completions",
+        mode="disable_if",
+        test_substr="len(raw_reply_bytes) > reply_cap",
+        body_substr="ReasonCode.OVERSIZE",
+        description="guard: disable HttpLLMAdapter 64 KiB inner completion content cap (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_http_llm_adapter_large_tokenize_and_inner_content_cap",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="llm_http_non_json_oversize_guard",
+        rel_module="adapters/llm_http.py",
+        function_name="HttpLLMAdapter.chat_completions",
+        mode="disable_if",
+        test_substr="len(raw) > reply_cap",
+        body_substr="ReasonCode.OVERSIZE",
+        description="guard: disable HttpLLMAdapter non-JSON reply 64 KiB cap (if -> False)",
+        test_files=(
+            "tests/unit/test_adapters.py::test_http_llm_adapter_loopback_validation_live_server_and_caps",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="repair_case_strip_metadata_guard",
+        rel_module="core/repair_case.py",
+        function_name="strip_processor_metadata",
+        mode="disable_if",
+        test_substr="meta_key in params_copy",
+        body_substr="params_copy.pop",
+        description="guard: disable read-only metadata stripping (if/on_failure/ignore_failure) in RepairCase (if -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_repair_case_strips_metadata_isolates_heldout_and_checks_budget_precharge",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="repair_case_precharge_token_budget_guard",
+        rel_module="core/repair_case.py",
+        function_name="build_and_check_budget",
+        mode="disable_if",
+        test_substr="not within_budget and raise_on_exceeded",
+        body_substr="ReasonCode.CASE_TOO_LONG",
+        description="guard: disable pre-charge CASE_TOO_LONG token budget gate (if -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_repair_case_strips_metadata_isolates_heldout_and_checks_budget_precharge",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="backup_simulate_failure_alarm_guard",
+        rel_module="core/backup.py",
+        function_name="create_snapshot",
+        mode="disable_if",
+        test_substr="simulate_failure",
+        body_substr="ReasonCode.BACKUP_FAILED",
+        description="guard: disable backup failure alarm emission branch (if simulate_failure -> False)",
+        test_files=(
+            "tests/unit/test_c8_c9_ops.py::test_backup_snapshot_failure_alarm_and_recovery",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="backup_cleanup_staging_dir_guard",
+        rel_module="core/backup.py",
+        function_name="_cleanup_staging_dir",
+        mode="force_if_true",
+        test_substr="not staging_dir.exists()",
+        body_substr="return",
+        description="guard: bypass aborted .tmp_snapshot staging directory cleanup (if not exists -> True)",
+        test_files=(
+            "tests/stress/test_rt2_concurrency_crash.py::test_rt2_09_atomic_backup_rollback_on_failure_and_timestamp_collision",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="control_plane_sigma_ctrl_char_guard",
+        rel_module="core/control_plane.py",
+        function_name="_validate_sigma_raw_path",
+        mode="disable_if",
+        test_substr="ord(ch) < 32",
+        body_substr="NUL or control characters",
+        description="guard: disable NUL/control-char rejection in sigma_rules_path (if -> False)",
+        test_files=(
+            "tests/unit/test_control_plane_edges.py::test_resolve_sigma_rules_path_edge_cases",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="control_plane_manual_patch_oversize_guard",
+        rel_module="core/control_plane.py",
+        function_name="encode_manual_patch_bytes",
+        mode="disable_if",
+        test_substr="len(raw) > MAX_MANUAL_PATCH_BYTES",
+        body_substr="ReasonCode.OVERSIZE",
+        description="guard: disable 64 KiB manual_patch_json ceiling in encode_manual_patch_bytes (if -> False)",
+        test_files=(
+            "tests/unit/test_control_plane_edges.py::test_encode_manual_patch_and_submit_oversize_and_ack_map",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="api_models_create_job_manual_size_guard",
+        rel_module="api/models.py",
+        function_name="CreateJobRequest._validate_manual_patch_size",
+        mode="disable_if",
+        test_substr="MAX_MANUAL_PATCH_BYTES",
+        body_substr="raise ValueError",
+        description="guard: disable 64 KiB manual_patch_json ceiling on CreateJobRequest DTO (if -> False)",
+        test_files=(
+            "tests/unit/test_control_plane_edges.py::test_api_models_manual_patch_size_ceiling",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="api_models_reattempt_manual_size_guard",
+        rel_module="api/models.py",
+        function_name="ReAttemptRequest._validate_manual_patch_size",
+        mode="disable_if",
+        test_substr="MAX_MANUAL_PATCH_BYTES",
+        body_substr="raise ValueError",
+        description="guard: disable 64 KiB manual_patch_json ceiling on ReAttemptRequest DTO (if -> False)",
+        test_files=(
+            "tests/unit/test_control_plane_edges.py::test_api_models_manual_patch_size_ceiling",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="cli_refusal_exit_code_guard",
+        rel_module="cli/main.py",
+        function_name="_exit_code_for_error",
+        mode="disable_if",
+        test_substr="exc.reason_code in _CONFLICT_OR_REFUSAL_CODES",
+        body_substr="return _EXIT_REFUSAL",
+        description="guard: disable CLI exit-code-2 mapping for policy/refuse_run ReasonCodes (if -> False)",
+        test_files=(
+            "tests/integration/test_api_fastapi.py::test_cli_timeout_manual_utf8_streams_map_and_branch_coverage",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="cli_http_timeout_finite_guard",
+        rel_module="cli/main.py",
+        function_name="_resolve_http_timeout",
+        mode="disable_if",
+        test_substr="not math.isfinite(base) or base <= 0.0",
+        body_substr="http_timeout must be a finite positive number",
+        description="guard: disable CLI non-finite/non-positive HTTP timeout guard (if -> False)",
+        test_files=(
+            "tests/integration/test_api_fastapi.py::test_cli_timeout_manual_utf8_streams_map_and_branch_coverage",
         ),
     ),
 )
@@ -391,13 +814,34 @@ def _matches_targeted_if(node: ast.If, spec: TargetedGuardSpec) -> bool:
     return True
 
 
+def _matches_func_name(
+    class_stack: list[str],
+    func_stack: list[str],
+    target_name: str,
+) -> bool:
+    """Match either bare `func_name` or class-qualified `ClassName.method_name`."""
+    if not func_stack:
+        return False
+    if "." in target_name:
+        if not class_stack:
+            return False
+        return f"{class_stack[-1]}.{func_stack[-1]}" == target_name
+    return func_stack[-1] == target_name
+
+
 def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> int:
     """Locate the unique AST line matching `spec`; raises RuntimeError if 0 or >1 matches."""
     matched_lines: list[int] = []
 
     class _Finder(ast.NodeVisitor):
         def __init__(self) -> None:
+            self.class_stack: list[str] = []
             self.func_stack: list[str] = []
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            self.class_stack.append(node.name)
+            self.generic_visit(node)
+            self.class_stack.pop()
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
             self.func_stack.append(node.name)
@@ -412,8 +856,7 @@ def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> in
         def visit_If(self, node: ast.If) -> None:
             if (
                 spec.mode in ("disable_if", "force_if_true")
-                and self.func_stack
-                and self.func_stack[-1] == spec.function_name
+                and _matches_func_name(self.class_stack, self.func_stack, spec.function_name)
                 and _matches_targeted_if(node, spec)
             ):
                 matched_lines.append(node.lineno)
@@ -423,8 +866,7 @@ def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> in
             if (
                 spec.mode == "disable_unary_not"
                 and isinstance(node.op, ast.Not)
-                and self.func_stack
-                and self.func_stack[-1] == spec.function_name
+                and _matches_func_name(self.class_stack, self.func_stack, spec.function_name)
                 and spec.test_substr in ast.unparse(node)
             ):
                 matched_lines.append(node.lineno)
@@ -434,8 +876,7 @@ def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> in
             if (
                 spec.mode == "bypass_method_call"
                 and isinstance(node.func, ast.Attribute)
-                and self.func_stack
-                and self.func_stack[-1] == spec.function_name
+                and _matches_func_name(self.class_stack, self.func_stack, spec.function_name)
                 and spec.test_substr in ast.unparse(node)
             ):
                 matched_lines.append(node.lineno)
@@ -451,12 +892,19 @@ def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> in
 
 
 def _apply_targeted_guard_mutation(tree: ast.Module, spec: TargetedGuardSpec) -> ast.Module:
-    """Apply a single deterministic Rounds 1–4 security/concurrency guard mutation."""
+    """Apply a single deterministic security/concurrency guard mutation."""
 
     class _GuardMutator(ast.NodeTransformer):
         def __init__(self) -> None:
+            self.class_stack: list[str] = []
             self.func_stack: list[str] = []
             self.applied_count: int = 0
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+            self.class_stack.append(node.name)
+            result = self.generic_visit(node)
+            self.class_stack.pop()
+            return result
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
             self.func_stack.append(node.name)
@@ -473,8 +921,7 @@ def _apply_targeted_guard_mutation(tree: ast.Module, spec: TargetedGuardSpec) ->
         def visit_If(self, node: ast.If) -> ast.AST:
             if (
                 spec.mode in ("disable_if", "force_if_true")
-                and self.func_stack
-                and self.func_stack[-1] == spec.function_name
+                and _matches_func_name(self.class_stack, self.func_stack, spec.function_name)
                 and _matches_targeted_if(node, spec)
             ):
                 node.test = ast.Constant(value=(spec.mode == "force_if_true"))
@@ -486,8 +933,7 @@ def _apply_targeted_guard_mutation(tree: ast.Module, spec: TargetedGuardSpec) ->
             if (
                 spec.mode == "disable_unary_not"
                 and isinstance(node.op, ast.Not)
-                and self.func_stack
-                and self.func_stack[-1] == spec.function_name
+                and _matches_func_name(self.class_stack, self.func_stack, spec.function_name)
                 and spec.test_substr in ast.unparse(node)
             ):
                 self.applied_count += 1
@@ -498,8 +944,7 @@ def _apply_targeted_guard_mutation(tree: ast.Module, spec: TargetedGuardSpec) ->
             if (
                 spec.mode == "bypass_method_call"
                 and isinstance(node.func, ast.Attribute)
-                and self.func_stack
-                and self.func_stack[-1] == spec.function_name
+                and _matches_func_name(self.class_stack, self.func_stack, spec.function_name)
                 and spec.test_substr in ast.unparse(node)
             ):
                 self.applied_count += 1
@@ -743,7 +1188,7 @@ def apply_single_mutation(source: str, target_kind_key: str) -> str:
 def select_curated_mutants(
     project_root: Path,
     *,
-    max_mutants: int = 50,
+    max_mutants: int = 85,
     module_filter: list[str] | None = None,
 ) -> list[MutantSpec]:
     """Deterministically select balanced decision mutants + Rounds 1–4 targeted guard mutants."""
@@ -941,7 +1386,7 @@ def run_mutation_check(
     project_root: Path,
     *,
     min_kill: float = 0.85,
-    max_mutants: int = 50,
+    max_mutants: int = 85,
     timeout_s: float = 45.0,
     workers: int | None = None,
     module_filter: list[str] | None = None,
@@ -1046,8 +1491,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-mutants",
         type=int,
-        default=50,
-        help="Curated mutant budget across trusted modules (default: 50).",
+        default=85,
+        help="Curated mutant budget across all functional modules (default: 85).",
     )
     parser.add_argument(
         "--timeout",

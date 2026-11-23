@@ -23,6 +23,7 @@ class ESReadClient:
     """Read-only and G5 simulation Elasticsearch gateway; never holds write privileges."""
 
     def __init__(self, adapter: ESAdapter) -> None:
+        """Bind read-only gateway to `adapter` and cache its honesty metadata."""
         self._adapter = adapter
         self.meta: AdapterMeta = adapter.meta
 

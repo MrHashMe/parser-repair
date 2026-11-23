@@ -26,6 +26,7 @@ from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
+from parser_repair.core.grok_mapping import load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import FileLock, durable_fsync
 from parser_repair.core.schemas import (
@@ -37,7 +38,6 @@ from parser_repair.core.schemas import (
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 logger = logging.getLogger(__name__)
-_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 CSP_HEADER: str = (
     "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; "
@@ -66,6 +66,7 @@ _SAFE_JOB_ID_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
 
 
 def _validate_safe_report_id(identifier: str, label: str = "job_id") -> None:
+    """Validate report filename stem contains only safe ASCII characters without traversal."""
     if (
         not isinstance(identifier, str)
         or _SAFE_JOB_ID_RE.fullmatch(identifier) is None
@@ -80,6 +81,7 @@ def _validate_safe_report_id(identifier: str, label: str = "job_id") -> None:
 
 
 def _contained_report_path(reports_dir: Path, filename: str) -> Path:
+    """Resolve `reports_dir / filename` and verify it is not a symlink or directory escape."""
     root_resolved = Path(reports_dir).resolve()
     out_path = Path(reports_dir) / filename
     if out_path.is_symlink():
@@ -96,22 +98,6 @@ def _contained_report_path(reports_dir: Path, filename: str) -> Path:
             http_status=422,
         )
     return out_path
-
-
-def _load_env_sha256(config: WorkbenchConfig) -> str:
-    if config.env_lock_path.is_file():
-        try:
-            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                val = data.get("environment_sha256")
-                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
-                    return val
-        except (OSError, ValueError) as exc:
-            logger.debug(
-                "Could not read env.lock.json (%s); falling back to zero digest",
-                exc.__class__.__name__,
-            )
-    return ZERO_SHA256_PREFIXED
 
 
 def _atomic_write_utf8(path: Path, text: str) -> bytes:
@@ -159,6 +145,7 @@ def escape_html_and_bidi(text: str) -> str:
 
 
 def _format_pretty_pipeline(pipeline: dict[str, Any]) -> list[str]:
+    """Return sorted pretty-printed JSON lines of a timestamp-stripped pipeline."""
     cleaned = strip_es_pipeline_timestamps(pipeline)
     return json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False).splitlines()
 
@@ -263,30 +250,37 @@ def render_c8_report(
     attempt_str = str(receipt.get("attempt_no", ""))
     created_str = str(receipt.get("created_at", ""))
 
+    csp_escaped = escape_html_and_bidi(CSP_HEADER)
     doc_html = (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
         "<head>\n"
         '<meta charset="utf-8">\n'
-        f'<meta http-equiv="Content-Security-Policy" content="{escape_html_and_bidi(CSP_HEADER)}">\n'
+        f'<meta http-equiv="Content-Security-Policy" content="{csp_escaped}">\n'
         f"<title>C8 Review Report — {escape_html_and_bidi(job_id)}</title>\n"
         "<style>\n"
-        "body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #111; background: #fff; }\n"
-        ".banner-mock { background: #fff3cd; border: 2px solid #d97706; padding: 12px; margin-bottom: 16px; }\n"
-        ".banner-live { background: #dcfce7; border: 2px solid #15803d; padding: 12px; margin-bottom: 16px; }\n"
+        "body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; "
+        "color: #111; background: #fff; }\n"
+        ".banner-mock { background: #fff3cd; border: 2px solid #d97706; "
+        "padding: 12px; margin-bottom: 16px; }\n"
+        ".banner-live { background: #dcfce7; border: 2px solid #15803d; "
+        "padding: 12px; margin-bottom: 16px; }\n"
         "table { border-collapse: collapse; width: 100%; margin: 12px 0; }\n"
-        "th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; font-size: 13px; }\n"
+        "th, td { border: 1px solid #cbd5e1; padding: 6px 10px; "
+        "text-align: left; font-size: 13px; }\n"
         "th { background: #f1f5f9; }\n"
-        "pre { background: #0f172a; color: #e2e8f0; padding: 14px; overflow-x: auto; font-size: 12px; }\n"
+        "pre { background: #0f172a; color: #e2e8f0; padding: 14px; "
+        "overflow-x: auto; font-size: 12px; }\n"
         ".note { font-size: 12px; color: #475569; }\n"
         "</style>\n"
         "</head>\n"
         "<body>\n"
         f"{banner_html}\n"
         f"<h1>C8 Evidence Review Report: {escape_html_and_bidi(job_id)}</h1>\n"
-        "<p class=\"note\">Untrusted proposer rationales and abstention explanations are "
+        '<p class="note">Untrusted proposer rationales and abstention explanations are '
         "intentionally omitted from this report (L2 Gorillas in Our Midst mitigation). "
-        "Review ONLY the deterministic gate verdicts, unified pipeline diff, and cryptographic digests.</p>\n"
+        "Review ONLY the deterministic gate verdicts, unified pipeline diff, "
+        "and cryptographic digests.</p>\n"
         "<p>"
         f"<strong>Overall Gate Verdict:</strong> {escape_html_and_bidi(overall_str)} | "
         f"<strong>Method:</strong> <code>{escape_html_and_bidi(method_str)}</code> | "
@@ -331,19 +325,28 @@ def render_baseline_report(
     banner = (
         '<div class="banner-mock"><strong>[MOCKED]</strong> Tier 1 baseline registration.</div>'
         if adapter_is_mock
-        else '<div class="banner-live"><strong>[LIVE]</strong> Git-pinned baseline registration.</div>'
+        else (
+            '<div class="banner-live"><strong>[LIVE]</strong> '
+            "Git-pinned baseline registration.</div>"
+        )
     )
+    csp_escaped = escape_html_and_bidi(CSP_HEADER)
+    sha_esc = escape_html_and_bidi(parser_sha256)
+    ver_esc = escape_html_and_bidi(package_version)
     doc_html = (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
         "<head>\n"
         '<meta charset="utf-8">\n'
-        f'<meta http-equiv="Content-Security-Policy" content="{escape_html_and_bidi(CSP_HEADER)}">\n'
+        f'<meta http-equiv="Content-Security-Policy" content="{csp_escaped}">\n'
         f"<title>Baseline Approval Report — {escape_html_and_bidi(stream)}</title>\n"
         "<style>\n"
-        "body { font-family: system-ui, sans-serif; margin: 24px; color: #111; background: #fff; }\n"
-        ".banner-mock { background: #fff3cd; border: 2px solid #d97706; padding: 10px; margin-bottom: 14px; }\n"
-        ".banner-live { background: #dcfce7; border: 2px solid #15803d; padding: 10px; margin-bottom: 14px; }\n"
+        "body { font-family: system-ui, sans-serif; margin: 24px; "
+        "color: #111; background: #fff; }\n"
+        ".banner-mock { background: #fff3cd; border: 2px solid #d97706; "
+        "padding: 10px; margin-bottom: 14px; }\n"
+        ".banner-live { background: #dcfce7; border: 2px solid #15803d; "
+        "padding: 10px; margin-bottom: 14px; }\n"
         "table { border-collapse: collapse; width: 100%; }\n"
         "th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }\n"
         "</style>\n"
@@ -353,8 +356,8 @@ def render_baseline_report(
         f"<h1>Baseline Parser Approval: {escape_html_and_bidi(stream)}</h1>\n"
         "<table>\n"
         f"<tr><th>Stream</th><td><code>{escape_html_and_bidi(stream)}</code></td></tr>\n"
-        f"<tr><th>Parser SHA-256</th><td><code>{escape_html_and_bidi(parser_sha256)}</code></td></tr>\n"
-        f"<tr><th>Package Version</th><td><code>{escape_html_and_bidi(package_version)}</code></td></tr>\n"
+        f"<tr><th>Parser SHA-256</th><td><code>{sha_esc}</code></td></tr>\n"
+        f"<tr><th>Package Version</th><td><code>{ver_esc}</code></td></tr>\n"
         f"<tr><th>Git Commit</th><td><code>{escape_html_and_bidi(git_commit)}</code></td></tr>\n"
         "</table>\n"
         "</body>\n"
@@ -377,6 +380,7 @@ def _supersede_awaiting_job(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    """Transition an `awaiting_review` job to `superseded` and flush an outbox record."""
     logger.warning(
         "Superseding awaiting_review job=%s reason=%s",
         job_id,
@@ -457,7 +461,7 @@ def approve_receipt(
             http_status=409,
         )
 
-    # Check whether the caller explicitly submitted a voided earlier receipt while a newer valid one exists.
+    # Check whether caller submitted a voided earlier receipt while a newer valid one exists.
     with db.read_conn() as rconn:
         submitted_row = rconn.execute(
             "SELECT receipt_sha256, voided_at FROM receipts WHERE receipt_sha256 = ?",
@@ -707,7 +711,7 @@ def approve_baseline(
     }
     schemas.validate("Approval v1", approval_doc)
     approval_sha256 = cas.put_json(approval_doc)
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
 
     with db.write_tx() as conn:
         seeded = db.seed_baseline_approval_and_activation(
@@ -763,7 +767,7 @@ def reject_job(
             f"Job not found: {job_id}",
             http_status=404,
         )
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
     with db.write_tx() as conn:
         db.transition_job(job_id, "awaiting_review", "rejected", None, conn=conn)
         outbox.append_in_tx(
@@ -854,7 +858,7 @@ def record_revocation_in_tx(
         conn=conn,
     )
 
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
     commit_sha = config.resolve_commit_sha()
     outbox.append_in_tx(
         conn,

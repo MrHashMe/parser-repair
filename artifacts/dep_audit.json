@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T11:58:04Z",
+  "generated_at": "2026-11-23T13:39:39Z",
   "audit_mode": "offline_policy_audit_only",
   "network_calls_made": false,
   "sbom_scope": "transitive_closure",
@@ -176,6 +176,9 @@
     }
   ],
   "api_lockfile_forbidden_found": [],
+  "transitive_lockfile_present": true,
+  "transitive_lockfile_pins_checked": 50,
+  "transitive_lockfile_mismatches": [],
   "warnings": [],
   "errors": []
 }

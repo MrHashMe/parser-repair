@@ -1,7 +1,7 @@
 {
   "ok": true,
   "strict": true,
-  "generated_at": "2026-11-23T12:14:56Z",
+  "generated_at": "2026-11-23T13:39:52Z",
   "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
   "checks": {
     "docs_specs_immutable": {
@@ -25,12 +25,15 @@
       "components": 50
     },
     "dep_audit": {
-      "ok": true
+      "ok": true,
+      "audit_mode": "offline_policy_audit_only",
+      "transitive_lockfile_pins_checked": 50,
+      "transitive_lockfile_mismatches": 0
     },
     "mutation_report": {
       "ok": true,
       "kill_rate": 1.0,
-      "total_mutants": 50
+      "total_mutants": 85
     },
     "chaos_report": {
       "ok": true,

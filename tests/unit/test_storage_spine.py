@@ -25,7 +25,7 @@ from parser_repair import PACKAGE_VERSION, ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core import platform_io
 from parser_repair.core.cas import CASStore
-from parser_repair.core.db import Database
+from parser_repair.core.db import Database, project_alarm_state_from_rows
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import (
     FileLock,
@@ -35,11 +35,14 @@ from parser_repair.core.platform_io import (
     make_writable_for_cleanup,
     run_regex_with_timeout,
     sample_host_memory,
+    sample_process_memory,
+    sample_process_rss_bytes,
     set_readonly_0444,
     to_posix_relpath,
 )
 from parser_repair.core.schemas import (
     canonical_json_bytes,
+    check_json_depth,
     sha256_prefixed,
     utc_now_iso,
 )
@@ -174,6 +177,17 @@ def test_durable_fsync_and_posix_relpath(tmp_path: Path) -> None:
         durable_fsync(fh.fileno())
     assert to_posix_relpath(nested, tmp_path) == "a/b/file.bin"
 
+    from parser_repair.core.platform_io import resolve_contained_dir
+
+    assert resolve_contained_dir("sub/dir", default_dir=tmp_path, allowed_root=tmp_path) == (
+        tmp_path.resolve() / "sub" / "dir"
+    )
+    for unc_bad in ("\\\\host\\share", "//host/share"):
+        with pytest.raises(WorkbenchError) as exc_unc:
+            resolve_contained_dir(unc_bad, default_dir=tmp_path)
+        assert exc_unc.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+        assert exc_unc.value.http_status == 422
+
 
 def test_check_secret_file_permissions_windows_and_posix_monkeypatch(
     tmp_path: Path,
@@ -291,6 +305,271 @@ def test_sample_host_memory_returns_positive_total_and_handles_linux_parser(
     monkeypatch.setattr(platform_io.sys, "platform", "unknownos")
     fallback = sample_host_memory()
     assert fallback == MemorySample(0, 0, 0)
+
+
+def test_sample_process_rss_linux_proc_vmrss_and_darwin_ps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Current host process sample always returns non-negative RSS + positive host total RAM:
+    proc_sample = sample_process_memory()
+    assert isinstance(proc_sample, MemorySample)
+    assert proc_sample.used_bytes >= 0
+    assert proc_sample.total_bytes > 0
+    assert proc_sample.swap_used_bytes == 0
+
+    # 1. Linux `/proc/self/status` VmRSS parsing (reflects CURRENT RSS, not peak VmHWM!):
+    status_file = tmp_path / "status"
+    status_file.write_text(
+        "Name:\tpython\nVmPeak:\t900000 kB\nVmHWM:\t524288 kB\nVmRSS:\t131072 kB\nThreads:\t4\n",
+        encoding="utf-8",
+    )
+    assert platform_io._sample_linux_proc_rss_bytes(status_file) == 131072 * 1024
+
+    # RSS shrinks when memory is freed (unlike irreversible ru_maxrss):
+    status_file.write_text("VmHWM:\t524288 kB\nVmRSS:\t65536 kB\n", encoding="utf-8")
+    assert platform_io._sample_linux_proc_rss_bytes(status_file) == 65536 * 1024
+    assert platform_io._parse_linux_vmrss_bytes("VmRSS: 12 mB\n") == 12 * 1024 * 1024
+    assert platform_io._parse_linux_vmrss_bytes("VmRSS: notanint kB\n") is None
+    assert platform_io._parse_linux_vmrss_bytes("Name: python\n") is None
+
+    monkeypatch.setattr(platform_io.sys, "platform", "linux")
+    monkeypatch.setattr(platform_io, "Path", lambda _p: status_file)
+    assert sample_process_rss_bytes() == 65536 * 1024
+
+    # Linux fallback to ru_maxrss when /proc/self/status is unreadable:
+    missing_status = tmp_path / "missing_status"
+    monkeypatch.setattr(platform_io, "Path", lambda _p: missing_status)
+    monkeypatch.setattr(platform_io, "_fallback_posix_ru_maxrss_bytes", lambda: 99999)
+    assert sample_process_rss_bytes() == 99999
+
+    # Linux sample_host_memory falls back cleanly to current RSS if /proc/meminfo raises OSError:
+    fallback_host = sample_host_memory()
+    assert fallback_host == MemorySample(used_bytes=99999, total_bytes=0, swap_used_bytes=0)
+    monkeypatch.undo()
+
+    # 2. macOS (`darwin`) `ps -o rss= -p <pid>` current RSS parsing (zero shell=True):
+    captured_ps_cmds: list[list[str]] = []
+    captured_ps_kwargs: list[dict[str, Any]] = []
+
+    class _PsProc:
+        def __init__(self, returncode: int, stdout: str) -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def _fake_ps_run(cmd: list[str], **kwargs: Any) -> _PsProc:
+        captured_ps_cmds.append(list(cmd))
+        captured_ps_kwargs.append(dict(kwargs))
+        return _PsProc(0, "  49152 \n")
+
+    monkeypatch.setattr(platform_io.sys, "platform", "darwin")
+    monkeypatch.setattr(platform_io.shutil, "which", lambda name: "/bin/ps" if name == "ps" else None)
+    monkeypatch.setattr(platform_io.subprocess, "run", _fake_ps_run)
+
+    darwin_rss = sample_process_rss_bytes()
+    assert darwin_rss == 49152 * 1024
+    assert captured_ps_cmds[-1][:4] == ["/bin/ps", "-o", "rss=", "-p"]
+    assert captured_ps_kwargs[-1].get("shell", False) is False
+
+    # macOS fallback to ru_maxrss when ps fails or returns non-digit output:
+    monkeypatch.setattr(platform_io.subprocess, "run", lambda _cmd, **_kw: _PsProc(1, ""))
+    monkeypatch.setattr(platform_io, "_fallback_posix_ru_maxrss_bytes", lambda: 77777)
+    assert sample_process_rss_bytes() == 77777
+
+    monkeypatch.setattr(platform_io.shutil, "which", lambda _name: None)
+    assert platform_io._sample_darwin_ps_rss_bytes() is None
+
+
+def test_platform_io_containment_locks_and_fallback_branches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise remaining platform_io safety guards and cross-platform fallback branches."""
+    # 1. FileLock.acquire() re-entrant no-op while held & make_writable_for_cleanup missing file
+    lock_file = tmp_path / "reentrant.lock"
+    lk = FileLock(lock_file, blocking=False)
+    lk.acquire()
+    try:
+        lk.acquire()  # already held -> early return without leaking fd
+    finally:
+        lk.release()
+    make_writable_for_cleanup(tmp_path / "does_not_exist.bin")
+
+    # 2. _get_file_mode & check_secret_file_permissions symlink rejection
+    reg_file = tmp_path / "sec.key"
+    reg_file.write_text("tok", encoding="utf-8")
+    assert platform_io._get_file_mode(reg_file) > 0
+    monkeypatch.setattr(Path, "is_symlink", lambda _self: True)
+    with pytest.raises(WorkbenchError) as exc_sym:
+        check_secret_file_permissions(reg_file)
+    assert exc_sym.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+    assert platform_io._is_junction_or_symlink(reg_file) is True
+    monkeypatch.undo()
+
+    # 3. _is_junction_or_symlink junction True / OSError fallback
+    monkeypatch.setattr(platform_io.os.path, "isjunction", lambda _p: True, raising=False)
+    assert platform_io._is_junction_or_symlink(tmp_path) is True
+    monkeypatch.setattr(
+        platform_io.os.path,
+        "isjunction",
+        lambda _p: (_ for _ in ()).throw(OSError("no junction")),
+        raising=False,
+    )
+    assert platform_io._is_junction_or_symlink(tmp_path) is False
+    monkeypatch.undo()
+
+    # 4. resolve_contained_dir: existing subdir, symlink traversal, and escape checks
+    existing_sub = tmp_path / "ok_sub"
+    existing_sub.mkdir()
+    assert (
+        platform_io.resolve_contained_dir("ok_sub", default_dir=tmp_path, allowed_root=tmp_path)
+        == existing_sub.resolve()
+    )
+    monkeypatch.setattr(platform_io, "_is_junction_or_symlink", lambda _p: True)
+    with pytest.raises(WorkbenchError) as exc_junc:
+        platform_io.resolve_contained_dir("ok_sub", default_dir=tmp_path, allowed_root=tmp_path)
+    assert exc_junc.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+    monkeypatch.undo()
+
+    # 5. _parse_linux_vmrss_bytes & _sample_darwin_ps_rss_bytes error branches
+    assert platform_io._parse_linux_vmrss_bytes("VmRSS:\n") is None
+    assert platform_io._parse_linux_vmrss_bytes("VmRSS: -10 kB\n") is None
+
+    class _PsProc:
+        def __init__(self, rc: int, out: str) -> None:
+            self.returncode = rc
+            self.stdout = out
+
+    monkeypatch.setattr(platform_io.shutil, "which", lambda _n: "/bin/ps")
+    monkeypatch.setattr(
+        platform_io.subprocess,
+        "run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("ps fail")),
+    )
+    assert platform_io._sample_darwin_ps_rss_bytes() is None
+    monkeypatch.setattr(platform_io.subprocess, "run", lambda *_a, **_kw: _PsProc(0, "NaN\n"))
+    assert platform_io._sample_darwin_ps_rss_bytes() is None
+    monkeypatch.undo()
+
+    # 6. _fallback_posix_ru_maxrss_bytes on win32 + sample_process_rss_bytes / sample_host_memory edge paths
+    if platform_io.sys.platform == "win32":
+        assert platform_io._fallback_posix_ru_maxrss_bytes() == 0
+
+    monkeypatch.setattr(platform_io.sys, "platform", "freebsd")
+    monkeypatch.setattr(platform_io, "_is_posix_host", lambda: True)
+    monkeypatch.setattr(platform_io, "_fallback_posix_ru_maxrss_bytes", lambda: 12345)
+    assert sample_process_rss_bytes() == 12345
+    monkeypatch.setattr(platform_io, "_is_posix_host", lambda: False)
+    assert sample_process_rss_bytes() == 0
+    monkeypatch.setattr(
+        platform_io,
+        "_is_posix_host",
+        lambda: (_ for _ in ()).throw(RuntimeError("probe fail")),
+    )
+    assert sample_process_rss_bytes() == 0
+    monkeypatch.undo()
+
+    # 7. sample_host_memory darwin & exception fallback + _sample_darwin_memory used==0 fallback
+    monkeypatch.setattr(platform_io.sys, "platform", "darwin")
+    monkeypatch.setattr(platform_io.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(platform_io, "_sample_darwin_ps_rss_bytes", lambda: 4096)
+    darwin_mem = sample_host_memory()
+    assert darwin_mem == MemorySample(used_bytes=4096, total_bytes=0, swap_used_bytes=0)
+
+    monkeypatch.setattr(
+        platform_io,
+        "_sample_darwin_memory",
+        lambda: (_ for _ in ()).throw(RuntimeError("darwin fail")),
+    )
+    assert sample_host_memory() == MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
+    monkeypatch.undo()
+
+    # 8. run_regex_with_timeout unexpected worker error exit code
+    class _FakeProc:
+        returncode = 99
+
+        def communicate(self, input: bytes | None = None, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return (b"", b"")
+
+    monkeypatch.setattr(platform_io.subprocess, "Popen", lambda *_a, **_kw: _FakeProc())
+    assert run_regex_with_timeout("abc", ["abc"]) == (False, "regex_worker_error")
+    monkeypatch.undo()
+
+
+def test_check_json_depth_guard_and_config_compose_fields(
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Depth exactly equal to limit passes:
+    check_json_depth(b"{" * 32 + b"}" * 32, max_depth=32)
+    check_json_depth(b"[" * 32 + b"]" * 32, max_depth=32)
+    check_json_depth('{"a": [1, 2, {"b": 3}]}', max_depth=3)
+
+    # Braces/brackets inside quoted strings and escaped quotes/backslashes are ignored:
+    check_json_depth(
+        b'{"braces":"' + b"{" * 100 + b'","esc":"\\"[[[[[[","bs":"\\\\"}',
+        max_depth=1,
+    )
+
+    # Exceeding max_depth fails closed with SCHEMA_VIOLATION (422), stack-safe on huge depth:
+    with pytest.raises(WorkbenchError) as exc_33:
+        check_json_depth(b"[" * 33 + b"]" * 33, max_depth=32)
+    assert exc_33.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+    assert exc_33.value.http_status == 422
+
+    with pytest.raises(WorkbenchError) as exc_deep:
+        check_json_depth(b"[" * 5000 + b"]" * 5000, max_depth=32)
+    assert exc_deep.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+
+    with pytest.raises(WorkbenchError):
+        check_json_depth(b"{}", max_depth=-1)
+
+    # Config Compose HTTP mock-LLM toggle + default_stream_fixtures validation:
+    cfg_default = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / "v0")
+    assert cfg_default.use_http_mock_llm is False
+    assert "logs-cisco_asa.log-default" in cfg_default.default_stream_fixtures
+
+    monkeypatch.setenv("WORKBENCH_USE_HTTP_MOCK_LLM", "1")
+    cfg_env = WorkbenchConfig.from_env(project_root=project_root, var_dir=tmp_path / "v1")
+    assert cfg_env.use_http_mock_llm is True
+
+    monkeypatch.setenv("WORKBENCH_USE_HTTP_MOCK_LLM", "maybe")
+    with pytest.raises(ValueError):
+        WorkbenchConfig.from_env(project_root=project_root, var_dir=tmp_path / "v2")
+
+    with pytest.raises(ValueError):
+        WorkbenchConfig(
+            project_root=project_root,
+            var_dir=tmp_path / "v3",
+            default_stream_fixtures={"bad": "not-a-dict"},  # type: ignore[dict-item]
+        )
+
+
+def test_project_alarm_state_from_rows_pure_projection() -> None:
+    proj_empty = project_alarm_state_from_rows([], [])
+    assert proj_empty.refuse_run is False
+    assert proj_empty.open_alarms == []
+    assert proj_empty.reasons == []
+
+    rows = [
+        {"seq": 1, "step": "alarm_raised", "reason_code": "unapproved_write"},
+        {"seq": 2, "step": "alarm_acked"},
+        {"seq": 3, "step": "alarm_raised", "reason_code": "outcome_alarm"},
+        {"seq": 4, "step": "backup_ok"},
+        {"seq": 5, "step": "backup_failed"},
+    ]
+    proj = project_alarm_state_from_rows(rows, ["cisco-asa"])
+    assert proj.refuse_run is True
+    assert proj.last_ack_seq == 2
+    assert len(proj.open_alarms) == 1 and proj.open_alarms[0]["seq"] == 3
+    assert proj.backup_failed_open is True
+    assert proj.active_approval_revoked_streams == ["cisco-asa"]
+    assert proj.reasons == [
+        "alarm_raised:outcome_alarm:seq=3",
+        "backup_failed:seq=5",
+        "active_approval_revoked:cisco-asa",
+    ]
 
 
 # ---------------------------------------------------------------------------

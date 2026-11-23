@@ -96,8 +96,11 @@ class CreateJobRequest(BaseModel):
         cls,
         value: dict[str, Any] | str | None,
     ) -> dict[str, Any] | str | None:
+        """Enforce the 64 KiB raw UTF-8 byte ceiling on inline manual patch strings."""
         if isinstance(value, str) and len(value.encode("utf-8")) > MAX_MANUAL_PATCH_BYTES:
-            raise ValueError(f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes")
+            raise ValueError(
+                f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes"
+            )
         return value
 
 
@@ -152,6 +155,7 @@ class ReAttemptRequest(BaseModel):
         cls,
         value: dict[str, Any] | str | None,
     ) -> dict[str, Any] | str | None:
+        """Enforce the 64 KiB raw UTF-8 byte ceiling on re-attempt manual patch strings."""
         if isinstance(value, str) and len(value.encode("utf-8")) > MAX_MANUAL_PATCH_BYTES:
             raise ValueError(
                 f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes"

@@ -58,6 +58,7 @@ _STREAM_TRANSPORT_MULTIPLIER = 64
 _STREAM_LINE_MAX_BYTES = _CHAT_TRANSPORT_MAX_BYTES
 _FALSE_STRINGS = frozenset({"0", "false", "no", "off"})
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on", ""})
+_MOCK_INTERNAL_LLM_HOSTS: frozenset[str] = frozenset({"mock-llm"})
 
 
 def resolve_llm_env_options() -> tuple[str | None, bool]:
@@ -124,6 +125,7 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
 
 
 def _validate_timeout(timeout_s: float) -> float:
+    """Validate and return a strictly positive finite timeout in seconds."""
     eff_timeout_s = float(timeout_s)
     if not math.isfinite(eff_timeout_s) or eff_timeout_s <= 0.0:
         raise ValueError(f"timeout_s must be finite and > 0: {timeout_s!r}")
@@ -131,6 +133,7 @@ def _validate_timeout(timeout_s: float) -> float:
 
 
 def _timeout_error(eff_timeout_s: float) -> WorkbenchError:
+    """Build a standardized `C4_TIMEOUT` error for exceeded HTTP deadlines."""
     return WorkbenchError(
         ReasonCode.C4_TIMEOUT,
         f"LLM HTTP request timed out after {eff_timeout_s:.1f}s",
@@ -225,6 +228,7 @@ def normalize_gbnf_schema(schema: dict[str, Any]) -> dict[str, Any]:
     defs: dict[str, Any] = raw_defs if isinstance(raw_defs, dict) else {}
 
     def _walk(node: Any, seen: frozenset[str]) -> Any:
+        """Recursively inline `$defs` references and strip GBNF-unsafe length bounds."""
         if isinstance(node, dict):
             ref = node.get("$ref")
             if isinstance(ref, str) and ref.startswith("#/$defs/"):
@@ -258,12 +262,18 @@ class HttpLLMAdapter:
         disable_thinking: bool = True,
         tokenizer_json_path: Path | None = None,
         gbnf_normalize: bool = True,
+        declare_mock: bool = False,
     ) -> None:
-        scheme, host, port, base_path = validate_loopback_url(base_url, "LLM base_url")
-        self.meta: AdapterMeta = AdapterMeta(
-            mode="live",
-            is_mock=False,
-            label="llama-server-http",
+        """Initialize the loopback HTTP LLM adapter with optional mock-container labeling."""
+        scheme, host, port, base_path = validate_loopback_url(
+            base_url,
+            "LLM base_url",
+            extra_allowed_hosts=_MOCK_INTERNAL_LLM_HOSTS if declare_mock else frozenset(),
+        )
+        self.meta: AdapterMeta = (
+            AdapterMeta(mode="mock", is_mock=True, label="mock-llm-http")
+            if declare_mock
+            else AdapterMeta(mode="live", is_mock=False, label="llama-server-http")
         )
         self._scheme = scheme
         self._host = host
@@ -290,6 +300,12 @@ class HttpLLMAdapter:
 
     def _load_api_key(self) -> str:
         """Verify 0600 permissions (POSIX) / non-symlink regular file and read bearer key."""
+        if (
+            self.meta.is_mock
+            and not self._api_key_file.exists()
+            and not self._api_key_file.is_symlink()
+        ):
+            return "mock-llm-local"
         check_secret_file_permissions(self._api_key_file)
         try:
             key = self._api_key_file.read_text(encoding="utf-8").strip()
@@ -328,6 +344,7 @@ class HttpLLMAdapter:
         remaining: float,
         response: http.client.HTTPResponse | None = None,
     ) -> None:
+        """Apply remaining monotonic deadline timeout to the underlying HTTP socket."""
         sock = conn.sock
         if sock is None and response is not None and response.fp is not None:
             raw_fp = getattr(response.fp, "raw", None)
@@ -345,6 +362,7 @@ class HttpLLMAdapter:
         max_read_bytes: int,
         require_auth: bool,
     ) -> tuple[int, bytes]:
+        """Execute a single loopback HTTP request with Slowloris deadline and byte caps."""
         eff_timeout_s = _validate_timeout(timeout_s)
 
         headers: dict[str, str] = {"Accept": "application/json"}
@@ -356,6 +374,7 @@ class HttpLLMAdapter:
         deadline = time.monotonic() + eff_timeout_s
 
         def _remaining_or_timeout() -> float:
+            """Return remaining deadline seconds or raise `C4_TIMEOUT` when expired."""
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 raise _timeout_error(eff_timeout_s)
@@ -623,6 +642,7 @@ class HttpLLMAdapter:
         return self._prepare_payload(payload)[0]
 
     def _note_extra_body_rejected(self, injected: tuple[str, ...]) -> None:
+        """Disable future injected kwargs after a server rejects them with HTTP 400."""
         self._extra_body_rejected = True
         logger.info(
             "LLM server rejected injected request keys %s (HTTP 400); retrying once without them",
@@ -631,6 +651,7 @@ class HttpLLMAdapter:
 
     @staticmethod
     def _encode_body(payload: dict[str, Any]) -> bytes:
+        """Encode JSON request payload as compact UTF-8 bytes."""
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
     # ------------------------------------------------------------------
@@ -640,6 +661,7 @@ class HttpLLMAdapter:
     def _post_chat(
         self, payload: dict[str, Any], *, timeout_s: float, transport_cap: int
     ) -> tuple[int, bytes, float]:
+        """POST a chat completion payload and return `(status, raw_body, elapsed_ms)`."""
         body = self._encode_body(payload)
         t0 = time.perf_counter()
         status, raw = self._request_bounded(
@@ -864,6 +886,7 @@ class HttpLLMAdapter:
         deadline = time.monotonic() + eff_timeout_s
 
         def _remaining_or_timeout() -> float:
+            """Return remaining stream deadline seconds or raise `C4_TIMEOUT` when expired."""
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 raise _timeout_error(eff_timeout_s)
@@ -945,6 +968,7 @@ class HttpLLMAdapter:
 
     @staticmethod
     def _build_profile(state: _StreamState, *, t_send: float, t_end: float) -> StreamingProfile:
+        """Compute TTFT, ITL percentiles, and decode tok/s from accumulated SSE state."""
         times = state.token_times
         total_ms = max(0.0, (t_end - t_send) * 1000.0)
         ttft_ms = max(0.0, (times[0] - t_send) * 1000.0) if times else total_ms

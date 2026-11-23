@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import uuid
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
@@ -51,9 +52,56 @@ logger = logging.getLogger(__name__)
 MAX_MANUAL_PATCH_BYTES: int = 65_536
 _HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 _SIGMA_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".yml", ".yaml"})
+_TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
+
+
+@dataclass(frozen=True)
+class _StreamFixtureDefaults:
+    """Registered Tier-1 local fixture filenames for a known ingest pipeline."""
+
+    stream: str
+    base_pipeline_file: str
+    index_mapping_file: str
+    old_events_file: str
+    sigma_rules_file: str
+
+
+def _stream_fixture_registry(config: WorkbenchConfig) -> dict[str, _StreamFixtureDefaults]:
+    """Build per-pipeline fixture defaults from `config.default_stream_fixtures`."""
+    registry: dict[str, _StreamFixtureDefaults] = {}
+    for pipe_id, spec in config.default_stream_fixtures.items():
+        if not isinstance(spec, dict):
+            continue
+        registry[pipe_id] = _StreamFixtureDefaults(
+            stream=str(spec.get("stream", "")),
+            base_pipeline_file=str(spec.get("base_pipeline", "")),
+            index_mapping_file=str(spec.get("index_mapping", "")),
+            old_events_file=str(spec.get("old_events", "")),
+            sigma_rules_file=str(spec.get("sigma_rules", "")),
+        )
+    return registry
+
+
+def _lookup_stream_fixture_defaults(
+    config: WorkbenchConfig,
+    pipeline_id: str,
+    *,
+    stream: str | None = None,
+) -> _StreamFixtureDefaults | None:
+    """Return configured mock fixture defaults for `pipeline_id` or `stream`, if any."""
+    registry = _stream_fixture_registry(config)
+    direct = registry.get(pipeline_id)
+    if direct is not None:
+        return direct
+    if stream is not None:
+        for entry in registry.values():
+            if entry.stream == stream:
+                return entry
+    return None
 
 
 def _is_junction_or_symlink(path: Path) -> bool:
+    """Return True if `path` is a symlink or Windows directory junction."""
     if path.is_symlink():
         return True
     isjunction = getattr(os.path, "isjunction", None)
@@ -112,75 +160,49 @@ def load_api_bearer_token(config: WorkbenchConfig) -> str:
     return token
 
 
-def resolve_sigma_rules_path(
-    config: WorkbenchConfig,
-    raw_path: str | None,
-) -> Path | None:
-    """Strictly contain `sigma_rules_path` inside `config.configs_dir`.
+def _sigma_violation(detail: str) -> WorkbenchError:
+    """Construct a 422 `SCHEMA_VIOLATION` error for rejected Sigma rule paths."""
+    return WorkbenchError(ReasonCode.SCHEMA_VIOLATION, detail, http_status=422)
 
-    Rejects absolute paths, `..`, `.`, UNC (`\\\\`/`//`), `:` (drive letters & Windows ADS),
-    NUL / control characters, symlinks/junctions, non-YAML files, and paths outside
-    `config.configs_dir` with `WorkbenchError(ReasonCode.SCHEMA_VIOLATION, ..., http_status=422)`.
-    Accepts clean relative paths such as `"configs/fixtures/sigma_rules_asa.yml"` or
-    `"fixtures/sigma_rules_asa.yml"` that resolve to a regular `.yml`/`.yaml` file inside
-    `config.configs_dir`.
-    """
+
+def _validate_sigma_raw_path(raw_path: str | None) -> list[str] | None:
+    """Validate lexical safety of `raw_path` and split into clean path segments."""
     if raw_path is None:
         return None
     if not isinstance(raw_path, str):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must be a string",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path must be a string")
     if raw_path == "":
         return None
     if raw_path != raw_path.strip() or not raw_path.strip():
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must not be whitespace or have leading/trailing spaces",
-            http_status=422,
+        raise _sigma_violation(
+            "sigma_rules_path must not be whitespace or have leading/trailing spaces"
         )
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_path):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must not contain NUL or control characters",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path must not contain NUL or control characters")
     if raw_path.startswith(("\\\\", "//")):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must not be a UNC path",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path must not be a UNC path")
     if ":" in raw_path:
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must not contain drive letters or ':'",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path must not contain drive letters or ':'")
     if (
         raw_path.startswith(("/", "\\"))
         or PurePosixPath(raw_path).is_absolute()
         or PureWindowsPath(raw_path).is_absolute()
         or Path(raw_path).is_absolute()
     ):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must be a relative path inside configs_dir",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path must be a relative path inside configs_dir")
 
     parts = raw_path.replace("\\", "/").split("/")
     if any(seg in ("", ".", "..") for seg in parts):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path contains unsafe path segments",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path contains unsafe path segments")
+    return parts
 
-    configs_root = config.configs_dir.resolve()
-    project_root = config.project_root.resolve()
+
+def _resolve_sigma_subparts(
+    parts: list[str],
+    configs_root: Path,
+    project_root: Path,
+) -> list[str]:
+    """Strip repo-relative `configs/` prefix when present and block project-root escapes."""
     try:
         configs_rel_parts = configs_root.relative_to(project_root).parts
     except ValueError:
@@ -189,82 +211,66 @@ def resolve_sigma_rules_path(
     if configs_rel_parts and tuple(parts[: len(configs_rel_parts)]) == configs_rel_parts:
         sub_parts = parts[len(configs_rel_parts) :]
         if not sub_parts:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "sigma_rules_path must point to a rule file inside configs_dir",
-                http_status=422,
-            )
-    else:
-        # Reject repo-relative escapes (e.g. "pyproject.toml", "docs/specs/schema.sql").
-        proj_cand = project_root / Path(*parts)
-        try:
-            proj_resolved = proj_cand.resolve()
-        except OSError as exc:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "Invalid sigma_rules_path",
-                http_status=422,
-            ) from exc
-        if proj_cand.exists() and not proj_resolved.is_relative_to(configs_root):
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "sigma_rules_path must reside inside configs_dir",
-                http_status=422,
-            )
-        sub_parts = parts
+            raise _sigma_violation("sigma_rules_path must point to a rule file inside configs_dir")
+        return sub_parts
 
+    proj_cand = project_root / Path(*parts)
+    try:
+        proj_resolved = proj_cand.resolve()
+    except OSError as exc:
+        raise _sigma_violation("Invalid sigma_rules_path") from exc
+    if proj_cand.exists() and not proj_resolved.is_relative_to(configs_root):
+        raise _sigma_violation("sigma_rules_path must reside inside configs_dir")
+    return parts
+
+
+def _walk_and_verify_sigma_path(configs_root: Path, sub_parts: list[str]) -> Path:
+    """Walk each segment rejecting symlinks/junctions and verify YAML regular file."""
     cur = configs_root
     for seg in sub_parts:
         cur = cur / seg
         if _is_junction_or_symlink(cur):
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "sigma_rules_path must not traverse a symlink or junction",
-                http_status=422,
-            )
+            raise _sigma_violation("sigma_rules_path must not traverse a symlink or junction")
         if cur.exists():
             try:
                 if not cur.resolve().is_relative_to(configs_root):
-                    raise WorkbenchError(
-                        ReasonCode.SCHEMA_VIOLATION,
-                        "sigma_rules_path escapes configs_dir",
-                        http_status=422,
-                    )
+                    raise _sigma_violation("sigma_rules_path escapes configs_dir")
             except OSError as exc:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "Invalid sigma_rules_path",
-                    http_status=422,
-                ) from exc
+                raise _sigma_violation("Invalid sigma_rules_path") from exc
 
     try:
         resolved = cur.resolve()
     except OSError as exc:
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "Invalid sigma_rules_path",
-            http_status=422,
-        ) from exc
+        raise _sigma_violation("Invalid sigma_rules_path") from exc
 
     if not resolved.is_relative_to(configs_root) or resolved == configs_root:
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path escapes configs_dir",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path escapes configs_dir")
     if resolved.suffix.lower() not in _SIGMA_ALLOWED_SUFFIXES:
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path must reference a .yml or .yaml file inside configs_dir",
-            http_status=422,
+        raise _sigma_violation(
+            "sigma_rules_path must reference a .yml or .yaml file inside configs_dir"
         )
     if not resolved.is_file():
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            "sigma_rules_path does not exist inside configs_dir",
-            http_status=422,
-        )
+        raise _sigma_violation("sigma_rules_path does not exist inside configs_dir")
     return resolved
+
+
+def resolve_sigma_rules_path(
+    config: WorkbenchConfig,
+    raw_path: str | None,
+) -> Path | None:
+    """Strictly contain `sigma_rules_path` inside `config.configs_dir`.
+
+    Rejects absolute paths, `..`, `.`, UNC (`\\\\`/`//`), `:` (drive letters & ADS),
+    NUL/control characters, symlinks/junctions, non-YAML files, and escapes outside
+    `config.configs_dir` with `WorkbenchError(ReasonCode.SCHEMA_VIOLATION, ..., 422)`.
+    """
+    parts = _validate_sigma_raw_path(raw_path)
+    if parts is None:
+        return None
+    configs_root = config.configs_dir.resolve()
+    project_root = config.project_root.resolve()
+    sub_parts = _resolve_sigma_subparts(parts, configs_root, project_root)
+    return _walk_and_verify_sigma_path(configs_root, sub_parts)
 
 
 def format_sigma_rules_relpath(config: WorkbenchConfig, resolved: Path) -> str:
@@ -274,6 +280,35 @@ def format_sigma_rules_relpath(config: WorkbenchConfig, resolved: Path) -> str:
         return resolved.relative_to(project_root).as_posix()
     except ValueError:
         return resolved.as_posix()
+
+
+def _should_use_http_mock_llm(config: WorkbenchConfig) -> bool:
+    """Return True when mock mode should contact `mock-llm` over real HTTP."""
+    if config.use_http_mock_llm:
+        return True
+    raw = os.getenv("WORKBENCH_USE_HTTP_MOCK_LLM", "").strip().lower()
+    return raw in _TRUTHY_ENV_VALUES
+
+
+def _load_mock_es_fixtures(
+    config: WorkbenchConfig,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Load configured Tier-1 mock pipelines and index mappings from `configs/fixtures`."""
+    initial_pipelines: dict[str, dict[str, Any]] = {}
+    index_mappings: dict[str, dict[str, Any]] = {}
+    fixtures_dir = config.configs_dir / "fixtures"
+    for pipe_id, defaults in _stream_fixture_registry(config).items():
+        if defaults.base_pipeline_file:
+            base_pipe_path = fixtures_dir / defaults.base_pipeline_file
+            if base_pipe_path.is_file():
+                initial_pipelines[pipe_id] = json.loads(
+                    base_pipe_path.read_text(encoding="utf-8")
+                )
+        if defaults.index_mapping_file:
+            mapping_path = fixtures_dir / defaults.index_mapping_file
+            if mapping_path.is_file():
+                index_mappings[pipe_id] = json.loads(mapping_path.read_text(encoding="utf-8"))
+    return (initial_pipelines, index_mappings)
 
 
 def build_local_adapters(config: WorkbenchConfig) -> tuple[ESAdapter, LLMAdapter]:
@@ -291,23 +326,170 @@ def build_local_adapters(config: WorkbenchConfig) -> tuple[ESAdapter, LLMAdapter
         )
         return (es, llm)
 
-    initial_pipelines: dict[str, dict[str, Any]] = {}
-    index_mappings: dict[str, dict[str, Any]] = {}
-    fixtures_dir = config.configs_dir / "fixtures"
-    base_pipe_path = fixtures_dir / "asa_base_pipeline.json"
-    if base_pipe_path.is_file():
-        initial_pipelines["logs-cisco_asa.log-default"] = json.loads(
-            base_pipe_path.read_text(encoding="utf-8")
-        )
-    mapping_path = fixtures_dir / "asa_index_mapping.json"
-    if mapping_path.is_file():
-        index_mappings["logs-cisco_asa.log-default"] = json.loads(
-            mapping_path.read_text(encoding="utf-8")
-        )
-    return (
-        MockESAdapter(initial_pipelines=initial_pipelines, index_mappings=index_mappings),
-        MockLLMAdapter(scenario="valid_asa_patch"),
+    initial_pipelines, index_mappings = _load_mock_es_fixtures(config)
+    es_mock: ESAdapter = MockESAdapter(
+        initial_pipelines=initial_pipelines,
+        index_mappings=index_mappings,
     )
+    if _should_use_http_mock_llm(config):
+        llm_http_mock: LLMAdapter = HttpLLMAdapter(
+            base_url=config.llm_base_url,
+            api_key_file=config.llm_api_key_file,
+            declare_mock=True,
+        )
+        return (es_mock, llm_http_mock)
+    return (es_mock, MockLLMAdapter(scenario="valid_asa_patch"))
+
+
+def _simulate_batch_passing_events(
+    *,
+    batch_passing: list[dict[str, Any]],
+    exp_by_id: dict[str, dict[str, Any]],
+    base_pipeline_body: dict[str, Any],
+    es_read: ESReadClient,
+) -> list[dict[str, Any]]:
+    """Populate missing `expected` baseline docs for passing batch events via sandbox-es."""
+    resolved_old: list[dict[str, Any]] = []
+    need_sim: list[tuple[int, dict[str, Any]]] = []
+    for ev in batch_passing:
+        cloned = dict(ev)
+        raw_msg = str(cloned.get("message", ""))
+        raw_eid = str(cloned.get("event_id", ""))
+        eid = (
+            raw_eid
+            if _HEX64_RE.fullmatch(raw_eid) is not None
+            else sha256_hex(raw_msg.encode("utf-8"))
+        )
+        if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
+            need_sim.append((len(resolved_old), cloned))
+        resolved_old.append(cloned)
+    if not need_sim:
+        return resolved_old
+    try:
+        sim_resp = es_read.simulate(
+            "sandbox-es",
+            base_pipeline_body,
+            [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
+            verbose=False,
+        )
+        sim_docs = sim_resp.get("docs", [])
+        if isinstance(sim_docs, list):
+            for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
+                if isinstance(sim_entry, dict) and sim_entry.get("error") is None:
+                    src = sim_entry.get("doc", {}).get("_source")
+                    if isinstance(src, dict):
+                        resolved_old[pos]["expected"] = src
+    except WorkbenchError as exc:
+        logger.debug(
+            "Passing-event baseline simulation skipped (%s)",
+            exc.reason_code.value,
+        )
+    return resolved_old
+
+
+def _collect_oracle_legacy_events(
+    *,
+    all_failing_ids: set[str],
+    exp_by_id: dict[str, dict[str, Any]],
+    base_pipeline_body: dict[str, Any],
+    es_read: ESReadClient,
+) -> list[dict[str, Any]]:
+    """Derive legacy G1 regression events from non-failing oracle docs matching base output."""
+    candidates: list[tuple[str, str, str, dict[str, Any]]] = []
+    for eid, exp_doc in exp_by_id.items():
+        if eid in all_failing_ids:
+            continue
+        msg = exp_doc.get("message")
+        if not isinstance(msg, str) or not msg:
+            continue
+        obs = exp_doc.get("observer")
+        device = (
+            str(obs.get("hostname"))
+            if isinstance(obs, dict) and obs.get("hostname")
+            else "legacy-device"
+        )
+        candidates.append((eid, device, msg, exp_doc))
+
+    if not candidates:
+        return []
+    resolved_old: list[dict[str, Any]] = []
+    try:
+        sim_resp = es_read.simulate(
+            "sandbox-es",
+            base_pipeline_body,
+            [{"_source": {"message": msg}} for _, _, msg, _ in candidates],
+            verbose=False,
+        )
+        sim_docs = sim_resp.get("docs", [])
+        if isinstance(sim_docs, list):
+            for (eid, device, msg, exp_doc), sim_entry in zip(
+                candidates, sim_docs, strict=False
+            ):
+                if isinstance(sim_entry, dict) and sim_entry.get("error") is None:
+                    src = sim_entry.get("doc", {}).get("_source")
+                    if isinstance(src, dict) and canonical_json_bytes(
+                        src
+                    ) == canonical_json_bytes(exp_doc):
+                        resolved_old.append(
+                            {
+                                "event_id": eid,
+                                "device": device,
+                                "message": msg,
+                                "expected": exp_doc,
+                            }
+                        )
+    except WorkbenchError as exc:
+        logger.debug("Oracle legacy candidate simulation skipped (%s)", exc.reason_code.value)
+    return resolved_old
+
+
+def _load_fixture_old_events(
+    *,
+    pipeline_id: str,
+    base_pipeline_body: dict[str, Any],
+    es_read: ESReadClient,
+    config: WorkbenchConfig,
+) -> list[dict[str, Any]]:
+    """Load registered Tier-1 fixture old events for `pipeline_id` and simulate baselines."""
+    defaults = _lookup_stream_fixture_defaults(config, pipeline_id)
+    if defaults is None or not defaults.old_events_file:
+        return []
+    old_fixture = config.configs_dir / "fixtures" / defaults.old_events_file
+    if not old_fixture.is_file():
+        return []
+    resolved_old: list[dict[str, Any]] = []
+    try:
+        fixture_events = [
+            json.loads(line)
+            for line in old_fixture.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        sim_resp = es_read.simulate(
+            "sandbox-es",
+            base_pipeline_body,
+            [
+                {"_source": {"message": str(ev.get("message", ""))}}
+                for ev in fixture_events
+                if isinstance(ev, dict)
+            ],
+            verbose=False,
+        )
+        sim_docs = sim_resp.get("docs", [])
+        if isinstance(sim_docs, list):
+            for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
+                if (
+                    isinstance(ev, dict)
+                    and isinstance(sim_entry, dict)
+                    and sim_entry.get("error") is None
+                ):
+                    src = sim_entry.get("doc", {}).get("_source")
+                    if isinstance(src, dict):
+                        ev_copy = dict(ev)
+                        ev_copy.setdefault("expected", src)
+                        resolved_old.append(ev_copy)
+    except (OSError, ValueError, WorkbenchError) as exc:
+        logger.debug("Fixture old-event fallback skipped (%s)", exc.__class__.__name__)
+    return resolved_old
 
 
 def _resolve_old_events_for_scan(
@@ -321,124 +503,30 @@ def _resolve_old_events_for_scan(
     es_read: ESReadClient,
     config: WorkbenchConfig,
 ) -> list[dict[str, Any]]:
+    """Resolve legacy G1 regression events from explicit input, batch, oracle, or fixtures."""
     if old_events is not None:
         return [dict(ev) for ev in old_events]
-
     if batch_passing:
-        resolved_old: list[dict[str, Any]] = []
-        need_sim: list[tuple[int, dict[str, Any]]] = []
-        for ev in batch_passing:
-            cloned = dict(ev)
-            raw_msg = str(cloned.get("message", ""))
-            raw_eid = str(cloned.get("event_id", ""))
-            eid = (
-                raw_eid
-                if _HEX64_RE.fullmatch(raw_eid) is not None
-                else sha256_hex(raw_msg.encode("utf-8"))
-            )
-            if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
-                need_sim.append((len(resolved_old), cloned))
-            resolved_old.append(cloned)
-        if need_sim:
-            try:
-                sim_resp = es_read.simulate(
-                    "sandbox-es",
-                    base_pipeline_body,
-                    [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
-                    verbose=False,
-                )
-                sim_docs = sim_resp.get("docs", [])
-                if isinstance(sim_docs, list):
-                    for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
-                        if isinstance(sim_entry, dict) and sim_entry.get("error") is None:
-                            src = sim_entry.get("doc", {}).get("_source")
-                            if isinstance(src, dict):
-                                resolved_old[pos]["expected"] = src
-            except WorkbenchError as exc:
-                logger.debug("Passing-event baseline simulation skipped (%s)", exc.reason_code.value)
-        return resolved_old
-
-    resolved_old = []
-    oracle_legacy_candidates: list[tuple[str, str, str, dict[str, Any]]] = []
-    for eid, exp_doc in exp_by_id.items():
-        if eid in all_failing_ids:
-            continue
-        msg = exp_doc.get("message")
-        if not isinstance(msg, str) or not msg:
-            continue
-        obs = exp_doc.get("observer")
-        device = (
-            str(obs.get("hostname"))
-            if isinstance(obs, dict) and obs.get("hostname")
-            else "legacy-device"
+        return _simulate_batch_passing_events(
+            batch_passing=batch_passing,
+            exp_by_id=exp_by_id,
+            base_pipeline_body=base_pipeline_body,
+            es_read=es_read,
         )
-        oracle_legacy_candidates.append((eid, device, msg, exp_doc))
-
-    if oracle_legacy_candidates:
-        try:
-            sim_resp = es_read.simulate(
-                "sandbox-es",
-                base_pipeline_body,
-                [{"_source": {"message": msg}} for _, _, msg, _ in oracle_legacy_candidates],
-                verbose=False,
-            )
-            sim_docs = sim_resp.get("docs", [])
-            if isinstance(sim_docs, list):
-                for (eid, device, msg, exp_doc), sim_entry in zip(
-                    oracle_legacy_candidates, sim_docs, strict=False
-                ):
-                    if isinstance(sim_entry, dict) and sim_entry.get("error") is None:
-                        src = sim_entry.get("doc", {}).get("_source")
-                        if isinstance(src, dict) and canonical_json_bytes(
-                            src
-                        ) == canonical_json_bytes(exp_doc):
-                            resolved_old.append(
-                                {
-                                    "event_id": eid,
-                                    "device": device,
-                                    "message": msg,
-                                    "expected": exp_doc,
-                                }
-                            )
-        except WorkbenchError as exc:
-            logger.debug("Oracle legacy candidate simulation skipped (%s)", exc.reason_code.value)
-
-    if not resolved_old and pipeline_id == "logs-cisco_asa.log-default":
-        old_fixture = config.configs_dir / "fixtures" / "asa_events_old.jsonl"
-        if old_fixture.is_file():
-            try:
-                fixture_events = [
-                    json.loads(line)
-                    for line in old_fixture.read_text(encoding="utf-8").splitlines()
-                    if line.strip()
-                ]
-                sim_resp = es_read.simulate(
-                    "sandbox-es",
-                    base_pipeline_body,
-                    [
-                        {"_source": {"message": str(ev.get("message", ""))}}
-                        for ev in fixture_events
-                        if isinstance(ev, dict)
-                    ],
-                    verbose=False,
-                )
-                sim_docs = sim_resp.get("docs", [])
-                if isinstance(sim_docs, list):
-                    for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
-                        if (
-                            isinstance(ev, dict)
-                            and isinstance(sim_entry, dict)
-                            and sim_entry.get("error") is None
-                        ):
-                            src = sim_entry.get("doc", {}).get("_source")
-                            if isinstance(src, dict):
-                                ev_copy = dict(ev)
-                                ev_copy.setdefault("expected", src)
-                                resolved_old.append(ev_copy)
-            except (OSError, ValueError, WorkbenchError) as exc:
-                logger.debug("Fixture old-event fallback skipped (%s)", exc.__class__.__name__)
-
-    return resolved_old
+    resolved_old = _collect_oracle_legacy_events(
+        all_failing_ids=all_failing_ids,
+        exp_by_id=exp_by_id,
+        base_pipeline_body=base_pipeline_body,
+        es_read=es_read,
+    )
+    if resolved_old:
+        return resolved_old
+    return _load_fixture_old_events(
+        pipeline_id=pipeline_id,
+        base_pipeline_body=base_pipeline_body,
+        es_read=es_read,
+        config=config,
+    )
 
 
 def _resolve_index_mapping_for_scan(
@@ -448,6 +536,7 @@ def _resolve_index_mapping_for_scan(
     es_read: ESReadClient,
     config: WorkbenchConfig,
 ) -> dict[str, Any]:
+    """Resolve destination index mapping from explicit input, ES, or registered fixtures."""
     if index_mapping is not None:
         return dict(index_mapping)
     resolved_mapping: dict[str, Any] = {}
@@ -459,16 +548,42 @@ def _resolve_index_mapping_for_scan(
         logger.debug("ES index mapping lookup skipped (%s)", exc.reason_code.value)
         resolved_mapping = {}
 
-    if not resolved_mapping and pipeline_id == "logs-cisco_asa.log-default":
-        map_path = config.configs_dir / "fixtures" / "asa_index_mapping.json"
-        if map_path.is_file():
-            try:
-                loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
-                if isinstance(loaded_map, dict):
-                    resolved_mapping = loaded_map
-            except (OSError, ValueError) as exc:
-                logger.debug("Fixture index mapping fallback skipped (%s)", exc.__class__.__name__)
+    if not resolved_mapping:
+        defaults = _lookup_stream_fixture_defaults(config, pipeline_id)
+        if defaults is not None and defaults.index_mapping_file:
+            map_path = config.configs_dir / "fixtures" / defaults.index_mapping_file
+            if map_path.is_file():
+                try:
+                    loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_map, dict):
+                        resolved_mapping = loaded_map
+                except (OSError, ValueError) as exc:
+                    logger.debug(
+                        "Fixture index mapping fallback skipped (%s)",
+                        exc.__class__.__name__,
+                    )
     return resolved_mapping
+
+
+def _resolve_default_sigma_rules(
+    *,
+    config: WorkbenchConfig,
+    stream: str,
+    pipeline_id: str,
+    sigma_rules_path: str | None,
+    validated_sigma: Path | None,
+) -> str:
+    """Resolve effective `CaseBundle.sigma_rules_path` from explicit path or stream defaults."""
+    if validated_sigma is not None:
+        return format_sigma_rules_relpath(config, validated_sigma)
+    if sigma_rules_path == "":
+        return ""
+    defaults = _lookup_stream_fixture_defaults(config, pipeline_id, stream=stream)
+    if defaults is not None and defaults.sigma_rules_file:
+        default_path = config.configs_dir / "fixtures" / defaults.sigma_rules_file
+        if default_path.is_file():
+            return format_sigma_rules_relpath(config, default_path.resolve())
+    return ""
 
 
 def materialize_scan_case_bundles(
@@ -548,17 +663,13 @@ def materialize_scan_case_bundles(
         es_read=es_read,
         config=config,
     )
-
-    if validated_sigma is not None:
-        resolved_sigma = format_sigma_rules_relpath(config, validated_sigma)
-    elif sigma_rules_path == "":
-        resolved_sigma = ""
-    elif (stream == "cisco-asa" or "cisco_asa" in pipeline_id) and (
-        config.configs_dir / "fixtures" / "sigma_rules_asa.yml"
-    ).is_file():
-        resolved_sigma = "configs/fixtures/sigma_rules_asa.yml"
-    else:
-        resolved_sigma = ""
+    resolved_sigma = _resolve_default_sigma_rules(
+        config=config,
+        stream=stream,
+        pipeline_id=pipeline_id,
+        sigma_rules_path=sigma_rules_path,
+        validated_sigma=validated_sigma,
+    )
 
     for incident, inc_digest in zip(
         scan_result.incidents,

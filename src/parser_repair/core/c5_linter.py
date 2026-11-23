@@ -1,4 +1,4 @@
-"""C5 Linter: fail-closed allowlist-1.0.0 validator, static ReDoS analyzer & patch applier (Layer 2).
+"""C5 Linter: fail-closed allowlist-1.0.0 validator, ReDoS analyzer & patch applier (Layer 2).
 
 Owns Checks #1-#4 on exact raw reply bytes (`oversize`, `control_character`, `not_json`,
 `wrong_schema_version`), enriches into `PatchProposal v1` enforcing the `producer` <->
@@ -45,6 +45,7 @@ from parser_repair.core.schemas import (
     StrictDraft202012Validator,
     build_rfc3339_format_checker,
     canonical_json_bytes,
+    check_json_depth,
     sha256_hex,
     sha256_prefixed,
     strip_es_pipeline_timestamps,
@@ -202,6 +203,7 @@ def sanitize_unknown_key(key: str) -> str:
 
 
 def _sanitize_segment(seg: str, *, allow_banned_proc: set[str] | None = None) -> str:
+    """Return `seg` if schema-known/safe, else its `<unknown:8hex>` digest."""
     if seg.isdigit():
         return seg
     if seg in _SCHEMA_KNOWN_SEGMENTS:
@@ -236,6 +238,7 @@ def _format_path(
 
 
 def _has_disallowed_control_char(text: str) -> bool:
+    """Return True if `text` contains any disallowed Unicode control/format char."""
     for ch in text:
         if ch in _EXEMPT_CONTROL_CHARS:
             continue
@@ -245,7 +248,7 @@ def _has_disallowed_control_char(text: str) -> bool:
 
 
 def _scan_raw_text_controls(text: str) -> bool:
-    """Return True if raw JSON text contains unescaped 0x00..0x1F inside strings or disallowed chars."""
+    """Return True if raw JSON has unescaped 0x00..0x1F in strings or disallowed chars."""
     in_string = False
     escaped = False
     for ch in text:
@@ -320,42 +323,31 @@ def _scan_decoded_controls(
 
 
 def _reject_json_constant(token: str) -> Any:
+    """Reject non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`)."""
     raise ValueError(f"Non-standard JSON constant rejected: {token}")
 
 
 def _parse_finite_float(token: str) -> float:
+    """Parse a JSON float and reject non-finite overflow values."""
     val = float(token)
     if not math.isfinite(val):
         raise ValueError("Non-finite JSON float rejected")
     return val
 
 
-def _exceeds_json_nesting_depth(text: str, max_depth: int = MAX_JSON_NESTING_DEPTH) -> bool:
-    """Iterative O(N) JSON nesting depth check preventing RecursionError crashes."""
-    depth = 0
-    in_string = False
-    escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch in ("{", "["):
-            depth += 1
-            if depth > max_depth:
-                return True
-        elif ch in ("}", "]"):
-            depth = max(0, depth - 1)
+def _exceeds_json_nesting_depth(
+    raw_bytes: bytes | str, max_depth: int = MAX_JSON_NESTING_DEPTH
+) -> bool:
+    """Delegate JSON nesting-depth validation to Layer-0 `schemas.check_json_depth`."""
+    try:
+        check_json_depth(raw_bytes, max_depth=max_depth)
+    except WorkbenchError:
+        return True
     return False
 
 
 def _no_duplicate_keys_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build dict from JSON object pairs, raising ValueError on duplicate keys."""
     out: dict[str, Any] = {}
     for k, v in pairs:
         if k in out:
@@ -398,6 +390,7 @@ class _QuantNode(_RegexNode):
 
 
 def _escape_char_set(ch: str) -> frozenset[int]:
+    """Return representative character codepoint set for a regex backslash escape."""
     if ch == "d":
         return _DIGIT_CHARS
     if ch == "D":
@@ -428,6 +421,7 @@ class _RegexParseError(Exception):
     """Raised when `_RegexParser` encounters invalid or disallowed regex syntax."""
 
     def __init__(self, tag: str) -> None:
+        """Initialize parse error with a closed diagnostic tag."""
         super().__init__(tag)
         self.tag = tag
 
@@ -436,23 +430,27 @@ class _RegexParser:
     """Lightweight recursive-descent regex AST parser for static ReDoS analysis."""
 
     def __init__(self, pattern: str) -> None:
+        """Initialize parser cursor over `pattern`."""
         self.pattern = pattern
         self.pos = 0
         self.length = len(pattern)
         self.max_group_depth = 0
 
     def parse(self) -> _GroupNode:
+        """Parse the full regex string into a root `_GroupNode`."""
         branches = self._parse_alternation(depth=0)
         if self.pos != self.length:
             raise _RegexParseError("invalid_regex_syntax")
         return _GroupNode(branches=branches, depth=0)
 
     def _peek(self) -> str | None:
+        """Return the current character without advancing, or None at end."""
         if self.pos < self.length:
             return self.pattern[self.pos]
         return None
 
     def _parse_alternation(self, *, depth: int) -> tuple[tuple[_RegexNode, ...], ...]:
+        """Parse one or more `|`-separated sequence branches."""
         branches: list[tuple[_RegexNode, ...]] = [self._parse_sequence(depth=depth)]
         while self._peek() == "|":
             self.pos += 1
@@ -460,6 +458,7 @@ class _RegexParser:
         return tuple(branches)
 
     def _parse_sequence(self, *, depth: int) -> tuple[_RegexNode, ...]:
+        """Parse a sequence of quantified regex atoms until `)`, `|`, or end."""
         nodes: list[_RegexNode] = []
         while self.pos < self.length:
             ch = self.pattern[self.pos]
@@ -476,91 +475,98 @@ class _RegexParser:
                 nodes.append(atom)
         return tuple(nodes)
 
+    def _parse_escape_atom(self) -> _RegexNode:
+        """Parse a backslash-escaped atom, rejecting backreferences."""
+        self.pos += 1
+        if self.pos >= self.length:
+            raise _RegexParseError("invalid_regex_syntax")
+        esc = self.pattern[self.pos]
+        self.pos += 1
+        if esc in ("b", "B", "A", "Z"):
+            return _AnchorNode()
+        if esc == "x" and self.pos + 2 <= self.length:
+            hex_part = self.pattern[self.pos : self.pos + 2]
+            if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                self.pos += 2
+                val = int(hex_part, 16)
+                return _CharSetNode(frozenset({val if val < 128 else 128}))
+        if esc in "123456789":
+            raise _RegexParseError("backreference_forbidden")
+        if esc in ("k", "g") and self._peek() == "<":
+            raise _RegexParseError("backreference_forbidden")
+        return _CharSetNode(_escape_char_set(esc))
+
+    def _consume_group_name(self) -> None:
+        """Consume a named group header up through its closing `>`."""
+        while self.pos < self.length and self.pattern[self.pos] != ">":
+            self.pos += 1
+        if self._peek() != ">":
+            raise _RegexParseError("invalid_regex_syntax")
+        self.pos += 1
+
+    def _parse_group_header(self) -> None:
+        """Validate and consume a `(?...)` group header after the leading `(`."""
+        if self._peek() != "?":
+            return
+        self.pos += 1
+        nxt = self._peek()
+        if nxt is None:
+            raise _RegexParseError("invalid_regex_syntax")
+        if nxt in ("i", "m", "s", "x", "a", "u", "L", "-", "#"):
+            raise _RegexParseError("inline_flags_forbidden")
+        if nxt in ("R", "&", "(") or nxt.isdigit():
+            raise _RegexParseError("recursive_regex_forbidden")
+        if nxt in (":", "=", "!"):
+            self.pos += 1
+        elif nxt == "<":
+            self.pos += 1
+            if self._peek() in ("=", "!"):
+                self.pos += 1
+            else:
+                self._consume_group_name()
+        elif nxt == "P":
+            self.pos += 1
+            p_nxt = self._peek()
+            if p_nxt == "=":
+                raise _RegexParseError("backreference_forbidden")
+            if p_nxt == ">":
+                raise _RegexParseError("recursive_regex_forbidden")
+            if p_nxt != "<":
+                raise _RegexParseError("invalid_regex_syntax")
+            self._consume_group_name()
+        else:
+            raise _RegexParseError("unsupported_regex_group")
+
+    def _parse_group_atom(self, *, depth: int) -> _GroupNode:
+        """Parse a parenthesized regex group starting at `(`."""
+        self.pos += 1
+        new_depth = depth + 1
+        if new_depth > self.max_group_depth:
+            self.max_group_depth = new_depth
+        if new_depth > 32:
+            raise _RegexParseError("group_nesting_depth_ge_8")
+        self._parse_group_header()
+        branches = self._parse_alternation(depth=new_depth)
+        if self._peek() != ")":
+            raise _RegexParseError("invalid_regex_syntax")
+        self.pos += 1
+        return _GroupNode(branches=branches, depth=new_depth)
+
     def _parse_atom(self, *, depth: int) -> _RegexNode | None:
+        """Parse a single regex atom (escape, char class, group, dot, anchor, or literal)."""
         ch = self.pattern[self.pos]
         if ch == "\\":
-            self.pos += 1
-            if self.pos >= self.length:
-                raise _RegexParseError("invalid_regex_syntax")
-            esc = self.pattern[self.pos]
-            self.pos += 1
-            if esc in ("b", "B", "A", "Z"):
-                return _AnchorNode()
-            if esc == "x" and self.pos + 2 <= self.length:
-                hex_part = self.pattern[self.pos : self.pos + 2]
-                if all(c in "0123456789abcdefABCDEF" for c in hex_part):
-                    self.pos += 2
-                    val = int(hex_part, 16)
-                    return _CharSetNode(frozenset({val if val < 128 else 128}))
-            if esc in "123456789":
-                raise _RegexParseError("backreference_forbidden")
-            if esc in ("k", "g") and self._peek() == "<":
-                raise _RegexParseError("backreference_forbidden")
-            return _CharSetNode(_escape_char_set(esc))
-
+            return self._parse_escape_atom()
         if ch == "[":
             return self._parse_char_class()
-
         if ch == "(":
-            self.pos += 1
-            new_depth = depth + 1
-            if new_depth > self.max_group_depth:
-                self.max_group_depth = new_depth
-            if new_depth > 32:
-                raise _RegexParseError("group_nesting_depth_ge_8")
-            # Allow strictly non-capturing, named, and lookaround groups; reject inline flags,
-            # comments, backreferences, and recursive/conditional group constructs.
-            if self._peek() == "?":
-                self.pos += 1
-                nxt = self._peek()
-                if nxt is None:
-                    raise _RegexParseError("invalid_regex_syntax")
-                if nxt in ("i", "m", "s", "x", "a", "u", "L", "-", "#"):
-                    raise _RegexParseError("inline_flags_forbidden")
-                if nxt in ("R", "&", "(") or nxt.isdigit():
-                    raise _RegexParseError("recursive_regex_forbidden")
-                if nxt in (":", "=", "!"):
-                    self.pos += 1
-                elif nxt == "<":
-                    self.pos += 1
-                    if self._peek() in ("=", "!"):
-                        self.pos += 1
-                    else:
-                        while self.pos < self.length and self.pattern[self.pos] != ">":
-                            self.pos += 1
-                        if self._peek() != ">":
-                            raise _RegexParseError("invalid_regex_syntax")
-                        self.pos += 1
-                elif nxt == "P":
-                    self.pos += 1
-                    p_nxt = self._peek()
-                    if p_nxt == "=":
-                        raise _RegexParseError("backreference_forbidden")
-                    if p_nxt == ">":
-                        raise _RegexParseError("recursive_regex_forbidden")
-                    if p_nxt != "<":
-                        raise _RegexParseError("invalid_regex_syntax")
-                    while self.pos < self.length and self.pattern[self.pos] != ">":
-                        self.pos += 1
-                    if self._peek() != ">":
-                        raise _RegexParseError("invalid_regex_syntax")
-                    self.pos += 1
-                else:
-                    raise _RegexParseError("unsupported_regex_group")
-            branches = self._parse_alternation(depth=new_depth)
-            if self._peek() != ")":
-                raise _RegexParseError("invalid_regex_syntax")
-            self.pos += 1
-            return _GroupNode(branches=branches, depth=new_depth)
-
+            return self._parse_group_atom(depth=depth)
         if ch == ".":
             self.pos += 1
             return _CharSetNode(_DOT_CHARS)
-
         if ch in ("^", "$"):
             self.pos += 1
             return _AnchorNode()
-
         self.pos += 1
         code = ord(ch)
         return _CharSetNode(frozenset({code if code < 128 else 128}))
@@ -584,6 +590,7 @@ class _RegexParser:
         return _escape_char_set(esc)
 
     def _parse_char_class(self) -> _CharSetNode:
+        """Parse a bracketed character class `[...]` into a `_CharSetNode`."""
         self.pos += 1  # consume '['
         negated = False
         if self._peek() == "^":
@@ -648,6 +655,7 @@ class _RegexParser:
         return _CharSetNode(result)
 
     def _try_parse_quantifier(self) -> tuple[int, int | None] | None:
+        """Parse an optional trailing quantifier (`*`, `+`, `?`, `{m,n}`) and modifiers."""
         ch = self._peek()
         if ch is None:
             return None
@@ -678,6 +686,7 @@ class _RegexParser:
 
 
 def _is_nullable(node: _RegexNode) -> bool:
+    """Return True if `node` can match the empty string."""
     if isinstance(node, _AnchorNode):
         return True
     if isinstance(node, _CharSetNode):
@@ -690,6 +699,7 @@ def _is_nullable(node: _RegexNode) -> bool:
 
 
 def _first_chars(node: _RegexNode) -> frozenset[int]:
+    """Return the set of characters that can start a match of `node`."""
     if isinstance(node, _AnchorNode):
         return frozenset()
     if isinstance(node, _CharSetNode):
@@ -708,6 +718,7 @@ def _first_chars(node: _RegexNode) -> frozenset[int]:
 
 
 def _last_chars(node: _RegexNode) -> frozenset[int]:
+    """Return the set of characters that can end a match of `node`."""
     if isinstance(node, _AnchorNode):
         return frozenset()
     if isinstance(node, _CharSetNode):
@@ -726,6 +737,7 @@ def _last_chars(node: _RegexNode) -> frozenset[int]:
 
 
 def _contains_unbounded_quant(node: _RegexNode) -> bool:
+    """Return True if `node` contains any unbounded quantifier."""
     if isinstance(node, _QuantNode):
         if node.max_rep is None:
             return True
@@ -738,6 +750,7 @@ def _contains_unbounded_quant(node: _RegexNode) -> bool:
 
 
 def _has_overlapping_alternation(node: _RegexNode) -> bool:
+    """Return True if `node` contains a multi-branch alternation with overlapping first sets."""
     if isinstance(node, _QuantNode):
         return _has_overlapping_alternation(node.inner)
     if isinstance(node, _GroupNode):
@@ -763,6 +776,7 @@ def _has_overlapping_alternation(node: _RegexNode) -> bool:
 
 
 def _all_chars(node: _RegexNode) -> frozenset[int]:
+    """Return the union of all character sets appearing anywhere in `node`."""
     if isinstance(node, _AnchorNode):
         return frozenset()
     if isinstance(node, _CharSetNode):
@@ -813,7 +827,7 @@ def _starts_with_unbounded_quant_chars(node: _RegexNode) -> frozenset[int]:
 
 
 def _unbounded_body_chars(node: _RegexNode) -> frozenset[int]:
-    """If `node` is (or unwraps single-branch group to) an unbounded quantifier, return its char set."""
+    """Return char set if `node` unwraps to an unbounded quantifier, else empty."""
     cur: _RegexNode = node
     while isinstance(cur, _GroupNode) and len(cur.branches) == 1 and len(cur.branches[0]) == 1:
         cur = cur.branches[0][0]
@@ -823,7 +837,7 @@ def _unbounded_body_chars(node: _RegexNode) -> frozenset[int]:
 
 
 def _check_inner_under_high_repeat(node: _RegexNode, follow_chars: frozenset[int]) -> str | None:
-    """Detect nested unbounded, variable bounded, or optional-overlap quantifiers inside a repeat."""
+    """Detect nested unbounded, variable bounded, or overlapping quantifiers under a repeat."""
     if isinstance(node, _QuantNode):
         if node.max_rep is None:
             return "nested_unbounded_quantifiers"
@@ -831,7 +845,9 @@ def _check_inner_under_high_repeat(node: _RegexNode, follow_chars: frozenset[int
             (_last_chars(node) & follow_chars) or (_first_chars(node) & follow_chars)
         ):
             return "nested_unbounded_quantifiers"
-        inner_follow = follow_chars | _first_chars(node.inner) if node.max_rep >= 2 else follow_chars
+        inner_follow = (
+            follow_chars | _first_chars(node.inner) if node.max_rep >= 2 else follow_chars
+        )
         return _check_inner_under_high_repeat(node.inner, inner_follow)
 
     if isinstance(node, _GroupNode):
@@ -845,6 +861,68 @@ def _check_inner_under_high_repeat(node: _RegexNode, follow_chars: frozenset[int
                     cur_follow = cur_follow | _first_chars(item)
                 else:
                     cur_follow = _first_chars(item)
+    return None
+
+
+def _check_adjacent_unbounded(branch: tuple[_RegexNode, ...]) -> str | None:
+    """Detect adjacent overlapping unbounded quantifiers across nullable nodes."""
+    for i, left in enumerate(branch):
+        left_tail = _ends_with_unbounded_quant_chars(left)
+        if not left_tail:
+            continue
+        for j in range(i + 1, len(branch)):
+            right = branch[j]
+            right_head = _starts_with_unbounded_quant_chars(right)
+            if right_head and (left_tail & right_head):
+                return "adjacent_overlapping_unbounded_quantifiers"
+            if not _is_nullable(right):
+                break
+    return None
+
+
+def _check_chained_subsumed_unbounded(branch: tuple[_RegexNode, ...]) -> str | None:
+    """Detect >= 3 chained overlapping unbounded quantifiers across subsumed separators."""
+    chain_len = 0
+    active_chars: frozenset[int] = frozenset()
+    for item in branch:
+        ub_chars = _unbounded_body_chars(item)
+        if ub_chars:
+            if chain_len == 0 or not (active_chars & ub_chars):
+                chain_len = 1
+                active_chars = ub_chars
+            else:
+                chain_len += 1
+                active_chars = active_chars | ub_chars
+                if chain_len >= 3:
+                    return "adjacent_overlapping_unbounded_quantifiers"
+        elif chain_len > 0:
+            item_chars = _all_chars(item)
+            if item_chars and not item_chars.issubset(active_chars):
+                chain_len = 0
+                active_chars = frozenset()
+    return None
+
+
+def _check_consecutive_optional_atoms(branch: tuple[_RegexNode, ...]) -> str | None:
+    """Detect >= 8 consecutive overlapping optional atoms (Thompson unrolled ReDoS bomb)."""
+    opt_run_len = 0
+    opt_run_chars: frozenset[int] = frozenset()
+    for item in branch:
+        if isinstance(item, _AnchorNode):
+            continue
+        item_chars = _all_chars(item)
+        if _is_nullable(item) and item_chars:
+            if opt_run_len == 0 or not (opt_run_chars & item_chars):
+                opt_run_len = 1
+                opt_run_chars = item_chars
+            else:
+                opt_run_len += 1
+                opt_run_chars = opt_run_chars | item_chars
+                if opt_run_len >= _HIGH_REPEAT_BOUND:
+                    return "adjacent_overlapping_unbounded_quantifiers"
+        else:
+            opt_run_len = 0
+            opt_run_chars = frozenset()
     return None
 
 
@@ -864,67 +942,13 @@ def _analyze_ast_redos(node: _RegexNode) -> str | None:
 
     if isinstance(node, _GroupNode):
         for branch in node.branches:
-            # 1. Adjacent overlapping unbounded quantifiers (unwrapping groups & crossing nullable nodes)
-            for i, left in enumerate(branch):
-                left_tail = _ends_with_unbounded_quant_chars(left)
-                if not left_tail:
-                    continue
-                for j in range(i + 1, len(branch)):
-                    right = branch[j]
-                    right_head = _starts_with_unbounded_quant_chars(right)
-                    if right_head and (left_tail & right_head):
-                        return "adjacent_overlapping_unbounded_quantifiers"
-                    if not _is_nullable(right):
-                        break
-
-            # 2. Chained polynomial overlapping unbounded quantifiers across subsumed separators
-            #    (e.g., 5x `%{GREEDYDATA}X` -> `(?:.*)X(?:.*)X(?:.*)X(?:.*)X(?:.*)X`).
-            chain_len = 0
-            active_chars: frozenset[int] = frozenset()
-            for item in branch:
-                ub_chars = _unbounded_body_chars(item)
-                if ub_chars:
-                    if chain_len == 0:
-                        chain_len = 1
-                        active_chars = ub_chars
-                    elif active_chars & ub_chars:
-                        chain_len += 1
-                        active_chars = active_chars | ub_chars
-                        if chain_len >= 3:
-                            return "adjacent_overlapping_unbounded_quantifiers"
-                    else:
-                        chain_len = 1
-                        active_chars = ub_chars
-                elif chain_len > 0:
-                    item_chars = _all_chars(item)
-                    if item_chars and not item_chars.issubset(active_chars):
-                        chain_len = 0
-                        active_chars = frozenset()
-
-            # 3. Consecutive overlapping optional atoms (>= _HIGH_REPEAT_BOUND = 8),
-            #    e.g. Thompson unrolled bomb `z?z?...z?zz...z` causing 2^N backtracking.
-            opt_run_len = 0
-            opt_run_chars: frozenset[int] = frozenset()
-            for item in branch:
-                if isinstance(item, _AnchorNode):
-                    continue
-                item_chars = _all_chars(item)
-                if _is_nullable(item) and item_chars:
-                    if opt_run_len == 0:
-                        opt_run_len = 1
-                        opt_run_chars = item_chars
-                    elif opt_run_chars & item_chars:
-                        opt_run_len += 1
-                        opt_run_chars = opt_run_chars | item_chars
-                        if opt_run_len >= _HIGH_REPEAT_BOUND:
-                            return "adjacent_overlapping_unbounded_quantifiers"
-                    else:
-                        opt_run_len = 1
-                        opt_run_chars = item_chars
-                else:
-                    opt_run_len = 0
-                    opt_run_chars = frozenset()
-
+            err = (
+                _check_adjacent_unbounded(branch)
+                or _check_chained_subsumed_unbounded(branch)
+                or _check_consecutive_optional_atoms(branch)
+            )
+            if err is not None:
+                return err
             for item in branch:
                 sub = _analyze_ast_redos(item)
                 if sub is not None:
@@ -962,9 +986,11 @@ def _count_paren_depth(pattern: str) -> int:
 
 
 def _normalize_oniguruma_for_python(pattern: str) -> str:
+    """Convert Oniguruma `(?<name>...)` captures to Python `(?P<__c5gN>...)` for `re.compile`."""
     counter = 0
 
     def _sub(match: re.Match[str]) -> str:
+        """Return a unique Python-compatible named group prefix."""
         nonlocal counter
         counter += 1
         return f"(?P<__c5g{counter}>"
@@ -1230,7 +1256,10 @@ def _scan_nested_script_or_if(
                     {
                         "code": ReasonCode.SCRIPT_OR_CONDITION.value,
                         "path": _format_path([*segments, "if"], allow_banned_proc=banned_procs),
-                        "detail": "Condition parameter 'if' is forbidden; preserved automatically on replace.",
+                        "detail": (
+                            "Condition parameter 'if' is forbidden; "
+                            "preserved automatically on replace."
+                        ),
                     }
                 )
             elif ks == "script":
@@ -1245,7 +1274,9 @@ def _scan_nested_script_or_if(
                 _scan_nested_script_or_if(v, [*segments, ks], findings, banned_procs=banned_procs)
     elif isinstance(obj, list):
         for idx, item in enumerate(obj):
-            _scan_nested_script_or_if(item, [*segments, str(idx)], findings, banned_procs=banned_procs)
+            _scan_nested_script_or_if(
+                item, [*segments, str(idx)], findings, banned_procs=banned_procs
+            )
 
 
 def _is_valid_field_name(name: Any) -> bool:
@@ -1258,7 +1289,7 @@ def _is_valid_field_name(name: Any) -> bool:
 
 
 def _has_disallowed_grok_capture_field(pattern: str) -> bool:
-    """Return True if a grok pattern defines a leading-`_` capture key (`(?<_foo>)` / `%{WORD:_foo}`)."""
+    """Return True if a grok pattern defines a leading-`_` capture key."""
     for m in _GROK_TOKEN_RE.finditer(pattern):
         field_name = m.group("field")
         if field_name is not None and not _is_valid_field_name(field_name):
@@ -1302,6 +1333,7 @@ def _build_rejection_result(
     cas: CASStore,
     persist_to_cas: bool = True,
 ) -> C5LintResult:
+    """Deduplicate, sort, validate, and optionally persist a `C5Rejection v1` result."""
     deduped: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     for f in findings:
@@ -1414,8 +1446,8 @@ def _parse_and_validate_envelope(
             ],
         )
 
-    # Check #3: strict JSON object parsing (reject deep nesting, NaN/Infinity/1e400 & duplicate keys)
-    if _exceeds_json_nesting_depth(raw_text, MAX_JSON_NESTING_DEPTH):
+    # Check #3: strict JSON parsing (reject deep nesting, NaN/Inf/1e400 & duplicate keys)
+    if _exceeds_json_nesting_depth(raw_bytes, MAX_JSON_NESTING_DEPTH):
         return (
             None,
             [
@@ -1549,6 +1581,146 @@ def _parse_and_validate_envelope(
     return (_EnvelopeResult(parsed=parsed, enriched=enriched), findings)
 
 
+def _validate_grok_field_param(
+    *,
+    op_idx: int,
+    pk: str,
+    pv: Any,
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate `grok` `pattern_definitions` keys and leading-`_` capture names."""
+    if pk == "pattern_definitions" and isinstance(pv, dict):
+        for def_k, def_v in pv.items():
+            def_path = _format_path(
+                [
+                    "ops",
+                    str(op_idx),
+                    "processor",
+                    "grok",
+                    "pattern_definitions",
+                    sanitize_unknown_key(str(def_k)),
+                ],
+                allow_banned_proc=banned_procs,
+            )
+            if not isinstance(def_k, str) or _GROK_DEF_KEY_RE.fullmatch(def_k) is None:
+                findings.append(
+                    {
+                        "code": ReasonCode.SCHEMA_VIOLATION.value,
+                        "path": def_path,
+                        "detail": "Grok pattern_definitions key must match ^[A-Z0-9_]{1,64}$.",
+                    }
+                )
+            elif isinstance(def_v, str) and _has_disallowed_grok_capture_field(def_v):
+                findings.append(
+                    {
+                        "code": ReasonCode.SCHEMA_VIOLATION.value,
+                        "path": def_path,
+                        "detail": "Grok capture field name must not start with '_'.",
+                    }
+                )
+    elif pk == "patterns" and isinstance(pv, list):
+        for pat_idx, pat in enumerate(pv):
+            if isinstance(pat, str) and _has_disallowed_grok_capture_field(pat):
+                findings.append(
+                    {
+                        "code": ReasonCode.SCHEMA_VIOLATION.value,
+                        "path": _format_path(
+                            ["ops", str(op_idx), "processor", "grok", "patterns", str(pat_idx)],
+                            allow_banned_proc=banned_procs,
+                        ),
+                        "detail": "Grok capture field name must not start with '_'.",
+                    }
+                )
+
+
+def _validate_processor_field_policies(
+    *,
+    op_idx: int,
+    ptype_s: str,
+    pparams: dict[str, Any],
+    param_defs: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate field-name and capture-key policies on a single allowed processor."""
+    for pk, pv in pparams.items():
+        if pk not in param_defs:
+            continue
+        ptype_spec = param_defs[pk].get("type")
+        if ptype_spec == "field_name" and not _is_valid_field_name(pv):
+            findings.append(
+                {
+                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "processor", ptype_s, str(pk)],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": (
+                        "Field name must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$ "
+                        "and must not start with '_'."
+                    ),
+                }
+            )
+        elif ptype_spec == "array<field_name>" and isinstance(pv, list):
+            for f_idx, fname in enumerate(pv):
+                if not _is_valid_field_name(fname):
+                    findings.append(
+                        {
+                            "code": ReasonCode.SCHEMA_VIOLATION.value,
+                            "path": _format_path(
+                                ["ops", str(op_idx), "processor", ptype_s, str(pk), str(f_idx)],
+                                allow_banned_proc=banned_procs,
+                            ),
+                            "detail": (
+                                "Field name entry must match ASCII policy "
+                                "^[a-zA-Z0-9_.-]{1,128}$ and must not start with '_'."
+                            ),
+                        }
+                    )
+        if ptype_s == "grok":
+            _validate_grok_field_param(
+                op_idx=op_idx,
+                pk=str(pk),
+                pv=pv,
+                banned_procs=banned_procs,
+                findings=findings,
+            )
+        elif (
+            ptype_s == "dissect"
+            and pk == "pattern"
+            and isinstance(pv, str)
+            and _has_disallowed_dissect_capture_field(pv)
+        ):
+            findings.append(
+                {
+                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "processor", "dissect", "pattern"],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "Dissect capture field name must not start with '_'.",
+                }
+            )
+        elif (
+            ptype_s == "kv"
+            and pk == "prefix"
+            and isinstance(pv, str)
+            and pv.startswith("_")
+            and not pparams.get("target_field")
+        ):
+            findings.append(
+                {
+                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "processor", "kv", "prefix"],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "KV root prefix must not start with '_'.",
+                }
+            )
+
+
 def _validate_field_policies(
     ops: Any,
     *,
@@ -1569,136 +1741,165 @@ def _validate_field_policies(
             ptype_s = str(ptype)
             if ptype_s not in allowed_processors or not isinstance(pparams, dict):
                 continue
-            param_defs = allowed_processors[ptype_s]["parameters"]
-            for pk, pv in pparams.items():
-                if pk not in param_defs:
-                    continue
-                ptype_spec = param_defs[pk].get("type")
-                if ptype_spec == "field_name":
-                    if not _is_valid_field_name(pv):
-                        findings.append(
-                            {
-                                "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                "path": _format_path(
-                                    ["ops", str(op_idx), "processor", ptype_s, str(pk)],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": (
-                                    "Field name must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$ "
-                                    "and must not start with '_'."
-                                ),
-                            }
-                        )
-                elif ptype_spec == "array<field_name>" and isinstance(pv, list):
-                    for f_idx, fname in enumerate(pv):
-                        if not _is_valid_field_name(fname):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        [
-                                            "ops",
-                                            str(op_idx),
-                                            "processor",
-                                            ptype_s,
-                                            str(pk),
-                                            str(f_idx),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": (
-                                        "Field name entry must match ASCII policy "
-                                        "^[a-zA-Z0-9_.-]{1,128}$ and must not start with '_'."
-                                    ),
-                                }
-                            )
-                if ptype_s == "grok" and pk == "pattern_definitions" and isinstance(pv, dict):
-                    for def_k, def_v in pv.items():
-                        if not isinstance(def_k, str) or _GROK_DEF_KEY_RE.fullmatch(def_k) is None:
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        [
-                                            "ops",
-                                            str(op_idx),
-                                            "processor",
-                                            "grok",
-                                            "pattern_definitions",
-                                            sanitize_unknown_key(str(def_k)),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Grok pattern_definitions key must match ^[A-Z0-9_]{1,64}$.",
-                                }
-                            )
-                        elif isinstance(def_v, str) and _has_disallowed_grok_capture_field(def_v):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        [
-                                            "ops",
-                                            str(op_idx),
-                                            "processor",
-                                            "grok",
-                                            "pattern_definitions",
-                                            sanitize_unknown_key(str(def_k)),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Grok capture field name must not start with '_'.",
-                                }
-                            )
-                elif ptype_s == "grok" and pk == "patterns" and isinstance(pv, list):
-                    for pat_idx, pat in enumerate(pv):
-                        if isinstance(pat, str) and _has_disallowed_grok_capture_field(pat):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        [
-                                            "ops",
-                                            str(op_idx),
-                                            "processor",
-                                            "grok",
-                                            "patterns",
-                                            str(pat_idx),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Grok capture field name must not start with '_'.",
-                                }
-                            )
-                elif ptype_s == "dissect" and pk == "pattern" and isinstance(pv, str):
-                    if _has_disallowed_dissect_capture_field(pv):
-                        findings.append(
-                            {
-                                "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                "path": _format_path(
-                                    ["ops", str(op_idx), "processor", "dissect", "pattern"],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": "Dissect capture field name must not start with '_'.",
-                            }
-                        )
-                elif (
-                    ptype_s == "kv"
-                    and pk == "prefix"
-                    and isinstance(pv, str)
-                    and pv.startswith("_")
-                    and not pparams.get("target_field")
-                ):
-                    findings.append(
-                        {
-                            "code": ReasonCode.SCHEMA_VIOLATION.value,
-                            "path": _format_path(
-                                ["ops", str(op_idx), "processor", "kv", "prefix"],
-                                allow_banned_proc=banned_procs,
-                            ),
-                            "detail": "KV root prefix must not start with '_'.",
-                        }
+            _validate_processor_field_policies(
+                op_idx=op_idx,
+                ptype_s=ptype_s,
+                pparams=pparams,
+                param_defs=allowed_processors[ptype_s]["parameters"],
+                banned_procs=banned_procs,
+                findings=findings,
+            )
+
+
+def _validate_processor_entry(
+    *,
+    op_prefix: list[str],
+    ptype_s: str,
+    pparams: Any,
+    allowed_processors: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate Checks #5-#7 on a single `(processor_type, params)` entry."""
+    if ptype_s == "script":
+        findings.append(
+            {
+                "code": ReasonCode.SCRIPT_OR_CONDITION.value,
+                "path": _format_path(
+                    [*op_prefix, "processor", "script"], allow_banned_proc=banned_procs
+                ),
+                "detail": "Script processor is forbidden by allowlist-1.0.0.",
+            }
+        )
+        return
+
+    safe_ptype = (
+        ptype_s
+        if (ptype_s in allowed_processors or ptype_s in banned_procs)
+        else sanitize_unknown_key(ptype_s)
+    )
+    if isinstance(pparams, dict):
+        if "if" in pparams:
+            findings.append(
+                {
+                    "code": ReasonCode.SCRIPT_OR_CONDITION.value,
+                    "path": _format_path(
+                        [*op_prefix, "processor", safe_ptype, "if"],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": (
+                        "Condition parameter 'if' is forbidden; "
+                        "preserved automatically on replace."
+                    ),
+                }
+            )
+        if "script" in pparams:
+            findings.append(
+                {
+                    "code": ReasonCode.SCRIPT_OR_CONDITION.value,
+                    "path": _format_path(
+                        [*op_prefix, "processor", safe_ptype, "script"],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "Parameter 'script' is forbidden by allowlist-1.0.0.",
+                }
+            )
+        for pk, pv in pparams.items():
+            if pk not in ("if", "script") and isinstance(pv, (dict, list)):
+                safe_pk = (
+                    str(pk)
+                    if (
+                        ptype_s in allowed_processors
+                        and str(pk) in allowed_processors[ptype_s]["parameters"]
                     )
+                    else sanitize_unknown_key(str(pk))
+                )
+                _scan_nested_script_or_if(
+                    pv,
+                    [*op_prefix, "processor", safe_ptype, safe_pk],
+                    findings,
+                    banned_procs=banned_procs,
+                )
+
+    if ptype_s not in allowed_processors:
+        findings.append(
+            {
+                "code": ReasonCode.PROCESSOR_NOT_ALLOWED.value,
+                "path": _format_path(
+                    [*op_prefix, "processor", safe_ptype], allow_banned_proc=banned_procs
+                ),
+                "detail": "Processor type is not in allowlist-1.0.0.",
+            }
+        )
+        return
+
+    if isinstance(pparams, dict):
+        allowed_param_defs: dict[str, Any] = allowed_processors[ptype_s]["parameters"]
+        for pk in pparams:
+            pk_s = str(pk)
+            if pk_s not in ("if", "script") and pk_s not in allowed_param_defs:
+                findings.append(
+                    {
+                        "code": ReasonCode.UNKNOWN_KEY.value,
+                        "path": _format_path(
+                            [*op_prefix, "processor", ptype_s, sanitize_unknown_key(pk_s)],
+                            allow_banned_proc=banned_procs,
+                        ),
+                        "detail": "Disallowed or unknown processor parameter key.",
+                    }
+                )
+
+
+def _validate_single_patch_op(
+    *,
+    op_idx: int,
+    op: dict[str, Any],
+    allowed_processors: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate Checks #5-#7 on a single patch op object and its embedded processor."""
+    op_prefix = ["ops", str(op_idx)]
+    for forbidden in ("script", "if"):
+        if forbidden in op:
+            findings.append(
+                {
+                    "code": ReasonCode.SCRIPT_OR_CONDITION.value,
+                    "path": _format_path([*op_prefix, forbidden], allow_banned_proc=banned_procs),
+                    "detail": "Script or condition key is forbidden by allowlist-1.0.0.",
+                }
+            )
+
+    op_kind = op.get("op")
+    allowed_op_keys = (
+        {"op", "pipeline", "pointer"}
+        if op_kind == "delete"
+        else {"op", "pipeline", "pointer", "processor"}
+    )
+    for k in op:
+        if k not in ("script", "if") and k not in allowed_op_keys:
+            findings.append(
+                {
+                    "code": ReasonCode.UNKNOWN_KEY.value,
+                    "path": _format_path(
+                        [*op_prefix, sanitize_unknown_key(str(k))],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "Unknown or disallowed key in patch op object.",
+                }
+            )
+
+    proc = op.get("processor")
+    if isinstance(proc, dict):
+        for ptype, pparams in proc.items():
+            _validate_processor_entry(
+                op_prefix=op_prefix,
+                ptype_s=str(ptype),
+                pparams=pparams,
+                allowed_processors=allowed_processors,
+                banned_procs=banned_procs,
+                findings=findings,
+            )
 
 
 def _validate_patch_ops_phase(
@@ -1710,150 +1911,17 @@ def _validate_patch_ops_phase(
     schemas: SchemaRegistry,
     findings: list[dict[str, str]],
 ) -> None:
-    """Run C5 Checks #5-#8 (`script_or_condition`, `processor_not_allowed`, `unknown_key`, schema)."""
+    """Run C5 Checks #5-#8 (`script_or_condition`, allowlist, `unknown_key`, schema)."""
     if isinstance(ops, list):
         for op_idx, op in enumerate(ops):
-            if not isinstance(op, dict):
-                continue
-            op_prefix = ["ops", str(op_idx)]
-
-            for forbidden in ("script", "if"):
-                if forbidden in op:
-                    findings.append(
-                        {
-                            "code": ReasonCode.SCRIPT_OR_CONDITION.value,
-                            "path": _format_path(
-                                [*op_prefix, forbidden], allow_banned_proc=banned_procs
-                            ),
-                            "detail": "Script or condition key is forbidden by allowlist-1.0.0.",
-                        }
-                    )
-
-            op_kind = op.get("op")
-            allowed_op_keys = (
-                {"op", "pipeline", "pointer"}
-                if op_kind == "delete"
-                else {"op", "pipeline", "pointer", "processor"}
-            )
-            for k in op:
-                if k in ("script", "if"):
-                    continue
-                if k not in allowed_op_keys:
-                    findings.append(
-                        {
-                            "code": ReasonCode.UNKNOWN_KEY.value,
-                            "path": _format_path(
-                                [*op_prefix, sanitize_unknown_key(str(k))],
-                                allow_banned_proc=banned_procs,
-                            ),
-                            "detail": "Unknown or disallowed key in patch op object.",
-                        }
-                    )
-
-            proc = op.get("processor")
-            if not isinstance(proc, dict):
-                continue
-
-            for ptype, pparams in proc.items():
-                ptype_s = str(ptype)
-                if ptype_s == "script":
-                    findings.append(
-                        {
-                            "code": ReasonCode.SCRIPT_OR_CONDITION.value,
-                            "path": _format_path(
-                                [*op_prefix, "processor", "script"],
-                                allow_banned_proc=banned_procs,
-                            ),
-                            "detail": "Script processor is forbidden by allowlist-1.0.0.",
-                        }
-                    )
-                    continue
-
-                safe_ptype = (
-                    ptype_s
-                    if (ptype_s in allowed_processors or ptype_s in banned_procs)
-                    else sanitize_unknown_key(ptype_s)
+            if isinstance(op, dict):
+                _validate_single_patch_op(
+                    op_idx=op_idx,
+                    op=op,
+                    allowed_processors=allowed_processors,
+                    banned_procs=banned_procs,
+                    findings=findings,
                 )
-                if isinstance(pparams, dict):
-                    if "if" in pparams:
-                        findings.append(
-                            {
-                                "code": ReasonCode.SCRIPT_OR_CONDITION.value,
-                                "path": _format_path(
-                                    [*op_prefix, "processor", safe_ptype, "if"],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": "Condition parameter 'if' is forbidden; preserved automatically on replace.",
-                            }
-                        )
-                    if "script" in pparams:
-                        findings.append(
-                            {
-                                "code": ReasonCode.SCRIPT_OR_CONDITION.value,
-                                "path": _format_path(
-                                    [*op_prefix, "processor", safe_ptype, "script"],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": "Parameter 'script' is forbidden by allowlist-1.0.0.",
-                            }
-                        )
-                    for pk, pv in pparams.items():
-                        if pk not in ("if", "script") and isinstance(pv, (dict, list)):
-                            _scan_nested_script_or_if(
-                                pv,
-                                [
-                                    *op_prefix,
-                                    "processor",
-                                    safe_ptype,
-                                    (
-                                        str(pk)
-                                        if (
-                                            ptype_s in allowed_processors
-                                            and str(pk)
-                                            in allowed_processors[ptype_s]["parameters"]
-                                        )
-                                        else sanitize_unknown_key(str(pk))
-                                    ),
-                                ],
-                                findings,
-                                banned_procs=banned_procs,
-                            )
-
-                if ptype_s not in allowed_processors:
-                    findings.append(
-                        {
-                            "code": ReasonCode.PROCESSOR_NOT_ALLOWED.value,
-                            "path": _format_path(
-                                [*op_prefix, "processor", safe_ptype],
-                                allow_banned_proc=banned_procs,
-                            ),
-                            "detail": "Processor type is not in allowlist-1.0.0.",
-                        }
-                    )
-                    continue
-
-                if isinstance(pparams, dict):
-                    allowed_param_defs: dict[str, Any] = allowed_processors[ptype_s]["parameters"]
-                    for pk in pparams:
-                        pk_s = str(pk)
-                        if pk_s in ("if", "script"):
-                            continue
-                        if pk_s not in allowed_param_defs:
-                            findings.append(
-                                {
-                                    "code": ReasonCode.UNKNOWN_KEY.value,
-                                    "path": _format_path(
-                                        [
-                                            *op_prefix,
-                                            "processor",
-                                            ptype_s,
-                                            sanitize_unknown_key(pk_s),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Disallowed or unknown processor parameter key.",
-                                }
-                            )
 
     has_5_to_7 = any(
         f["code"]
@@ -2036,6 +2104,165 @@ def _validate_pointers_phase(
             )
 
 
+def _validate_grok_redos(
+    *,
+    op_idx: int,
+    pparams: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate static ReDoS and nesting limits for `grok` definitions and patterns."""
+    raw_defs = pparams.get("pattern_definitions")
+    pdefs: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_defs.items() if isinstance(v, str)}
+        if isinstance(raw_defs, dict)
+        else {}
+    )
+    for def_k, def_v in pdefs.items():
+        def_path = _format_path(
+            [
+                "ops",
+                str(op_idx),
+                "processor",
+                "grok",
+                "pattern_definitions",
+                sanitize_unknown_key(def_k),
+            ],
+            allow_banned_proc=banned_procs,
+        )
+        expanded_def, def_err = _check_grok_definitions_and_expand(def_v, pdefs)
+        if def_err is not None:
+            findings.append(
+                {
+                    "code": ReasonCode.REDOS_RISK.value,
+                    "path": def_path,
+                    "detail": "Grok pattern_definitions failed static cycle or depth check.",
+                }
+            )
+            continue
+        if _count_paren_depth(def_v) >= 8:
+            findings.append(
+                {
+                    "code": ReasonCode.REDOS_RISK.value,
+                    "path": def_path,
+                    "detail": "Grok pattern definition exceeds regex group nesting limit.",
+                }
+            )
+            continue
+        if expanded_def is not None:
+            r_err = _check_static_regex(expanded_def, check_depth=True)
+            if r_err is not None:
+                findings.append(
+                    {
+                        "code": ReasonCode.REDOS_RISK.value,
+                        "path": def_path,
+                        "detail": f"Static regex ReDoS check failed ({r_err}).",
+                    }
+                )
+
+    patterns = pparams.get("patterns")
+    if not isinstance(patterns, list):
+        return
+    for pat_idx, pat in enumerate(patterns):
+        if not isinstance(pat, str):
+            continue
+        pat_path = _format_path(
+            ["ops", str(op_idx), "processor", "grok", "patterns", str(pat_idx)],
+            allow_banned_proc=banned_procs,
+        )
+        if _count_paren_depth(pat) >= 8:
+            findings.append(
+                {
+                    "code": ReasonCode.REDOS_RISK.value,
+                    "path": pat_path,
+                    "detail": "Static regex ReDoS check failed (group_nesting_depth_ge_8).",
+                }
+            )
+            continue
+        expanded_pat, exp_err = _check_grok_definitions_and_expand(pat, pdefs)
+        if exp_err is not None:
+            findings.append(
+                {
+                    "code": ReasonCode.REDOS_RISK.value,
+                    "path": pat_path,
+                    "detail": f"Static regex ReDoS check failed ({exp_err}).",
+                }
+            )
+            continue
+        if expanded_pat is not None:
+            r_err = _check_static_regex(expanded_pat, check_depth=True)
+            if r_err is not None:
+                findings.append(
+                    {
+                        "code": ReasonCode.REDOS_RISK.value,
+                        "path": pat_path,
+                        "detail": f"Static regex ReDoS check failed ({r_err}).",
+                    }
+                )
+
+
+def _validate_gsub_redos(
+    *,
+    op_idx: int,
+    pparams: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate static ReDoS on `gsub.pattern` and Java ES syntax on `gsub.replacement`."""
+    gpat = pparams.get("pattern")
+    grep = pparams.get("replacement")
+    if not isinstance(gpat, str):
+        return
+    r_err = _check_static_regex(gpat, check_depth=True)
+    if r_err is not None:
+        findings.append(
+            {
+                "code": ReasonCode.REDOS_RISK.value,
+                "path": _format_path(
+                    ["ops", str(op_idx), "processor", "gsub", "pattern"],
+                    allow_banned_proc=banned_procs,
+                ),
+                "detail": f"Static regex ReDoS check failed ({r_err}).",
+            }
+        )
+    elif isinstance(grep, str) and not _check_gsub_replacement(gpat, grep):
+        findings.append(
+            {
+                "code": ReasonCode.SCHEMA_VIOLATION.value,
+                "path": _format_path(
+                    ["ops", str(op_idx), "processor", "gsub", "replacement"],
+                    allow_banned_proc=banned_procs,
+                ),
+                "detail": "Invalid gsub replacement escape or backreference.",
+            }
+        )
+
+
+def _validate_separator_redos(
+    *,
+    op_idx: int,
+    ptype_s: str,
+    pparams: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate safe literal or single character-class separators for `kv` and `split`."""
+    sep_keys = ("field_split", "value_split") if ptype_s == "kv" else ("separator",)
+    for sep_key in sep_keys:
+        sep_val = pparams.get(sep_key)
+        if isinstance(sep_val, str) and not _check_separator_safe(sep_val):
+            findings.append(
+                {
+                    "code": ReasonCode.REDOS_RISK.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "processor", ptype_s, sep_key],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "Separator must be a plain literal or single character class.",
+                }
+            )
+
+
 def _validate_redos_and_patterns_phase(
     ops: Any,
     kind: Any,
@@ -2056,158 +2283,28 @@ def _validate_redos_and_patterns_phase(
                 ptype_s = str(ptype)
                 if not isinstance(pparams, dict):
                     continue
-
                 if ptype_s == "grok":
-                    raw_defs = pparams.get("pattern_definitions")
-                    pdefs: dict[str, str] = (
-                        {str(k): str(v) for k, v in raw_defs.items() if isinstance(v, str)}
-                        if isinstance(raw_defs, dict)
-                        else {}
+                    _validate_grok_redos(
+                        op_idx=op_idx,
+                        pparams=pparams,
+                        banned_procs=banned_procs,
+                        findings=findings,
                     )
-                    for def_k, def_v in pdefs.items():
-                        def_path = _format_path(
-                            [
-                                "ops",
-                                str(op_idx),
-                                "processor",
-                                "grok",
-                                "pattern_definitions",
-                                sanitize_unknown_key(def_k),
-                            ],
-                            allow_banned_proc=banned_procs,
-                        )
-                        expanded_def, def_err = _check_grok_definitions_and_expand(def_v, pdefs)
-                        if def_err is not None:
-                            findings.append(
-                                {
-                                    "code": ReasonCode.REDOS_RISK.value,
-                                    "path": def_path,
-                                    "detail": "Grok pattern_definitions failed static cycle or depth check.",
-                                }
-                            )
-                            continue
-                        if _count_paren_depth(def_v) >= 8:
-                            findings.append(
-                                {
-                                    "code": ReasonCode.REDOS_RISK.value,
-                                    "path": def_path,
-                                    "detail": "Grok pattern definition exceeds regex group nesting limit.",
-                                }
-                            )
-                            continue
-                        if expanded_def is not None:
-                            r_err = _check_static_regex(expanded_def, check_depth=True)
-                            if r_err is not None:
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.REDOS_RISK.value,
-                                        "path": def_path,
-                                        "detail": f"Static regex ReDoS check failed ({r_err}).",
-                                    }
-                                )
-
-                    patterns = pparams.get("patterns")
-                    if isinstance(patterns, list):
-                        for pat_idx, pat in enumerate(patterns):
-                            if not isinstance(pat, str):
-                                continue
-                            pat_path = _format_path(
-                                [
-                                    "ops",
-                                    str(op_idx),
-                                    "processor",
-                                    "grok",
-                                    "patterns",
-                                    str(pat_idx),
-                                ],
-                                allow_banned_proc=banned_procs,
-                            )
-                            if _count_paren_depth(pat) >= 8:
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.REDOS_RISK.value,
-                                        "path": pat_path,
-                                        "detail": "Static regex ReDoS check failed (group_nesting_depth_ge_8).",
-                                    }
-                                )
-                                continue
-                            expanded_pat, exp_err = _check_grok_definitions_and_expand(pat, pdefs)
-                            if exp_err is not None:
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.REDOS_RISK.value,
-                                        "path": pat_path,
-                                        "detail": f"Static regex ReDoS check failed ({exp_err}).",
-                                    }
-                                )
-                                continue
-                            if expanded_pat is not None:
-                                r_err = _check_static_regex(expanded_pat, check_depth=True)
-                                if r_err is not None:
-                                    findings.append(
-                                        {
-                                            "code": ReasonCode.REDOS_RISK.value,
-                                            "path": pat_path,
-                                            "detail": f"Static regex ReDoS check failed ({r_err}).",
-                                        }
-                                    )
-
                 elif ptype_s == "gsub":
-                    gpat = pparams.get("pattern")
-                    grep = pparams.get("replacement")
-                    if isinstance(gpat, str):
-                        r_err = _check_static_regex(gpat, check_depth=True)
-                        if r_err is not None:
-                            findings.append(
-                                {
-                                    "code": ReasonCode.REDOS_RISK.value,
-                                    "path": _format_path(
-                                        ["ops", str(op_idx), "processor", "gsub", "pattern"],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": f"Static regex ReDoS check failed ({r_err}).",
-                                }
-                            )
-                        elif isinstance(grep, str) and not _check_gsub_replacement(gpat, grep):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        ["ops", str(op_idx), "processor", "gsub", "replacement"],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Invalid gsub replacement escape or backreference.",
-                                }
-                            )
-
-                elif ptype_s == "kv":
-                    for sep_key in ("field_split", "value_split"):
-                        sep_val = pparams.get(sep_key)
-                        if isinstance(sep_val, str) and not _check_separator_safe(sep_val):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.REDOS_RISK.value,
-                                    "path": _format_path(
-                                        ["ops", str(op_idx), "processor", "kv", sep_key],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Separator must be a plain literal or single character class.",
-                                }
-                            )
-
-                elif ptype_s == "split":
-                    sep_val = pparams.get("separator")
-                    if isinstance(sep_val, str) and not _check_separator_safe(sep_val):
-                        findings.append(
-                            {
-                                "code": ReasonCode.REDOS_RISK.value,
-                                "path": _format_path(
-                                    ["ops", str(op_idx), "processor", "split", "separator"],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": "Separator must be a plain literal or single character class.",
-                            }
-                        )
+                    _validate_gsub_redos(
+                        op_idx=op_idx,
+                        pparams=pparams,
+                        banned_procs=banned_procs,
+                        findings=findings,
+                    )
+                elif ptype_s in ("kv", "split"):
+                    _validate_separator_redos(
+                        op_idx=op_idx,
+                        ptype_s=ptype_s,
+                        pparams=pparams,
+                        banned_procs=banned_procs,
+                        findings=findings,
+                    )
 
     _validate_pointers_phase(
         ops,
@@ -2325,6 +2422,7 @@ def lint_raw_reply(
     reply_bytes = len(raw_bytes)
 
     def _reject(items: list[dict[str, str]]) -> C5LintResult:
+        """Build a `C5Rejection v1` result using current lint call context."""
         return _build_rejection_result(
             findings=items,
             job_id=job_id,

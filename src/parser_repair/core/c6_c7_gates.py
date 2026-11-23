@@ -107,7 +107,8 @@ _ISO8601_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?"
 )
 _SYSLOG_TS_RE = re.compile(
-    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}(?:\s+\d{4})?\s+\d{2}:\d{2}:\d{2}\b"
+    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+    r"\s+\d{1,2}(?:\s+\d{4})?\s+\d{2}:\d{2}:\d{2}\b"
 )
 _GROK_MACROS: dict[str, str] = STANDARD_GROK_MACROS
 _flatten_leaf_fields = flatten_leaf_fields
@@ -119,37 +120,84 @@ class CaseBundleLike(Protocol):
     """Structural protocol matching frozen `c2_store.CaseBundle` without same-layer imports."""
 
     @property
-    def case_id(self) -> str: ...
+    def case_id(self) -> str:
+        """Return unique case identifier."""
+        ...
+
     @property
-    def stream(self) -> str: ...
+    def stream(self) -> str:
+        """Return target log stream name."""
+        ...
+
     @property
-    def base_pipeline(self) -> str: ...
+    def base_pipeline(self) -> str:
+        """Return base ingest pipeline name."""
+        ...
+
     @property
-    def base_sha256(self) -> str: ...
+    def base_sha256(self) -> str:
+        """Return base pipeline canonical SHA-256 digest."""
+        ...
+
     @property
-    def incident_sha256(self) -> str: ...
+    def incident_sha256(self) -> str:
+        """Return triggering DriftIncident SHA-256 digest."""
+        ...
+
     @property
-    def created_at(self) -> str: ...
+    def created_at(self) -> str:
+        """Return RFC 3339 bundle creation timestamp."""
+        ...
+
     @property
-    def index_name(self) -> str: ...
+    def index_name(self) -> str:
+        """Return destination index name for G5 mapping checks."""
+        ...
+
     @property
-    def index_mapping(self) -> dict[str, Any]: ...
+    def index_mapping(self) -> dict[str, Any]:
+        """Return destination ES index mapping definition."""
+        ...
+
     @property
-    def sigma_rules_path(self) -> str: ...
+    def sigma_rules_path(self) -> str:
+        """Return path to Sigma rules file for G4 checks."""
+        ...
+
     @property
-    def oracle_sha256(self) -> str: ...
+    def oracle_sha256(self) -> str:
+        """Return frozen oracle CAS SHA-256 digest."""
+        ...
+
     @property
-    def oracle(self) -> dict[str, Any]: ...
+    def oracle(self) -> dict[str, Any]:
+        """Return frozen oracle dict."""
+        ...
+
     @property
-    def shown_failing(self) -> list[dict[str, Any]]: ...
+    def shown_failing(self) -> list[dict[str, Any]]:
+        """Return visible failing events."""
+        ...
+
     @property
-    def shown_passing(self) -> list[dict[str, Any]]: ...
+    def shown_passing(self) -> list[dict[str, Any]]:
+        """Return visible passing events."""
+        ...
+
     @property
-    def heldout_lines(self) -> list[dict[str, Any]]: ...
+    def heldout_lines(self) -> list[dict[str, Any]]:
+        """Return quarantined held-out failing events."""
+        ...
+
     @property
-    def old_events(self) -> list[dict[str, Any]]: ...
+    def old_events(self) -> list[dict[str, Any]]:
+        """Return approved legacy baseline events."""
+        ...
+
     @property
-    def seeded_variants_used(self) -> bool: ...
+    def seeded_variants_used(self) -> bool:
+        """Return whether seeded held-out variants were generated."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -186,7 +234,7 @@ def resolve_environment_sha256(config: WorkbenchConfig) -> str:
 
 
 def compute_bundle_sha256(config: WorkbenchConfig, schemas: SchemaRegistry) -> str:
-    """Compute canonical SHA-256 digest binding allowlist, reply/proposal schemas, locks, and prompt."""
+    """Compute canonical SHA-256 digest binding allowlist, schemas, locks, and prompt."""
     model_lock_obj: dict[str, Any] = {}
     if config.model_lock_path.is_file():
         try:
@@ -248,12 +296,13 @@ def _pad_ascii_probe(seed_chunk: str, tail: str = "!") -> str:
 
 
 def generate_redos_probes(case_failing_line: str = "") -> list[tuple[str, str]]:
-    """Generate all 8 deterministic 8,192-byte ReDoS probe strings matching `allowlist-1.0.0.json`."""
+    """Generate 8 deterministic 8,192-byte ReDoS probe strings per allowlist-1.0.0."""
     ascii_line = case_failing_line.encode("ascii", errors="ignore").decode("ascii").strip()
     if len(ascii_line) < 8:
         ascii_line = (
             "Nov 20 2026 10:15:01 asa-fw-01 %FTD-6-302013: "
-            "Built outbound TCP connection 401201 for inside:192.0.2.1/51234 to outside:198.51.100.1/443"
+            "Built outbound TCP connection 401201 for inside:192.0.2.1/51234 "
+            "to outside:198.51.100.1/443"
         )
     mid = max(1, len(ascii_line) // 2)
     prefix_chunk = ascii_line[:mid]
@@ -300,7 +349,10 @@ def _extract_leading_literal_prefix(pattern: str, max_len: int = 128) -> str:
                 break
             nxt = pattern[idx + 1]
             # Stop on shorthand char classes / anchors / hex / backrefs
-            if nxt in ("d", "D", "w", "W", "s", "S", "b", "B", "A", "Z", "x", "u", "k", "g") or nxt.isdigit():
+            stop_escapes = (
+                "d", "D", "w", "W", "s", "S", "b", "B", "A", "Z", "x", "u", "k", "g"
+            )
+            if nxt in stop_escapes or nxt.isdigit():
                 break
             after = idx + 2
             if after < length and pattern[after] in ("*", "+", "?", "{"):
@@ -327,12 +379,13 @@ def _extract_leading_literal_prefix(pattern: str, max_len: int = 128) -> str:
 
 
 def _extract_witness_probes(pattern: str, max_probes: int = 6) -> list[str]:
-    """Synthesize targeted 8,192-byte witness probes from literal/class chars repeated in `pattern`."""
+    """Synthesize targeted 8,192-byte witness probes from repeated chars in `pattern`."""
     prefix = _extract_leading_literal_prefix(pattern)
     candidates: list[str] = []
     seen: set[str] = set()
 
     def _add(ch: str) -> None:
+        """Record printable ASCII witness candidate character if not already covered."""
         if len(ch) != 1 or not (0x20 <= ord(ch) <= 0x7E) or ch in seen:
             return
         # When no fixed prefix exists, standard probes already cover _WITNESS_BASE_CHARS
@@ -560,12 +613,23 @@ def _collect_instance_literals(shown_failing: list[dict[str, Any]]) -> set[str]:
                     ):
                         if len(sval) >= 4 and sval.lower() not in _SAFE_ENUM_VALUES:
                             literals.add(sval)
-                    elif fk in ("source.port", "destination.port") and isinstance(fv, int) and fv >= 1024:
+                    elif (
+                        fk in ("source.port", "destination.port")
+                        and isinstance(fv, int)
+                        and fv >= 1024
+                    ):
                         literals.add(str(fv))
 
-    # Any field value that varies across shown_failing lines is an instance literal, not a constant schema token
+    # Any field value varying across shown_failing lines is an instance literal
+    const_schema_fields = (
+        "event.code",
+        "event.action",
+        "event.outcome",
+        "event.module",
+        "network.transport",
+    )
     for fk, val_set in values_by_field.items():
-        if fk in ("event.code", "event.action", "event.outcome", "event.module", "network.transport"):
+        if fk in const_schema_fields:
             continue
         if len(val_set) >= 2:
             for sval in val_set:
@@ -587,7 +651,7 @@ def _contains_literal_token(text: str, literal: str) -> bool:
 
 
 def _unwrap_outer_groups(expr: str) -> str:
-    """Iteratively strip outer whitespace, anchors, and redundant matching (...) / (?:...) groups."""
+    """Iteratively strip outer whitespace, anchors, and redundant (...) / (?:...) groups."""
     cur = expr.strip()
     while True:
         prev = cur
@@ -639,6 +703,7 @@ def _expand_broad_macro_expr(
         return expr
 
     def _sub(match: re.Match[str]) -> str:
+        """Expand a single Grok macro reference for broad-capture analysis."""
         mname = match.group("macro")
         if mname in stack:
             return match.group(0)
@@ -655,7 +720,7 @@ def _expand_broad_macro_expr(
 
 def _is_broad_capture_body(body: str, pdefs: dict[str, str] | None = None) -> bool:
     """Return True if a capture regex body resolves to an overly broad catch-all wildcard."""
-    expanded = _expand_broad_macro_expr(body, pdefs) if pdefs else _expand_broad_macro_expr(body, {})
+    expanded = _expand_broad_macro_expr(body, pdefs or {})
     core = _unwrap_outer_groups(expanded)
     if not core:
         return False
@@ -668,7 +733,8 @@ def _is_broad_capture_body(body: str, pdefs: dict[str, str] | None = None) -> bo
         return True
     # 3. All-character class catch-alls: [\s\S]+, [\d\D]*, [\w\W]+
     if re.fullmatch(
-        r"\[(?:\\s\\S|\\S\\s|\\d\\D|\\D\\d|\\w\\W|\\W\\w)\](?:\*[?+]?|\+[?+]?|\{\s*\d+\s*,\s*\d*\s*\}[?+]?)",
+        r"\[(?:\\s\\S|\\S\\s|\\d\\D|\\D\\d|\\w\\W|\\W\\w)\]"
+        r"(?:\*[?+]?|\+[?+]?|\{\s*\d+\s*,\s*\d*\s*\}[?+]?)",
         core,
     ):
         return True
@@ -730,7 +796,7 @@ def _collect_critical_field_aliases(
 ) -> dict[str, str]:
     """Compute backward closure of `rename` / `set.copy_from` chains flowing into `crit`.
 
-    Returns `{source_field: target_critical_field}` for every non-critical field that flows into `crit`.
+    Returns `{source_field: target_critical_field}` for non-critical fields flowing into `crit`.
     """
     edges: list[tuple[str, str]] = []
     for proc in processors:
@@ -751,6 +817,7 @@ def _collect_critical_field_aliases(
                 edges.append((src, dst))
 
     def _is_crit_name(fname: str) -> bool:
+        """Return True if `fname` matches or is nested under a critical field."""
         return fname in crit or any(fname.startswith(f"{cf}.") for cf in crit)
 
     alias_to_crit: dict[str, str] = {}
@@ -767,6 +834,159 @@ def _collect_critical_field_aliases(
                 alias_to_crit[src] = target_crit
                 changed = True
     return alias_to_crit
+
+
+def _resolve_crit_target(
+    field_name: str,
+    crit: set[str],
+    crit_aliases: dict[str, str],
+    *,
+    aliased_only: bool,
+) -> str | None:
+    """Resolve `field_name` to its direct or aliased critical target field, or None."""
+    if aliased_only:
+        return crit_aliases.get(field_name)
+    if field_name in crit or any(field_name.startswith(f"{cf}.") for cf in crit):
+        return field_name
+    return crit_aliases.get(field_name)
+
+
+def _extract_proc_literal_fields(
+    proc_type: str,
+    raw_params: dict[str, Any],
+) -> list[tuple[str, str]]:
+    """Collect `(param_name, string_value)` pairs inspected for copied instance literals."""
+    fields: list[tuple[str, str]] = []
+    if proc_type == "grok":
+        for pat in raw_params.get("patterns", []) or []:
+            if isinstance(pat, str):
+                fields.append(("patterns", pat))
+        pdefs = raw_params.get("pattern_definitions")
+        if isinstance(pdefs, dict):
+            for dk, dv in pdefs.items():
+                if isinstance(dv, str):
+                    fields.append((f"pattern_definitions.{dk}", dv))
+    elif proc_type == "dissect":
+        pat = raw_params.get("pattern")
+        if isinstance(pat, str):
+            fields.append(("pattern", pat))
+    elif proc_type == "gsub":
+        for key in ("pattern", "replacement"):
+            val = raw_params.get(key)
+            if isinstance(val, str):
+                fields.append((key, val))
+    elif proc_type == "set":
+        val = raw_params.get("value")
+        if isinstance(val, (str, int)) and not isinstance(val, bool):
+            fields.append(("value", str(val)))
+    return fields
+
+
+def _inspect_grok_broad_captures(
+    ptr: str,
+    raw_params: dict[str, Any],
+    *,
+    crit: set[str],
+    crit_aliases: dict[str, str],
+    aliased_only: bool,
+) -> list[str]:
+    """Detect broadened Grok macro or wildcard captures flowing into critical fields."""
+    hits: list[str] = []
+    raw_pdefs = raw_params.get("pattern_definitions")
+    pdefs: dict[str, str] = (
+        {str(dk): str(dv) for dk, dv in raw_pdefs.items() if isinstance(dv, str)}
+        if isinstance(raw_pdefs, dict)
+        else {}
+    )
+    broad_custom = {dk for dk, dv in pdefs.items() if _is_broad_capture_body(dv, pdefs)}
+
+    for pat in raw_params.get("patterns", []) or []:
+        if not isinstance(pat, str):
+            continue
+        for m in _GROK_TOKEN_RE.finditer(pat):
+            macro = m.group("macro")
+            field_name = m.group("field")
+            if not field_name:
+                continue
+            target = _resolve_crit_target(field_name, crit, crit_aliases, aliased_only=aliased_only)
+            if target is not None and (macro in ("GREEDYDATA", "DATA") or macro in broad_custom):
+                suffix = f"{field_name}->{target}" if target != field_name else field_name
+                hits.append(f"{ptr}:grok:{macro}:{suffix}")
+
+        for field_name, cap_body in _iter_raw_named_captures(pat):
+            target = _resolve_crit_target(field_name, crit, crit_aliases, aliased_only=aliased_only)
+            if target is not None and _is_broad_capture_body(cap_body, pdefs):
+                suffix = f"{field_name}->{target}" if target != field_name else field_name
+                hits.append(f"{ptr}:grok:wildcard:{suffix}")
+    return hits
+
+
+def _inspect_broad_processor(
+    ptr: str,
+    proc: dict[str, Any],
+    *,
+    crit: set[str],
+    crit_aliases: dict[str, str],
+    aliased_only: bool,
+) -> list[str]:
+    """Detect broadened `grok` or `gsub` wildcards targeting critical fields."""
+    proc_type, raw_params = next(iter(proc.items()))
+    if not isinstance(raw_params, dict):
+        return []
+    if proc_type == "grok":
+        return _inspect_grok_broad_captures(
+            ptr,
+            raw_params,
+            crit=crit,
+            crit_aliases=crit_aliases,
+            aliased_only=aliased_only,
+        )
+    if proc_type == "gsub":
+        gfield = str(raw_params.get("field", ""))
+        gpat = str(raw_params.get("pattern", "")).strip()
+        target = _resolve_crit_target(gfield, crit, crit_aliases, aliased_only=aliased_only)
+        if target is not None and _is_broad_capture_body(gpat):
+            suffix = f"{gfield}->{target}" if target != gfield else gfield
+            return [f"{ptr}:gsub:wildcard_replace:{suffix}"]
+    return []
+
+
+def _resolve_g6_target_procs(
+    proposal: dict[str, Any] | None,
+    candidate_pipeline: dict[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Collect `(pointer, processor)` pairs from proposal ops or fallback candidate processors."""
+    ops = proposal.get("ops", []) if isinstance(proposal, dict) else []
+    target_procs: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(ops, list) and ops:
+        for op_idx, op in enumerate(ops):
+            if not isinstance(op, dict):
+                continue
+            proc = op.get("processor")
+            if isinstance(proc, dict) and len(proc) == 1:
+                ptr = str(op.get("pointer", f"/ops/{op_idx}"))
+                target_procs.append((ptr, proc))
+        return target_procs
+
+    for idx, proc in enumerate(candidate_pipeline.get("processors", [])):
+        if isinstance(proc, dict) and len(proc) == 1:
+            target_procs.append((f"/processors/{idx}", proc))
+    return target_procs
+
+
+def _find_copied_literals(
+    ptr: str,
+    proc_type: str,
+    raw_params: dict[str, Any],
+    sorted_literals: list[str],
+) -> list[str]:
+    """Return copied-literal tags found across a processor's string parameters."""
+    hits: list[str] = []
+    for param_name, text in _extract_proc_literal_fields(proc_type, raw_params):
+        for lit in sorted_literals:
+            if _contains_literal_token(text, lit):
+                hits.append(f"{ptr}:{proc_type}.{param_name}:{lit}")
+    return hits
 
 
 def check_g6_static(
@@ -787,153 +1007,48 @@ def check_g6_static(
     if critical_fields:
         crit.update(str(f) for f in critical_fields)
 
-    instance_literals = _collect_instance_literals(shown_failing)
+    sorted_literals = sorted(_collect_instance_literals(shown_failing))
+    target_procs = _resolve_g6_target_procs(proposal, candidate_pipeline)
 
-    # Inspect proposed processors if proposal carries ops; fallback to full candidate processors
-    ops = proposal.get("ops", []) if isinstance(proposal, dict) else []
-    target_procs: list[tuple[str, dict[str, Any]]] = []
-    if isinstance(ops, list) and ops:
-        for op_idx, op in enumerate(ops):
-            if not isinstance(op, dict):
-                continue
-            proc = op.get("processor")
-            if isinstance(proc, dict) and len(proc) == 1:
-                ptr = str(op.get("pointer", f"/ops/{op_idx}"))
-                target_procs.append((ptr, proc))
-    else:
-        for idx, proc in enumerate(candidate_pipeline.get("processors", [])):
-            if isinstance(proc, dict) and len(proc) == 1:
-                target_procs.append((f"/processors/{idx}", proc))
-
-    # Build backward closure of rename / set.copy_from chains across full pipeline + proposed ops
     all_flow_procs: list[dict[str, Any]] = [
         p for p in candidate_pipeline.get("processors", []) if isinstance(p, dict)
     ] + [proc for _, proc in target_procs]
     crit_aliases = _collect_critical_field_aliases(all_flow_procs, crit)
-
-    def _resolve_crit_target(field_name: str) -> str | None:
-        if field_name in crit or any(field_name.startswith(f"{cf}.") for cf in crit):
-            return field_name
-        if field_name in crit_aliases:
-            return crit_aliases[field_name]
-        return None
 
     copied_literals: list[str] = []
     broadened_captures: list[str] = []
     seen_copied: set[str] = set()
     seen_broad: set[str] = set()
 
-    def _record_copied(ptr: str, proc_type: str, param_name: str, lit: str) -> None:
-        tag = f"{ptr}:{proc_type}.{param_name}:{lit}"
-        if tag not in seen_copied:
-            seen_copied.add(tag)
-            copied_literals.append(tag)
-
-    def _record_broad(ptr: str, proc_type: str, detail: str) -> None:
-        tag = f"{ptr}:{proc_type}:{detail}"
-        if tag not in seen_broad:
-            seen_broad.add(tag)
-            broadened_captures.append(tag)
-
-    def _inspect_broad_proc(ptr: str, proc: dict[str, Any], *, aliased_only: bool = False) -> None:
-        proc_type, raw_params = next(iter(proc.items()))
-        if not isinstance(raw_params, dict):
-            return
-        if proc_type == "grok":
-            raw_pdefs = raw_params.get("pattern_definitions")
-            pdefs: dict[str, str] = (
-                {str(dk): str(dv) for dk, dv in raw_pdefs.items() if isinstance(dv, str)}
-                if isinstance(raw_pdefs, dict)
-                else {}
-            )
-            broad_custom_macros: set[str] = {
-                dk for dk, dv in pdefs.items() if _is_broad_capture_body(dv, pdefs)
-            }
-
-            for pat in raw_params.get("patterns", []) or []:
-                if not isinstance(pat, str):
-                    continue
-                for m in _GROK_TOKEN_RE.finditer(pat):
-                    macro = m.group("macro")
-                    field_name = m.group("field")
-                    if not field_name:
-                        continue
-                    crit_target = (
-                        crit_aliases.get(field_name) if aliased_only else _resolve_crit_target(field_name)
-                    )
-                    if crit_target is not None and (
-                        macro in ("GREEDYDATA", "DATA") or macro in broad_custom_macros
-                    ):
-                        suffix = (
-                            f"{field_name}->{crit_target}"
-                            if crit_target != field_name
-                            else field_name
-                        )
-                        _record_broad(ptr, proc_type, f"{macro}:{suffix}")
-
-                for field_name, cap_body in _iter_raw_named_captures(pat):
-                    crit_target = (
-                        crit_aliases.get(field_name) if aliased_only else _resolve_crit_target(field_name)
-                    )
-                    if crit_target is not None and _is_broad_capture_body(cap_body, pdefs):
-                        suffix = (
-                            f"{field_name}->{crit_target}"
-                            if crit_target != field_name
-                            else field_name
-                        )
-                        _record_broad(ptr, proc_type, f"wildcard:{suffix}")
-
-        elif proc_type == "gsub":
-            gfield = str(raw_params.get("field", ""))
-            gpat = str(raw_params.get("pattern", "")).strip()
-            crit_target = crit_aliases.get(gfield) if aliased_only else _resolve_crit_target(gfield)
-            if crit_target is not None and _is_broad_capture_body(gpat):
-                suffix = f"{gfield}->{crit_target}" if crit_target != gfield else gfield
-                _record_broad(ptr, proc_type, f"wildcard_replace:{suffix}")
-
     for ptr, proc in target_procs:
         proc_type, raw_params = next(iter(proc.items()))
         if not isinstance(raw_params, dict):
             continue
+        for tag in _find_copied_literals(ptr, proc_type, raw_params, sorted_literals):
+            if tag not in seen_copied:
+                seen_copied.add(tag)
+                copied_literals.append(tag)
+        for tag in _inspect_broad_processor(
+            ptr, proc, crit=crit, crit_aliases=crit_aliases, aliased_only=False
+        ):
+            if tag not in seen_broad:
+                seen_broad.add(tag)
+                broadened_captures.append(tag)
 
-        # 1. Check copied instance literals across proposed string parameters
-        string_fields_to_check: list[tuple[str, str]] = []
-        if proc_type == "grok":
-            for p in raw_params.get("patterns", []) or []:
-                if isinstance(p, str):
-                    string_fields_to_check.append(("patterns", p))
-            pdefs = raw_params.get("pattern_definitions")
-            if isinstance(pdefs, dict):
-                for dk, dv in pdefs.items():
-                    if isinstance(dv, str):
-                        string_fields_to_check.append((f"pattern_definitions.{dk}", dv))
-        elif proc_type == "dissect":
-            pat = raw_params.get("pattern")
-            if isinstance(pat, str):
-                string_fields_to_check.append(("pattern", pat))
-        elif proc_type == "gsub":
-            for k in ("pattern", "replacement"):
-                v = raw_params.get(k)
-                if isinstance(v, str):
-                    string_fields_to_check.append((k, v))
-        elif proc_type == "set":
-            v = raw_params.get("value")
-            if isinstance(v, (str, int)) and not isinstance(v, bool):
-                string_fields_to_check.append(("value", str(v)))
-
-        for param_name, text in string_fields_to_check:
-            for lit in sorted(instance_literals):
-                if _contains_literal_token(text, lit):
-                    _record_copied(ptr, proc_type, param_name, lit)
-
-        # 2. Check broadened wildcard captures on critical fields (direct or via rename chain)
-        _inspect_broad_proc(ptr, proc, aliased_only=False)
-
-    # Also catch proposals that insert `rename tmp -> crit` onto an existing pipeline's broad capture
+    # Also catch proposals inserting `rename tmp -> crit` onto existing broad captures
     if crit_aliases:
         for idx, proc in enumerate(candidate_pipeline.get("processors", [])):
             if isinstance(proc, dict) and len(proc) == 1:
-                _inspect_broad_proc(f"/processors/{idx}", proc, aliased_only=True)
+                for tag in _inspect_broad_processor(
+                    f"/processors/{idx}",
+                    proc,
+                    crit=crit,
+                    crit_aliases=crit_aliases,
+                    aliased_only=True,
+                ):
+                    if tag not in seen_broad:
+                        seen_broad.add(tag)
+                        broadened_captures.append(tag)
 
     return (copied_literals, broadened_captures)
 
@@ -945,7 +1060,11 @@ def _resolve_event_expected(
     """Resolve frozen expected output for an event from oracle map or event entry."""
     eid = str(ev.get("event_id", ""))
     expected_map = oracle.get("expected_by_event_id")
-    if isinstance(expected_map, dict) and eid in expected_map and isinstance(expected_map[eid], dict):
+    if (
+        isinstance(expected_map, dict)
+        and eid in expected_map
+        and isinstance(expected_map[eid], dict)
+    ):
         res: dict[str, Any] = expected_map[eid]
         return res
     ev_exp = ev.get("expected")
@@ -993,7 +1112,11 @@ def _build_replay_events(
                 }
             )
         else:
-            source = sim_entry.get("doc", {}).get("_source", {}) if isinstance(sim_entry, dict) else {}
+            source = (
+                sim_entry.get("doc", {}).get("_source", {})
+                if isinstance(sim_entry, dict)
+                else {}
+            )
             out_events.append(
                 {
                     "event_id": eid,
@@ -1006,53 +1129,15 @@ def _build_replay_events(
     return (out_events, err_count)
 
 
-def evaluate_candidate(
+def _eval_g1_legacy(
     *,
-    job_id: str,
-    attempt_no: int,
-    method: str,
-    scope: Literal["search_pass", "held_out"],
-    bundle: CaseBundleLike,
-    proposal: dict[str, Any],
-    proposal_sha256: str,
+    old_events: list[dict[str, Any]],
     candidate_pipeline: dict[str, Any],
-    candidate_sha256: str,
+    oracle: dict[str, Any],
+    cached_old_outputs: dict[str, dict[str, Any]] | None,
     es_read: ESReadClient,
-    rsigma: RSigmaRunner,
-    schemas: SchemaRegistry,
-    cas: CASStore,
-    config: WorkbenchConfig,
-    model_sha256: str | None = None,
-    prompt_sha256: str | None = None,
-    cached_old_outputs: dict[str, dict[str, Any]] | None = None,
-    environment_sha256: str | None = None,
-    bundle_sha256: str | None = None,
-) -> GateEvalResult:
-    """Execute deterministic C6 gates G1–G6 on `eval-es` and emit CAS-pinned artifacts.
-
-    - `scope == "search_pass"`: evaluates `shown_failing` ONLY (`distinct_heldout_count == 0`).
-    - `scope == "held_out"`: evaluates `heldout_lines` (requiring `>= 3` distinct lines,
-      else `g2.status = "Inconclusive"`, `overall_pass = False`, `inconclusive = True`).
-    """
-    if scope not in ("search_pass", "held_out"):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            f"Unsupported gate evaluation scope: {scope!r}",
-            http_status=422,
-        )
-
-    t_total_start = time.perf_counter()
-    oracle = bundle.oracle if isinstance(bundle.oracle, dict) else {}
-    raw_crit = oracle.get("critical_fields")
-    critical_fields = (
-        {str(f) for f in raw_crit if f}
-        if isinstance(raw_crit, list) and len(raw_crit) > 0
-        else set(_DEFAULT_CRITICAL_FIELDS)
-    )
-
-    # --- G1: Old Behaviour (approved legacy outputs unchanged; 0 old inputs fails closed) ---
-    t_sim_start = time.perf_counter()
-    old_events = list(bundle.old_events or [])
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Evaluate Gate G1 (approved legacy outputs unchanged; 0 old inputs fails closed)."""
     old_events_checked = len(old_events)
     changed_count = 0
     old_sim_docs: list[dict[str, Any]] = []
@@ -1064,17 +1149,20 @@ def evaluate_candidate(
 
         for idx, ev in enumerate(old_events):
             eid = str(ev["event_id"])
-            sim_entry = old_sim_docs[idx] if idx < len(old_sim_docs) else {"error": {"type": "missing_doc"}}
+            sim_entry = (
+                old_sim_docs[idx]
+                if idx < len(old_sim_docs)
+                else {"error": {"type": "missing_doc"}}
+            )
             if sim_entry.get("error") is not None:
                 changed_count += 1
                 continue
 
-            expected_old: dict[str, Any] | None = None
-            if cached_old_outputs is not None and eid in cached_old_outputs:
-                expected_old = cached_old_outputs[eid]
-            else:
-                expected_old = _resolve_event_expected(ev, oracle)
-
+            expected_old = (
+                cached_old_outputs[eid]
+                if (cached_old_outputs is not None and eid in cached_old_outputs)
+                else _resolve_event_expected(ev, oracle)
+            )
             if expected_old is None:
                 changed_count += 1
                 continue
@@ -1086,14 +1174,33 @@ def evaluate_candidate(
     g1_status: Literal["True", "False"] = (
         "True" if (old_events_checked >= 1 and changed_count == 0) else "False"
     )
-    g1_obj: dict[str, Any] = {
-        "status": g1_status,
-        "old_events_checked": old_events_checked,
-        "changed_count": changed_count,
-    }
+    return (
+        {
+            "status": g1_status,
+            "old_events_checked": old_events_checked,
+            "changed_count": changed_count,
+        },
+        old_sim_docs,
+    )
 
-    # --- G2: Held-Out Meaning (anti-data-leakage scope split) ---
-    inconclusive = False
+
+def _eval_g2_heldout(
+    *,
+    scope: Literal["search_pass", "held_out"],
+    bundle: CaseBundleLike,
+    candidate_pipeline: dict[str, Any],
+    oracle: dict[str, Any],
+    critical_fields: set[str],
+    es_read: ESReadClient,
+) -> tuple[
+    dict[str, Any],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[tuple[str, dict[str, Any]]],
+    list[tuple[str, dict[str, Any]]],
+    bool,
+]:
+    """Evaluate Gate G2 (`shown_failing` in `search_pass`; `heldout_lines` in `held_out`)."""
     if scope == "search_pass":
         # Strictly evaluate shown_failing ONLY; never touch bundle.heldout_lines!
         target_events = list(bundle.shown_failing or [])
@@ -1107,107 +1214,113 @@ def evaluate_candidate(
     target_sim_docs: list[dict[str, Any]] = []
     if target_events:
         target_docs = [{"_source": {"message": str(ev.get("message", ""))}} for ev in target_events]
-        target_sim_resp = es_read.simulate("eval-es", candidate_pipeline, target_docs, verbose=False)
+        target_sim_resp = es_read.simulate(
+            "eval-es", candidate_pipeline, target_docs, verbose=False
+        )
         target_sim_docs = list(target_sim_resp.get("docs", []))
 
-    c6_sim_ms = round((time.perf_counter() - t_sim_start) * 1000.0, 3)
-
-    missing_or_wrong_ref_fields = 0
-    added_critical_fields = 0
+    missing_or_wrong = 0
+    added_critical = 0
     tp_fields = 0
-    total_expected_fields = 0
-    total_actual_fields = 0
-
-    g4_expected_events: list[tuple[str, dict[str, Any]]] = []
-    g4_actual_events: list[tuple[str, dict[str, Any]]] = []
+    total_expected = 0
+    total_actual = 0
+    g4_expected: list[tuple[str, dict[str, Any]]] = []
+    g4_actual: list[tuple[str, dict[str, Any]]] = []
 
     for idx, ev in enumerate(target_events):
         eid = str(ev["event_id"])
-        sim_entry = target_sim_docs[idx] if idx < len(target_sim_docs) else {"error": {"type": "missing_doc"}}
+        sim_entry = (
+            target_sim_docs[idx]
+            if idx < len(target_sim_docs)
+            else {"error": {"type": "missing_doc"}}
+        )
         expected_doc = _resolve_event_expected(ev, oracle)
-
-        if expected_doc is not None:
-            g4_expected_events.append((eid, expected_doc))
-        else:
-            g4_expected_events.append((eid, {}))
+        g4_expected.append((eid, expected_doc if expected_doc is not None else {}))
 
         if sim_entry.get("error") is not None:
-            g4_actual_events.append((eid, {}))
+            g4_actual.append((eid, {}))
             if expected_doc is None:
-                missing_or_wrong_ref_fields += 1
+                missing_or_wrong += 1
             else:
                 exp_flat = _flatten_leaf_fields(expected_doc)
-                total_expected_fields += len(exp_flat)
-                missing_or_wrong_ref_fields += max(1, len(exp_flat))
+                total_expected += len(exp_flat)
+                missing_or_wrong += max(1, len(exp_flat))
             continue
 
-        actual_doc = sim_entry.get("doc", {}).get("_source", {})
-        if not isinstance(actual_doc, dict):
-            actual_doc = {}
-        g4_actual_events.append((eid, actual_doc))
+        raw_actual = sim_entry.get("doc", {}).get("_source", {})
+        actual_doc = raw_actual if isinstance(raw_actual, dict) else {}
+        g4_actual.append((eid, actual_doc))
 
-        if not expected_doc:
-            missing_or_wrong_ref_fields += 1
-            continue
-
-        exp_flat = _flatten_leaf_fields(expected_doc)
+        exp_flat = _flatten_leaf_fields(expected_doc) if expected_doc else {}
         if not exp_flat:
-            missing_or_wrong_ref_fields += 1
+            missing_or_wrong += 1
             continue
         act_flat = _flatten_leaf_fields(actual_doc)
-        total_expected_fields += len(exp_flat)
-        total_actual_fields += len(act_flat)
+        total_expected += len(exp_flat)
+        total_actual += len(act_flat)
 
         for fk, exp_val in exp_flat.items():
             if fk in act_flat and _json_value_equal(act_flat[fk], exp_val):
                 tp_fields += 1
             else:
-                missing_or_wrong_ref_fields += 1
+                missing_or_wrong += 1
 
         for ak in act_flat:
-            if ak not in exp_flat:
-                is_crit = ak in critical_fields or any(
-                    ak.startswith(f"{cf}.") for cf in critical_fields
-                )
-                if is_crit:
-                    added_critical_fields += 1
+            if ak not in exp_flat and (
+                ak in critical_fields or any(ak.startswith(f"{cf}.") for cf in critical_fields)
+            ):
+                added_critical += 1
 
     if scope == "held_out" and distinct_heldout_count < 3:
-        inconclusive = True
-        g2_obj: dict[str, Any] = {
-            "status": "Inconclusive",
-            "distinct_heldout_count": distinct_heldout_count,
-            "field_f1": None,
-            "missing_or_wrong_ref_fields": missing_or_wrong_ref_fields,
-            "added_critical_fields": added_critical_fields,
-        }
-    else:
-        denom = total_expected_fields + total_actual_fields
-        field_f1 = round((2.0 * tp_fields) / denom, 6) if denom > 0 else 0.0
-        g2_pass = (
-            len(target_events) >= 1
-            and missing_or_wrong_ref_fields == 0
-            and added_critical_fields == 0
-            and field_f1 >= 0.95
+        return (
+            {
+                "status": "Inconclusive",
+                "distinct_heldout_count": distinct_heldout_count,
+                "field_f1": None,
+                "missing_or_wrong_ref_fields": missing_or_wrong,
+                "added_critical_fields": added_critical,
+            },
+            target_events,
+            target_sim_docs,
+            g4_expected,
+            g4_actual,
+            True,
         )
-        g2_obj = {
+
+    denom = total_expected + total_actual
+    field_f1 = round((2.0 * tp_fields) / denom, 6) if denom > 0 else 0.0
+    g2_pass = (
+        len(target_events) >= 1
+        and missing_or_wrong == 0
+        and added_critical == 0
+        and field_f1 >= 0.95
+    )
+    return (
+        {
             "status": "True" if g2_pass else "False",
             "distinct_heldout_count": distinct_heldout_count,
             "field_f1": field_f1,
-            "missing_or_wrong_ref_fields": missing_or_wrong_ref_fields,
-            "added_critical_fields": added_critical_fields,
-        }
+            "missing_or_wrong_ref_fields": missing_or_wrong,
+            "added_critical_fields": added_critical,
+        },
+        target_events,
+        target_sim_docs,
+        g4_expected,
+        g4_actual,
+        False,
+    )
 
-    # --- G3: Schema Consistency (Tier 3 deferred -> N/A) ---
-    g3_obj: dict[str, Any] = {
-        "status": "N/A",
-        "deferred": True,
-        "ocsf_version": "1.9.0",
-        "class_uid": 4001,
-    }
 
-    # --- G4: Detection Decisions (event x rule parity via rsigma_runner) ---
-    t_rsigma_start = time.perf_counter()
+def _eval_g4_sigma(
+    *,
+    bundle: CaseBundleLike,
+    g4_expected_events: list[tuple[str, dict[str, Any]]],
+    g4_actual_events: list[tuple[str, dict[str, Any]]],
+    rsigma: RSigmaRunner,
+    config: WorkbenchConfig,
+) -> tuple[dict[str, Any], bool, float]:
+    """Evaluate Gate G4 (Sigma event x rule parity via `RSigmaRunner`)."""
+    t_start = time.perf_counter()
     raw_rules_path = str(bundle.sigma_rules_path or "").strip()
     resolved_rules_path: Path | None = None
     missing_rules_file = False
@@ -1271,10 +1384,19 @@ def evaluate_candidate(
             "engine_errors": sigma_res.engine_errors,
             "per_event_verdicts": sigma_res.per_event_verdicts,
         }
-    c6_rsigma_ms = round((time.perf_counter() - t_rsigma_start) * 1000.0, 3)
+    return (g4_obj, rsigma_is_mock, round((time.perf_counter() - t_start) * 1000.0, 3))
 
-    # --- G5: Pipeline & Fields + simulated ingest + post-call _count == 0 ---
-    t_g5_start = time.perf_counter()
+
+def _eval_g5_mapping(
+    *,
+    bundle: CaseBundleLike,
+    candidate_pipeline: dict[str, Any],
+    target_events: list[dict[str, Any]],
+    old_events: list[dict[str, Any]],
+    es_read: ESReadClient,
+) -> tuple[dict[str, Any], float]:
+    """Evaluate Gate G5 (simulated index mapping compliance & post-call `_count == 0`)."""
+    t_start = time.perf_counter()
     g5_events = target_events + old_events
     g5_docs = [{"_source": {"message": str(ev.get("message", ""))}} for ev in g5_events]
     index_name = str(bundle.index_name or bundle.base_pipeline)
@@ -1286,19 +1408,14 @@ def evaluate_candidate(
     counted_pipe_errors = sum(
         1 for d in sim_ingest_docs if isinstance(d, dict) and d.get("error") is not None
     )
-    es_pipe_errors = int(sim_ingest.get("pipeline_errors", 0))
-    es_undeclared = int(sim_ingest.get("undeclared_fields", 0))
-    es_wrong_type = int(sim_ingest.get("wrong_type_fields", 0))
-
     local_undeclared, local_wrong_type = _check_docs_against_mapping(
         sim_ingest_docs,
         bundle.index_mapping if isinstance(bundle.index_mapping, dict) else {},
     )
 
-    pipeline_errors = max(counted_pipe_errors, es_pipe_errors)
-    undeclared_fields = max(es_undeclared, local_undeclared)
-    wrong_type_fields = max(es_wrong_type, local_wrong_type)
-
+    pipeline_errors = max(counted_pipe_errors, int(sim_ingest.get("pipeline_errors", 0)))
+    undeclared_fields = max(int(sim_ingest.get("undeclared_fields", 0)), local_undeclared)
+    wrong_type_fields = max(int(sim_ingest.get("wrong_type_fields", 0)), local_wrong_type)
     g5_pass = (
         pipeline_errors == 0
         and undeclared_fields == 0
@@ -1313,23 +1430,27 @@ def evaluate_candidate(
         "simulated_ingest_ran": True,
         "destination_doc_count_post_check": dest_doc_count,
     }
-    c6_g5_ms = round((time.perf_counter() - t_g5_start) * 1000.0, 3)
+    return (g5_obj, round((time.perf_counter() - t_start) * 1000.0, 3))
 
-    # --- G6: Static Overfit + Dynamic 8-String ReDoS Probe Bank (1.0 s subprocess kill) ---
-    t_g6_start = time.perf_counter()
+
+def _eval_g6_redos(
+    *,
+    bundle: CaseBundleLike,
+    proposal: dict[str, Any],
+    candidate_pipeline: dict[str, Any],
+    critical_fields: set[str],
+) -> tuple[dict[str, Any], bool, float]:
+    """Evaluate Gate G6 (static overfit check + dynamic 8-string ReDoS probe bank)."""
+    t_start = time.perf_counter()
     copied_literals, broadened_captures = check_g6_static(
         proposal=proposal,
         candidate_pipeline=candidate_pipeline,
         shown_failing=list(bundle.shown_failing or []),
         critical_fields=critical_fields,
     )
-
     sample_failing_line = (
-        str(bundle.shown_failing[0].get("message", ""))
-        if bundle.shown_failing
-        else ""
+        str(bundle.shown_failing[0].get("message", "")) if bundle.shown_failing else ""
     )
-
     proposed_ops = proposal.get("ops", []) if isinstance(proposal, dict) else []
     proposed_procs = [
         op["processor"]
@@ -1337,9 +1458,8 @@ def evaluate_candidate(
         if isinstance(op, dict) and isinstance(op.get("processor"), dict)
     ]
 
-    redos_ok = True
     if proposed_procs:
-        # Check all proposed processors (including any proposed grok) AND all gsub/kv/split across pipeline
+        # Check all proposed processors (incl. grok) + all gsub/kv/split across pipeline
         ok_prop, _ = run_dynamic_redos_bank(
             {"processors": proposed_procs},
             case_failing_line=sample_failing_line,
@@ -1369,9 +1489,164 @@ def evaluate_candidate(
         "broadened_captures": broadened_captures,
         "audit_required": g6_failed,
     }
-    c6_g6_ms = round((time.perf_counter() - t_g6_start) * 1000.0, 3)
+    return (g6_obj, redos_timed_out, round((time.perf_counter() - t_start) * 1000.0, 3))
 
-    # --- Overall Acceptance Decision ---
+
+def _emit_evidence_receipt(
+    *,
+    job_id: str,
+    attempt_no: int,
+    method: str,
+    now_iso: str,
+    bundle: CaseBundleLike,
+    candidate_sha256: str,
+    proposal_sha256: str,
+    gate_report_sha256: str,
+    model_sha256: str | None,
+    prompt_sha256: str | None,
+    environment_sha256: str | None,
+    bundle_sha256: str | None,
+    config: WorkbenchConfig,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> tuple[dict[str, Any], str]:
+    """Build, validate, and persist an `EvidenceReceipt v1` into CAS."""
+    env_sha = (
+        environment_sha256
+        if environment_sha256 is not None
+        else resolve_environment_sha256(config)
+    )
+    bun_sha = (
+        bundle_sha256 if bundle_sha256 is not None else compute_bundle_sha256(config, schemas)
+    )
+    if method == "c4":
+        def_model_sha, def_prompt_sha = _resolve_default_model_and_prompt_sha(config)
+        rec_model_sha: str | None = model_sha256 if model_sha256 is not None else def_model_sha
+        rec_prompt_sha: str | None = (
+            prompt_sha256 if prompt_sha256 is not None else def_prompt_sha
+        )
+    else:
+        rec_model_sha = None
+        rec_prompt_sha = None
+
+    receipt: dict[str, Any] = {
+        "schema": "EvidenceReceipt v1",
+        "job_id": job_id,
+        "attempt_no": attempt_no,
+        "method": method,
+        "producer": "C6 Gates",
+        "created_at": now_iso,
+        "base_sha256": bundle.base_sha256,
+        "candidate_sha256": candidate_sha256,
+        "proposal_sha256": proposal_sha256,
+        "gate_report_sha256": gate_report_sha256,
+        "oracle_sha256": bundle.oracle_sha256,
+        "environment_sha256": env_sha,
+        "model_sha256": rec_model_sha,
+        "prompt_sha256": rec_prompt_sha,
+        "bundle_sha256": bun_sha,
+    }
+    schemas.validate("EvidenceReceipt v1", receipt)
+    return (receipt, cas.put_json(receipt))
+
+
+def evaluate_candidate(
+    *,
+    job_id: str,
+    attempt_no: int,
+    method: str,
+    scope: Literal["search_pass", "held_out"],
+    bundle: CaseBundleLike,
+    proposal: dict[str, Any],
+    proposal_sha256: str,
+    candidate_pipeline: dict[str, Any],
+    candidate_sha256: str,
+    es_read: ESReadClient,
+    rsigma: RSigmaRunner,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+    config: WorkbenchConfig,
+    model_sha256: str | None = None,
+    prompt_sha256: str | None = None,
+    cached_old_outputs: dict[str, dict[str, Any]] | None = None,
+    environment_sha256: str | None = None,
+    bundle_sha256: str | None = None,
+) -> GateEvalResult:
+    """Execute deterministic C6 gates G1–G6 on `eval-es` and emit CAS-pinned artifacts.
+
+    - `scope == "search_pass"`: evaluates `shown_failing` ONLY (`distinct_heldout_count == 0`).
+    - `scope == "held_out"`: evaluates `heldout_lines` (requiring `>= 3` distinct lines,
+      else `g2.status = "Inconclusive"`, `overall_pass = False`, `inconclusive = True`).
+    """
+    if scope not in ("search_pass", "held_out"):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Unsupported gate evaluation scope: {scope!r}",
+            http_status=422,
+        )
+
+    t_total_start = time.perf_counter()
+    oracle = bundle.oracle if isinstance(bundle.oracle, dict) else {}
+    raw_crit = oracle.get("critical_fields")
+    critical_fields = (
+        {str(f) for f in raw_crit if f}
+        if isinstance(raw_crit, list) and len(raw_crit) > 0
+        else set(_DEFAULT_CRITICAL_FIELDS)
+    )
+
+    t_sim_start = time.perf_counter()
+    old_events = list(bundle.old_events or [])
+    g1_obj, old_sim_docs = _eval_g1_legacy(
+        old_events=old_events,
+        candidate_pipeline=candidate_pipeline,
+        oracle=oracle,
+        cached_old_outputs=cached_old_outputs,
+        es_read=es_read,
+    )
+    (
+        g2_obj,
+        target_events,
+        target_sim_docs,
+        g4_expected_events,
+        g4_actual_events,
+        inconclusive,
+    ) = _eval_g2_heldout(
+        scope=scope,
+        bundle=bundle,
+        candidate_pipeline=candidate_pipeline,
+        oracle=oracle,
+        critical_fields=critical_fields,
+        es_read=es_read,
+    )
+    c6_sim_ms = round((time.perf_counter() - t_sim_start) * 1000.0, 3)
+
+    g3_obj: dict[str, Any] = {
+        "status": "N/A",
+        "deferred": True,
+        "ocsf_version": "1.9.0",
+        "class_uid": 4001,
+    }
+    g4_obj, rsigma_is_mock, c6_rsigma_ms = _eval_g4_sigma(
+        bundle=bundle,
+        g4_expected_events=g4_expected_events,
+        g4_actual_events=g4_actual_events,
+        rsigma=rsigma,
+        config=config,
+    )
+    g5_obj, c6_g5_ms = _eval_g5_mapping(
+        bundle=bundle,
+        candidate_pipeline=candidate_pipeline,
+        target_events=target_events,
+        old_events=old_events,
+        es_read=es_read,
+    )
+    g6_obj, redos_timed_out, c6_g6_ms = _eval_g6_redos(
+        bundle=bundle,
+        proposal=proposal,
+        candidate_pipeline=candidate_pipeline,
+        critical_fields=critical_fields,
+    )
+
     overall_pass = (
         g1_obj["status"] == "True"
         and g2_obj["status"] == "True"
@@ -1381,7 +1656,6 @@ def evaluate_candidate(
         and g6_obj["status"] in ("True", "Flagged")
     )
 
-    # --- Emit & Validate ReplayReport v1 ---
     old_replay_entries, old_errs = _build_replay_events(old_events, old_sim_docs)
     target_replay_entries, target_errs = _build_replay_events(target_events, target_sim_docs)
     all_replay_entries = old_replay_entries + target_replay_entries
@@ -1404,7 +1678,6 @@ def evaluate_candidate(
     schemas.validate("ReplayReport v1", replay_report)
     replay_report_sha256 = cas.put_json(replay_report)
 
-    # --- Emit & Validate GateReport v2 ---
     gate_report: dict[str, Any] = {
         "schema": "GateReport v2",
         "job_id": job_id,
@@ -1428,50 +1701,28 @@ def evaluate_candidate(
     schemas.validate("GateReport v2", gate_report)
     gate_report_sha256 = cas.put_json(gate_report)
 
-    # --- Emit & Validate EvidenceReceipt v1 (strictly on held_out + overall_pass) ---
     receipt: dict[str, Any] | None = None
     receipt_sha256: str | None = None
     if scope == "held_out" and overall_pass:
-        env_sha = (
-            environment_sha256
-            if environment_sha256 is not None
-            else resolve_environment_sha256(config)
+        receipt, receipt_sha256 = _emit_evidence_receipt(
+            job_id=job_id,
+            attempt_no=attempt_no,
+            method=method,
+            now_iso=now_iso,
+            bundle=bundle,
+            candidate_sha256=candidate_sha256,
+            proposal_sha256=proposal_sha256,
+            gate_report_sha256=gate_report_sha256,
+            model_sha256=model_sha256,
+            prompt_sha256=prompt_sha256,
+            environment_sha256=environment_sha256,
+            bundle_sha256=bundle_sha256,
+            config=config,
+            schemas=schemas,
+            cas=cas,
         )
-        bun_sha = (
-            bundle_sha256
-            if bundle_sha256 is not None
-            else compute_bundle_sha256(config, schemas)
-        )
-        if method == "c4":
-            def_model_sha, def_prompt_sha = _resolve_default_model_and_prompt_sha(config)
-            rec_model_sha: str | None = model_sha256 if model_sha256 is not None else def_model_sha
-            rec_prompt_sha: str | None = prompt_sha256 if prompt_sha256 is not None else def_prompt_sha
-        else:
-            rec_model_sha = None
-            rec_prompt_sha = None
-
-        receipt = {
-            "schema": "EvidenceReceipt v1",
-            "job_id": job_id,
-            "attempt_no": attempt_no,
-            "method": method,
-            "producer": "C6 Gates",
-            "created_at": now_iso,
-            "base_sha256": bundle.base_sha256,
-            "candidate_sha256": candidate_sha256,
-            "proposal_sha256": proposal_sha256,
-            "gate_report_sha256": gate_report_sha256,
-            "oracle_sha256": bundle.oracle_sha256,
-            "environment_sha256": env_sha,
-            "model_sha256": rec_model_sha,
-            "prompt_sha256": rec_prompt_sha,
-            "bundle_sha256": bun_sha,
-        }
-        schemas.validate("EvidenceReceipt v1", receipt)
-        receipt_sha256 = cas.put_json(receipt)
 
     c6_total_ms = round((time.perf_counter() - t_total_start) * 1000.0, 3)
-
     return GateEvalResult(
         replay_report=replay_report,
         replay_report_sha256=replay_report_sha256,

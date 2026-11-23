@@ -57,6 +57,7 @@ class B1SearchResult:
 
 
 def _pointer_index(pointer: str) -> int:
+    """Parse trailing integer processor index from a JSON pointer (default 0)."""
     try:
         return int(pointer.rsplit("/", 1)[-1])
     except ValueError:
@@ -64,7 +65,7 @@ def _pointer_index(pointer: str) -> int:
 
 
 def _build_kv_char_class(existing_pattern: str, extra_delim: str) -> str:
-    """Build a safe single regex character class `[...]` combining `existing_pattern` and `extra_delim`.
+    """Build a safe single regex char class combining `existing_pattern` and `extra_delim`.
 
     Escapes `\\`, `]`, `[`, `^`, and `&` inside the character class and places any literal
     `-` strictly at the end so accidental ranges (e.g. `[ -;]` spanning `0x20..0x3B`) can
@@ -74,13 +75,16 @@ def _build_kv_char_class(existing_pattern: str, extra_delim: str) -> str:
     if len(inner) >= 2 and inner.startswith("[") and inner.endswith("]"):
         inner = inner[1:-1]
 
+    escapable = (
+        "\\", "]", "[", "-", "^", "|", ".", "*", "+", "?", "(", ")", "{", "}", " ", "\t", "&"
+    )
     raw_tokens: list[str] = []
     i = 0
     while i < len(inner):
         ch = inner[i]
         if ch == "\\" and i + 1 < len(inner):
             nxt = inner[i + 1]
-            if nxt in ("\\", "]", "[", "-", "^", "|", ".", "*", "+", "?", "(", ")", "{", "}", " ", "\t", "&"):
+            if nxt in escapable:
                 raw_tokens.append(nxt)
             else:
                 raw_tokens.append(inner[i : i + 2])
@@ -136,29 +140,20 @@ def _infer_dissect_pattern(
     return infer_dissect_pattern(sample_text, old_pattern, expected_flat, require_change=True)
 
 
-def _generate_single_ops(
-    *,
-    pipeline_name: str,
-    repair_case: dict[str, Any],
-    base_pipeline_body: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Generate deterministic single-op candidate edits strictly from visible RepairCase v1."""
-    shown_failing = list(repair_case.get("shown_failing") or [])
-    if not shown_failing:
-        return []
-
-    base_procs = list(base_pipeline_body.get("processors") or [])
-    excerpt = list(repair_case.get("pipeline_excerpt") or [])
-    suspects = list(repair_case.get("suspects") or [])
-
-    # Prioritize C3-ranked suspects, then other localized excerpt processors, then sibling kv/grok
-    ordered_indices: list[int] = []
-    seen_indices: set[int] = set()
+def _prioritize_processor_indices(
+    base_procs: list[Any],
+    excerpt: list[dict[str, Any]],
+    suspects: list[dict[str, Any]],
+) -> list[int]:
+    """Order processor indices by C3 suspect rank, localized excerpt, and shared fields."""
+    ordered: list[int] = []
+    seen: set[int] = set()
 
     def _add_idx(idx: int) -> None:
-        if 0 <= idx < len(base_procs) and idx not in seen_indices:
-            seen_indices.add(idx)
-            ordered_indices.append(idx)
+        """Append valid unseen processor index to `ordered`."""
+        if 0 <= idx < len(base_procs) and idx not in seen:
+            seen.add(idx)
+            ordered.append(idx)
 
     for susp in sorted(suspects, key=lambda s: int(s.get("rank", 99))):
         ptr = str(susp.get("pointer", ""))
@@ -171,9 +166,8 @@ def _generate_single_ops(
             if ptr.startswith("/processors/"):
                 _add_idx(_pointer_index(ptr))
 
-    # Also include any sibling processors in excerpt or sharing a field with a suspect
     suspect_fields: set[str] = set()
-    for idx in list(ordered_indices):
+    for idx in list(ordered):
         proc = base_procs[idx]
         if isinstance(proc, dict) and len(proc) == 1:
             _, params = next(iter(proc.items()))
@@ -191,30 +185,324 @@ def _generate_single_ops(
         if ptr.startswith("/processors/"):
             _add_idx(_pointer_index(ptr))
 
-    # Fallback if excerpt had no matching indices
-    if not ordered_indices:
+    if not ordered:
         for idx in range(len(base_procs)):
             _add_idx(idx)
+    return ordered
+
+
+def _gen_grok_candidates(
+    pipeline_name: str,
+    pointer: str,
+    append_pointer: str,
+    params: dict[str, Any],
+    msg_prefixes: list[str],
+    exp0: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate prefix-alternation and missing-integer-convert edits for a `grok` step."""
+    cands: list[dict[str, Any]] = []
+    patterns = [str(p) for p in (params.get("patterns") or [])]
+    if msg_prefixes and patterns:
+        for new_tok in msg_prefixes:
+            updated_pats: list[str] = []
+            changed = False
+            for pat in patterns:
+                new_pat = pat
+                for old_tok in _CISCO_PREFIX_RE.findall(pat):
+                    if old_tok != new_tok and f"%{old_tok}-" in new_pat:
+                        new_pat = new_pat.replace(f"%{old_tok}-", f"%(?:{old_tok}|{new_tok})-")
+                        changed = True
+                updated_pats.append(new_pat)
+            if changed:
+                cand_params = copy.deepcopy(params)
+                cand_params["patterns"] = updated_pats
+                cands.append(
+                    {
+                        "op": "replace",
+                        "pipeline": pipeline_name,
+                        "pointer": pointer,
+                        "processor": {"grok": cand_params},
+                    }
+                )
+
+    for pat in patterns:
+        for m in _GROK_FIELD_RE.finditer(pat):
+            if m.group("ctype") is not None:
+                continue
+            cap_field = m.group("field")
+            exp_val = exp0.get(cap_field)
+            if isinstance(exp_val, int) and not isinstance(exp_val, bool):
+                cands.append(
+                    {
+                        "op": "insert",
+                        "pipeline": pipeline_name,
+                        "pointer": append_pointer,
+                        "processor": {
+                            "convert": {
+                                "field": cap_field,
+                                "type": "integer",
+                                "ignore_missing": True,
+                            }
+                        },
+                    }
+                )
+    return cands
+
+
+def _gen_rename_candidates(
+    pipeline_name: str,
+    pointer: str,
+    params: dict[str, Any],
+    msg0: str,
+    exp0: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate target-field repair candidates for a `rename` processor."""
+    cands: list[dict[str, Any]] = []
+    src_f = str(params.get("field", ""))
+    dst_f = str(params.get("target_field", ""))
+    if dst_f in exp0:
+        return cands
+
+    suffix = src_f.rsplit(".", 1)[-1]
+    for ek in sorted(exp0.keys()):
+        if ek != dst_f and ek.rsplit(".", 1)[-1] == suffix:
+            cand_params = copy.deepcopy(params)
+            cand_params["target_field"] = ek
+            cands.append(
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": {"rename": cand_params},
+                }
+            )
+    for ek in sorted(exp0.keys()):
+        ev = exp0[ek]
+        if ek != dst_f and ek != "message" and isinstance(ev, str) and ev and ev in msg0:
+            cand_params = copy.deepcopy(params)
+            cand_params["target_field"] = ek
+            cands.append(
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": {"rename": cand_params},
+                }
+            )
+    return cands
+
+
+def _gen_convert_candidates(
+    pipeline_name: str,
+    pointer: str,
+    params: dict[str, Any],
+    exp0: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate target type-coercion candidates for a `convert` processor."""
+    cands: list[dict[str, Any]] = []
+    target_f = str(params.get("target_field") or params.get("field", ""))
+    cur_type = str(params.get("type", ""))
+    if target_f not in exp0:
+        return cands
+
+    exp_val = exp0[target_f]
+    candidate_types: list[str] = []
+    if isinstance(exp_val, bool):
+        candidate_types = ["boolean"]
+    elif isinstance(exp_val, int):
+        candidate_types = ["integer", "long"]
+    elif isinstance(exp_val, float):
+        candidate_types = ["double", "float"]
+    elif isinstance(exp_val, str) and _IPV4_RE.fullmatch(exp_val):
+        candidate_types = ["ip", "string"]
+    elif isinstance(exp_val, str):
+        candidate_types = ["string"]
+
+    for desired_t in candidate_types:
+        if desired_t != cur_type:
+            cand_params = copy.deepcopy(params)
+            cand_params["type"] = desired_t
+            cands.append(
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": {"convert": cand_params},
+                }
+            )
+    return cands
+
+
+def _gen_kv_candidates(
+    pipeline_name: str,
+    pointer: str,
+    params: dict[str, Any],
+    msg0: str,
+    exp0: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate `field_split` and `value_split` delimiter repair edits for a `kv` step."""
+    cands: list[dict[str, Any]] = []
+    cur_split = str(params.get("field_split", " "))
+    kv_field = str(params.get("field", "message"))
+    kv_sample = str(exp0.get(kv_field, msg0))
+    for delim in (";", "|", ",", "\t", " "):
+        if delim in kv_sample and delim not in cur_split:
+            cand_class = copy.deepcopy(params)
+            cand_class["field_split"] = _build_kv_char_class(cur_split, delim)
+            cands.append(
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": {"kv": cand_class},
+                }
+            )
+            cand_plain = copy.deepcopy(params)
+            cand_plain["field_split"] = re.escape(delim)
+            cands.append(
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": {"kv": cand_plain},
+                }
+            )
+
+    cur_vsplit = str(params.get("value_split", "="))
+    for vdelim in ("=", ":"):
+        if vdelim in kv_sample and vdelim not in cur_vsplit:
+            cand_v = copy.deepcopy(params)
+            cand_v["value_split"] = _build_kv_char_class(cur_vsplit, vdelim)
+            cands.append(
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": {"kv": cand_v},
+                }
+            )
+    return cands
+
+
+def _gen_dissect_candidates(
+    pipeline_name: str,
+    pointer: str,
+    params: dict[str, Any],
+    msg0: str,
+    exp0: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate delimiter-updated pattern edits for a `dissect` processor."""
+    old_pat = str(params.get("pattern", ""))
+    d_field = str(params.get("field", "message"))
+    sample_text = str(exp0.get(d_field, msg0))
+    inferred = _infer_dissect_pattern(old_pat, sample_text, exp0)
+    if inferred is None:
+        return []
+    cand_params = copy.deepcopy(params)
+    cand_params["pattern"] = inferred
+    return [
+        {
+            "op": "replace",
+            "pipeline": pipeline_name,
+            "pointer": pointer,
+            "processor": {"dissect": cand_params},
+        }
+    ]
+
+
+def _gen_gsub_candidates(
+    pipeline_name: str,
+    pointer: str,
+    params: dict[str, Any],
+    msg0: str,
+    exp0: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate quote/wrapper stripping candidates for a `gsub` processor."""
+    cands: list[dict[str, Any]] = []
+    gfield = str(params.get("field", ""))
+    gpat = str(params.get("pattern", ""))
+    if gfield in exp0 and isinstance(exp0[gfield], str):
+        clean_val = exp0[gfield]
+        if f'"{clean_val}"' in msg0 or f"'{clean_val}'" in msg0:
+            for new_pat in ('["\']', '"', "'"):
+                if new_pat != gpat:
+                    cand_params = copy.deepcopy(params)
+                    cand_params["pattern"] = new_pat
+                    cand_params["replacement"] = ""
+                    cands.append(
+                        {
+                            "op": "replace",
+                            "pipeline": pipeline_name,
+                            "pointer": pointer,
+                            "processor": {"gsub": cand_params},
+                        }
+                    )
+    return cands
+
+
+def _gen_set_candidates(
+    pipeline_name: str,
+    pointer: str,
+    params: dict[str, Any],
+    exp0: dict[str, Any],
+    all_exp: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Generate constant-value repair candidates for a `set` processor."""
+    sfield = str(params.get("field", ""))
+    if sfield not in exp0:
+        return []
+    vals = [m.get(sfield) for m in all_exp]
+    if (
+        vals
+        and all(v == vals[0] and type(v) is type(vals[0]) for v in vals)
+        and isinstance(vals[0], (str, int, float, bool))
+        and params.get("value") != vals[0]
+    ):
+        cand_params = copy.deepcopy(params)
+        cand_params["value"] = vals[0]
+        cand_params.pop("copy_from", None)
+        return [
+            {
+                "op": "replace",
+                "pipeline": pipeline_name,
+                "pointer": pointer,
+                "processor": {"set": cand_params},
+            }
+        ]
+    return []
+
+
+def _generate_single_ops(
+    *,
+    pipeline_name: str,
+    repair_case: dict[str, Any],
+    base_pipeline_body: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Generate deterministic single-op candidate edits strictly from visible RepairCase v1."""
+    shown_failing = list(repair_case.get("shown_failing") or [])
+    if not shown_failing:
+        return []
+
+    base_procs = list(base_pipeline_body.get("processors") or [])
+    excerpt = list(repair_case.get("pipeline_excerpt") or [])
+    suspects = list(repair_case.get("suspects") or [])
+    ordered_indices = _prioritize_processor_indices(base_procs, excerpt, suspects)
 
     sample0 = shown_failing[0]
     msg0 = str(sample0.get("message", ""))
-    exp0 = flatten_leaf_fields(sample0.get("expected", {}) if isinstance(sample0.get("expected"), dict) else {})
+    raw_exp0 = sample0.get("expected")
+    exp0 = flatten_leaf_fields(raw_exp0 if isinstance(raw_exp0, dict) else {})
     all_exp = [
-        flatten_leaf_fields(item.get("expected", {}) if isinstance(item.get("expected"), dict) else {})
+        flatten_leaf_fields(
+            item.get("expected", {}) if isinstance(item.get("expected"), dict) else {}
+        )
         for item in shown_failing
     ]
     append_pointer = f"/processors/{len(base_procs)}"
+    msg_prefixes = _CISCO_PREFIX_RE.findall(msg0)
 
     ops: list[dict[str, Any]] = []
     seen_op_keys: set[bytes] = set()
-
-    def _emit(op: dict[str, Any]) -> None:
-        key = canonical_json_bytes(op)
-        if key not in seen_op_keys:
-            seen_op_keys.add(key)
-            ops.append(op)
-
-    msg_prefixes = _CISCO_PREFIX_RE.findall(msg0)
 
     for idx in ordered_indices:
         raw_proc = base_procs[idx]
@@ -226,244 +514,43 @@ def _generate_single_ops(
             continue
         pointer = f"/processors/{idx}"
 
-        # 1. Literal alternation for grok (e.g. %ASA- -> %(?:ASA|FTD)-)
+        generated: list[dict[str, Any]] = []
         if proc_type == "grok":
-            patterns = [str(p) for p in (params.get("patterns") or [])]
-            if msg_prefixes and patterns:
-                for new_tok in msg_prefixes:
-                    updated_pats: list[str] = []
-                    changed = False
-                    for pat in patterns:
-                        pat_prefixes = _CISCO_PREFIX_RE.findall(pat)
-                        new_pat = pat
-                        for old_tok in pat_prefixes:
-                            if old_tok != new_tok and f"%{old_tok}-" in new_pat:
-                                new_pat = new_pat.replace(
-                                    f"%{old_tok}-",
-                                    f"%(?:{old_tok}|{new_tok})-",
-                                )
-                                changed = True
-                        updated_pats.append(new_pat)
-                    if changed:
-                        cand_params = copy.deepcopy(params)
-                        cand_params["patterns"] = updated_pats
-                        _emit(
-                            {
-                                "op": "replace",
-                                "pipeline": pipeline_name,
-                                "pointer": pointer,
-                                "processor": {"grok": cand_params},
-                            }
-                        )
-
-            # Check untyped integer/port fields captured by grok that may need convert insert
-            for pat in patterns:
-                for m in _GROK_FIELD_RE.finditer(pat):
-                    if m.group("ctype") is not None:
-                        continue
-                    cap_field = m.group("field")
-                    if cap_field in exp0:
-                        exp_val = exp0[cap_field]
-                        if isinstance(exp_val, int) and not isinstance(exp_val, bool):
-                            _emit(
-                                {
-                                    "op": "insert",
-                                    "pipeline": pipeline_name,
-                                    "pointer": append_pointer,
-                                    "processor": {
-                                        "convert": {
-                                            "field": cap_field,
-                                            "type": "integer",
-                                            "ignore_missing": True,
-                                        }
-                                    },
-                                }
-                            )
-
-        # 2. Field rename repair
+            generated = _gen_grok_candidates(
+                pipeline_name, pointer, append_pointer, params, msg_prefixes, exp0
+            )
         elif proc_type == "rename":
-            src_f = str(params.get("field", ""))
-            dst_f = str(params.get("target_field", ""))
-            if dst_f not in exp0:
-                suffix = src_f.rsplit(".", 1)[-1]
-                # Exact suffix match first
-                for ek in sorted(exp0.keys()):
-                    if ek != dst_f and ek.rsplit(".", 1)[-1] == suffix:
-                        cand_params = copy.deepcopy(params)
-                        cand_params["target_field"] = ek
-                        _emit(
-                            {
-                                "op": "replace",
-                                "pipeline": pipeline_name,
-                                "pointer": pointer,
-                                "processor": {"rename": cand_params},
-                            }
-                        )
-                # Secondary: string-valued expected fields appearing in raw message
-                for ek in sorted(exp0.keys()):
-                    ev = exp0[ek]
-                    if (
-                        ek != dst_f
-                        and ek != "message"
-                        and isinstance(ev, str)
-                        and ev
-                        and ev in msg0
-                    ):
-                        cand_params = copy.deepcopy(params)
-                        cand_params["target_field"] = ek
-                        _emit(
-                            {
-                                "op": "replace",
-                                "pipeline": pipeline_name,
-                                "pointer": pointer,
-                                "processor": {"rename": cand_params},
-                            }
-                        )
-
-        # 3. Type convert repair
+            generated = _gen_rename_candidates(pipeline_name, pointer, params, msg0, exp0)
         elif proc_type == "convert":
-            target_f = str(params.get("target_field") or params.get("field", ""))
-            cur_type = str(params.get("type", ""))
-            if target_f in exp0:
-                exp_val = exp0[target_f]
-                candidate_types: list[str] = []
-                if isinstance(exp_val, bool):
-                    candidate_types = ["boolean"]
-                elif isinstance(exp_val, int):
-                    candidate_types = ["integer", "long"]
-                elif isinstance(exp_val, float):
-                    candidate_types = ["double", "float"]
-                elif isinstance(exp_val, str) and _IPV4_RE.fullmatch(exp_val):
-                    candidate_types = ["ip", "string"]
-                elif isinstance(exp_val, str):
-                    candidate_types = ["string"]
-                for desired_t in candidate_types:
-                    if desired_t != cur_type:
-                        cand_params = copy.deepcopy(params)
-                        cand_params["type"] = desired_t
-                        _emit(
-                            {
-                                "op": "replace",
-                                "pipeline": pipeline_name,
-                                "pointer": pointer,
-                                "processor": {"convert": cand_params},
-                            }
-                        )
-
-        # 4. KV field_split / value_split repair
+            generated = _gen_convert_candidates(pipeline_name, pointer, params, exp0)
         elif proc_type == "kv":
-            cur_split = str(params.get("field_split", " "))
-            kv_field = str(params.get("field", "message"))
-            kv_sample = str(exp0.get(kv_field, msg0))
-            for delim in (";", "|", ",", "\t", " "):
-                if delim in kv_sample and delim not in cur_split:
-                    # Single character class preserves legacy delimiter for G1!
-                    cand_class = copy.deepcopy(params)
-                    cand_class["field_split"] = _build_kv_char_class(cur_split, delim)
-                    _emit(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": pointer,
-                            "processor": {"kv": cand_class},
-                        }
-                    )
-                    cand_plain = copy.deepcopy(params)
-                    cand_plain["field_split"] = re.escape(delim)
-                    _emit(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": pointer,
-                            "processor": {"kv": cand_plain},
-                        }
-                    )
-
-            cur_vsplit = str(params.get("value_split", "="))
-            for vdelim in ("=", ":"):
-                if vdelim in kv_sample and vdelim not in cur_vsplit:
-                    cand_v = copy.deepcopy(params)
-                    cand_v["value_split"] = _build_kv_char_class(cur_vsplit, vdelim)
-                    _emit(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": pointer,
-                            "processor": {"kv": cand_v},
-                        }
-                    )
-
-        # 5. Dissect delimiter repair
+            generated = _gen_kv_candidates(pipeline_name, pointer, params, msg0, exp0)
         elif proc_type == "dissect":
-            old_pat = str(params.get("pattern", ""))
-            d_field = str(params.get("field", "message"))
-            sample_text = str(exp0.get(d_field, msg0))
-            inferred = _infer_dissect_pattern(old_pat, sample_text, exp0)
-            if inferred is not None:
-                cand_params = copy.deepcopy(params)
-                cand_params["pattern"] = inferred
-                _emit(
-                    {
-                        "op": "replace",
-                        "pipeline": pipeline_name,
-                        "pointer": pointer,
-                        "processor": {"dissect": cand_params},
-                    }
-                )
-
-        # 6. Gsub quote/wrapper normalization
+            generated = _gen_dissect_candidates(pipeline_name, pointer, params, msg0, exp0)
         elif proc_type == "gsub":
-            gfield = str(params.get("field", ""))
-            gpat = str(params.get("pattern", ""))
-            if gfield in exp0 and isinstance(exp0[gfield], str):
-                clean_val = exp0[gfield]
-                if f'"{clean_val}"' in msg0 or f"'{clean_val}'" in msg0:
-                    for new_pat in ('["\']', '"', "'"):
-                        if new_pat != gpat:
-                            cand_params = copy.deepcopy(params)
-                            cand_params["pattern"] = new_pat
-                            cand_params["replacement"] = ""
-                            _emit(
-                                {
-                                    "op": "replace",
-                                    "pipeline": pipeline_name,
-                                    "pointer": pointer,
-                                    "processor": {"gsub": cand_params},
-                                }
-                            )
-
-        # 7. Set constant value repair
+            generated = _gen_gsub_candidates(pipeline_name, pointer, params, msg0, exp0)
         elif proc_type == "set":
-            sfield = str(params.get("field", ""))
-            if sfield in exp0:
-                vals = [m.get(sfield) for m in all_exp]
-                if (
-                    vals
-                    and all(v == vals[0] and type(v) is type(vals[0]) for v in vals)
-                    and isinstance(vals[0], (str, int, float, bool))
-                    and params.get("value") != vals[0]
-                ):
-                    cand_params = copy.deepcopy(params)
-                    cand_params["value"] = vals[0]
-                    cand_params.pop("copy_from", None)
-                    _emit(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": pointer,
-                            "processor": {"set": cand_params},
-                        }
-                    )
+            generated = _gen_set_candidates(pipeline_name, pointer, params, exp0, all_exp)
+
+        for cand in generated:
+            key = canonical_json_bytes(cand)
+            if key not in seen_op_keys:
+                seen_op_keys.add(key)
+                ops.append(cand)
 
     return ops
 
 
-def _build_candidate_op_lists(single_ops: list[dict[str, Any]], max_candidates: int) -> list[list[dict[str, Any]]]:
+def _build_candidate_op_lists(
+    single_ops: list[dict[str, Any]],
+    max_candidates: int,
+) -> list[list[dict[str, Any]]]:
     """Assemble deterministic 1-op and strictly-ordered 2-op candidate op lists."""
     candidates: list[list[dict[str, Any]]] = []
     seen: set[bytes] = set()
 
     def _add(op_list: list[dict[str, Any]]) -> None:
+        """Append unique candidate op list while below `max_candidates`."""
         if len(candidates) >= max_candidates:
             return
         key = canonical_json_bytes(op_list)
@@ -541,8 +628,9 @@ def _cache_baseline_old_outputs(
     for idx, ev in enumerate(old_events):
         eid = str(ev["event_id"])
         sim_entry = sim_docs[idx] if idx < len(sim_docs) else {}
-        if sim_entry.get("error") is None and isinstance(sim_entry.get("doc", {}).get("_source"), dict):
-            cached[eid] = sim_entry["doc"]["_source"]
+        sim_src = sim_entry.get("doc", {}).get("_source")
+        if sim_entry.get("error") is None and isinstance(sim_src, dict):
+            cached[eid] = sim_src
         elif isinstance(ev.get("expected"), dict):
             cached[eid] = ev["expected"]
     return cached
@@ -632,7 +720,7 @@ def run_b1_search(
         if copied_lits or broadened_caps:
             continue
 
-        # Tier B: Non-verbose _simulate on <= 5 visible shown_failing lines ONLY (still 0 CAS writes!)
+        # Tier B: Non-verbose _simulate on <= 5 visible shown_failing lines (0 CAS writes!)
         if not _passes_tier_b_shown(cand_pipeline, shown_failing, es_read):
             continue
 

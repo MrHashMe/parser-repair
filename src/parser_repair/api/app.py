@@ -3,7 +3,7 @@
 Enforces:
 - Strict loopback-only `bind_host` validation (`127.0.0.1`, `localhost`, `::1`).
 - Start-up integrity verification (`startup_check.run_startup_check`) via FastAPI `lifespan`.
-- Public `GET /health` with honest `[MOCKED]` / `[LIVE]` adapter, `rsigma`, and `api_token_ok` flags.
+- Public `GET /health` with honest `[MOCKED]` / `[LIVE]` adapter, `rsigma`, and token flags.
 - Constant-time (`hmac.compare_digest`) owner-only bearer token auth on all 20 `/v1/*` routes
   (`401` missing/malformed, `403` invalid token).
 - Uniform `ErrorResponse` JSON envelope for every `WorkbenchError`.
@@ -20,6 +20,7 @@ import os
 import urllib.parse
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -79,7 +80,7 @@ from parser_repair.core.db import Database, JobRow
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.rsigma_runner import RSigmaRunner
-from parser_repair.core.schemas import SchemaRegistry
+from parser_repair.core.schemas import SchemaRegistry, check_json_depth
 from parser_repair.core.worker import RepairWorker
 from parser_repair.errors import ReasonCode, WorkbenchError
 
@@ -97,13 +98,15 @@ _REPORT_SECURITY_HEADERS: dict[str, str] = {
     "Cache-Control": "no-store",
 }
 
+_ErrorTuple = tuple[int, str, str]
+
 
 def _is_allowed_loopback_host_header(
     raw_host: bytes,
     *,
     allow_testserver: bool = False,
 ) -> bool:
-    """Validate that HTTP `Host` header strictly targets loopback (or `testserver` when explicitly permitted)."""
+    """Validate that HTTP `Host` strictly targets loopback (or `testserver` if allowed)."""
     try:
         host_text = raw_host.decode("ascii")
     except UnicodeDecodeError:
@@ -134,34 +137,21 @@ def _is_allowed_loopback_host_header(
 
 
 def _exceeds_api_json_depth(text: str, max_depth: int = MAX_API_JSON_DEPTH) -> bool:
-    depth = 0
-    in_string = False
-    escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch in ("{", "["):
-            depth += 1
-            if depth > max_depth:
-                return True
-        elif ch in ("}", "]"):
-            depth = max(0, depth - 1)
+    """Delegate JSON nesting-depth validation to the shared Layer-0 `schemas.check_json_depth`."""
+    try:
+        check_json_depth(text, max_depth=max_depth)
+    except WorkbenchError:
+        return True
     return False
 
 
 def _reject_non_finite_constant(token: str) -> Any:
+    """Reject `NaN`, `Infinity`, and `-Infinity` JSON constants."""
     raise ValueError(f"Non-finite JSON constant rejected: {token}")
 
 
 def _parse_finite_api_float(token: str) -> float:
+    """Parse a JSON float token and reject non-finite overflow values."""
     val = float(token)
     if not math.isfinite(val):
         raise ValueError("Non-finite JSON float rejected")
@@ -169,6 +159,7 @@ def _parse_finite_api_float(token: str) -> float:
 
 
 def _contains_nul_byte(obj: Any) -> bool:
+    """Return True if any string key or value inside `obj` contains a NUL byte."""
     if isinstance(obj, str):
         return "\x00" in obj
     if isinstance(obj, list):
@@ -206,7 +197,6 @@ def _validate_bearer_headers_raw(
             "Missing bearer token",
             http_status=401,
         )
-    # Enforce exact single-space prefix and reject leading/trailing whitespace or control bytes.
     if (
         raw_token[0] in (0x20, 0x09)
         or raw_token[-1] in (0x20, 0x09)
@@ -233,6 +223,7 @@ async def _send_json_error(
     reason_code: str,
     detail: str,
 ) -> None:
+    """Emit a uniform structured JSON error response directly over ASGI `send`."""
     payload = json.dumps(
         {
             "reason_code": reason_code,
@@ -258,7 +249,7 @@ async def _send_json_error(
 
 
 class _WorkbenchSecurityMiddleware:
-    """Pure ASGI security boundary enforcing Host, pre-body Auth, 1 MiB cap, strict JSON & 500 mask."""
+    """Pure ASGI security boundary enforcing Host, Auth, 1 MiB cap, strict JSON & 500 mask."""
 
     def __init__(
         self,
@@ -267,197 +258,219 @@ class _WorkbenchSecurityMiddleware:
         token_loader: Callable[[], str],
         allow_testserver: bool = False,
     ) -> None:
+        """Initialize the ASGI security middleware wrapper."""
         self.app = app
         self._token_loader = token_loader
         self._allow_testserver = allow_testserver
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http":
-            await self.app(scope, receive, send)
-            return
-
-        raw_headers: list[tuple[bytes, bytes]] = list(scope.get("headers", []))
-
-        # 1. Loopback Host header validation (DNS-rebinding mitigation on ALL routes incl. /health).
+    def _validate_host(self, raw_headers: list[tuple[bytes, bytes]]) -> _ErrorTuple | None:
+        """Verify exactly one allowed loopback `Host` header is present."""
         host_vals = [v for k, v in raw_headers if k.lower() == b"host"]
         if len(host_vals) != 1 or not _is_allowed_loopback_host_header(
             host_vals[0],
             allow_testserver=self._allow_testserver,
         ):
-            await _send_json_error(
-                send,
-                status_code=400,
-                reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                detail="Invalid or non-loopback Host header",
-            )
-            return
+            return (400, ReasonCode.SCHEMA_VIOLATION.value, "Invalid or non-loopback Host header")
+        return None
 
-        # 2. Early strict Bearer auth on all /v1/* routes BEFORE reading or parsing any request body.
-        path = str(scope.get("path", ""))
-        if path == "/v1" or path.startswith("/v1/"):
-            auth_vals = [v for k, v in raw_headers if k.lower() == b"authorization"]
-            try:
-                _validate_bearer_headers_raw(auth_vals, self._token_loader)
-            except WorkbenchError as exc:
-                await _send_json_error(
-                    send,
-                    status_code=exc.http_status,
-                    reason_code=exc.reason_code.value,
-                    detail=exc.detail,
-                )
-                return
+    def _validate_auth(
+        self,
+        path: str,
+        raw_headers: list[tuple[bytes, bytes]],
+    ) -> _ErrorTuple | None:
+        """Enforce pre-body Bearer authentication on every `/v1/*` route."""
+        if path != "/v1" and not path.startswith("/v1/"):
+            return None
+        auth_vals = [v for k, v in raw_headers if k.lower() == b"authorization"]
+        try:
+            _validate_bearer_headers_raw(auth_vals, self._token_loader)
+        except WorkbenchError as exc:
+            return (exc.http_status, exc.reason_code.value, exc.detail)
+        return None
 
-        # 3. Reject NUL bytes in URL query string.
-        raw_qs = bytes(scope.get("query_string", b""))
+    @staticmethod
+    def _validate_query_string(raw_qs: bytes) -> _ErrorTuple | None:
+        """Reject raw or percent-encoded NUL bytes and invalid UTF-8 in query strings."""
         if b"\x00" in raw_qs:
-            await _send_json_error(
-                send,
-                status_code=422,
-                reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                detail="Query string contains disallowed NUL byte",
+            return (
+                422,
+                ReasonCode.SCHEMA_VIOLATION.value,
+                "Query string contains disallowed NUL byte",
             )
-            return
-        if raw_qs:
-            try:
-                decoded_qs = urllib.parse.unquote(raw_qs.decode("utf-8"))
-            except UnicodeDecodeError:
-                await _send_json_error(
-                    send,
-                    status_code=422,
-                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                    detail="Invalid UTF-8 in query string",
-                )
-                return
-            if "\x00" in decoded_qs:
-                await _send_json_error(
-                    send,
-                    status_code=422,
-                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                    detail="Query string contains disallowed NUL byte",
-                )
-                return
+        if not raw_qs:
+            return None
+        try:
+            decoded_qs = urllib.parse.unquote(raw_qs.decode("utf-8"))
+        except UnicodeDecodeError:
+            return (422, ReasonCode.SCHEMA_VIOLATION.value, "Invalid UTF-8 in query string")
+        if "\x00" in decoded_qs:
+            return (
+                422,
+                ReasonCode.SCHEMA_VIOLATION.value,
+                "Query string contains disallowed NUL byte",
+            )
+        return None
 
-        # 4. Content-Length pre-check (1 MiB cap) before reading body.
+    @staticmethod
+    def _validate_content_length(
+        raw_headers: list[tuple[bytes, bytes]],
+    ) -> tuple[bool, _ErrorTuple | None]:
+        """Validate `Content-Length` headers and enforce the 1 MiB body size cap."""
         cl_vals = [v for k, v in raw_headers if k.lower() == b"content-length"]
         if len(cl_vals) > 1:
+            return (
+                False,
+                (
+                    400,
+                    ReasonCode.SCHEMA_VIOLATION.value,
+                    "Multiple Content-Length headers rejected",
+                ),
+            )
+        if len(cl_vals) == 0:
+            return (False, None)
+        try:
+            cl_int = int(cl_vals[0].decode("ascii").strip())
+        except (UnicodeDecodeError, ValueError):
+            return (
+                False,
+                (400, ReasonCode.SCHEMA_VIOLATION.value, "Invalid Content-Length header"),
+            )
+        if cl_int < 0:
+            return (
+                False,
+                (400, ReasonCode.SCHEMA_VIOLATION.value, "Invalid Content-Length header"),
+            )
+        if cl_int > MAX_HTTP_BODY_BYTES:
+            return (
+                False,
+                (
+                    413,
+                    ReasonCode.OVERSIZE.value,
+                    f"Request body exceeds maximum allowed {MAX_HTTP_BODY_BYTES} bytes",
+                ),
+            )
+        return (True, None)
+
+    @staticmethod
+    def _validate_json_body(body_bytes: bytes) -> _ErrorTuple | None:
+        """Enforce UTF-8, bounded nesting depth, strict finite JSON, and zero NUL bytes."""
+        if not body_bytes:
+            return None
+        try:
+            body_text = body_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return (422, ReasonCode.SCHEMA_VIOLATION.value, "Request body is not valid UTF-8")
+        if _exceeds_api_json_depth(body_text, MAX_API_JSON_DEPTH):
+            return (
+                422,
+                ReasonCode.SCHEMA_VIOLATION.value,
+                "Request JSON exceeds maximum allowed nesting depth",
+            )
+        try:
+            parsed_body = json.loads(
+                body_text,
+                parse_constant=_reject_non_finite_constant,
+                parse_float=_parse_finite_api_float,
+            )
+        except (ValueError, RecursionError):
+            return (
+                422,
+                ReasonCode.SCHEMA_VIOLATION.value,
+                "Request body must be valid strict JSON without NaN or Infinity",
+            )
+        if _contains_nul_byte(parsed_body):
+            return (
+                422,
+                ReasonCode.SCHEMA_VIOLATION.value,
+                "Request body contains disallowed NUL byte",
+            )
+        return None
+
+    async def _buffer_and_validate_body(
+        self,
+        receive: Receive,
+    ) -> tuple[bytes | None, bool, _ErrorTuple | None]:
+        """Stream-read request body enforcing the 1 MiB cap and strict JSON validation."""
+        chunks: list[bytes] = []
+        total_bytes = 0
+        while True:
+            msg = await receive()
+            if msg.get("type") == "http.disconnect":
+                return (None, True, None)
+            chunk = bytes(msg.get("body", b""))
+            if chunk:
+                total_bytes += len(chunk)
+                if total_bytes > MAX_HTTP_BODY_BYTES:
+                    return (
+                        None,
+                        False,
+                        (
+                            413,
+                            ReasonCode.OVERSIZE.value,
+                            f"Request body exceeds maximum allowed {MAX_HTTP_BODY_BYTES} bytes",
+                        ),
+                    )
+                chunks.append(chunk)
+            if not msg.get("more_body", False):
+                break
+        body_bytes = b"".join(chunks)
+        err = self._validate_json_body(body_bytes)
+        if err is not None:
+            return (None, False, err)
+        return (body_bytes, False, None)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Apply loopback Host, auth, query, body-cap, JSON, and 500-mask checks per request."""
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers: list[tuple[bytes, bytes]] = list(scope.get("headers", []))
+        for err in (
+            self._validate_host(raw_headers),
+            self._validate_auth(str(scope.get("path", "")), raw_headers),
+            self._validate_query_string(bytes(scope.get("query_string", b""))),
+        ):
+            if err is not None:
+                await _send_json_error(send, status_code=err[0], reason_code=err[1], detail=err[2])
+                return
+
+        has_cl, cl_err = self._validate_content_length(raw_headers)
+        if cl_err is not None:
             await _send_json_error(
-                send,
-                status_code=400,
-                reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                detail="Multiple Content-Length headers rejected",
+                send, status_code=cl_err[0], reason_code=cl_err[1], detail=cl_err[2]
             )
             return
-        if len(cl_vals) == 1:
-            try:
-                cl_int = int(cl_vals[0].decode("ascii").strip())
-            except (UnicodeDecodeError, ValueError):
-                await _send_json_error(
-                    send,
-                    status_code=400,
-                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                    detail="Invalid Content-Length header",
-                )
-                return
-            if cl_int < 0:
-                await _send_json_error(
-                    send,
-                    status_code=400,
-                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                    detail="Invalid Content-Length header",
-                )
-                return
-            if cl_int > MAX_HTTP_BODY_BYTES:
-                await _send_json_error(
-                    send,
-                    status_code=413,
-                    reason_code=ReasonCode.OVERSIZE.value,
-                    detail=f"Request body exceeds maximum allowed {MAX_HTTP_BODY_BYTES} bytes",
-                )
-                return
 
-        # 5. Stream-read body enforcing 1 MiB cap even for chunked transfers, plus strict JSON check.
         method = str(scope.get("method", "GET")).upper()
         downstream_receive = receive
-        if method in ("POST", "PUT", "PATCH") or len(cl_vals) == 1:
-            chunks: list[bytes] = []
-            total_bytes = 0
-            while True:
-                msg = await receive()
-                if msg.get("type") == "http.disconnect":
-                    return
-                chunk = bytes(msg.get("body", b""))
-                if chunk:
-                    total_bytes += len(chunk)
-                    if total_bytes > MAX_HTTP_BODY_BYTES:
-                        await _send_json_error(
-                            send,
-                            status_code=413,
-                            reason_code=ReasonCode.OVERSIZE.value,
-                            detail=f"Request body exceeds maximum allowed {MAX_HTTP_BODY_BYTES} bytes",
-                        )
-                        return
-                    chunks.append(chunk)
-                if not msg.get("more_body", False):
-                    break
+        if method in ("POST", "PUT", "PATCH") or has_cl:
+            body_bytes, disconnected, body_err = await self._buffer_and_validate_body(receive)
+            if disconnected:
+                return
+            if body_err is not None:
+                await _send_json_error(
+                    send, status_code=body_err[0], reason_code=body_err[1], detail=body_err[2]
+                )
+                return
 
-            body_bytes = b"".join(chunks)
-            if body_bytes:
-                try:
-                    body_text = body_bytes.decode("utf-8")
-                except UnicodeDecodeError:
-                    await _send_json_error(
-                        send,
-                        status_code=422,
-                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                        detail="Request body is not valid UTF-8",
-                    )
-                    return
-                if _exceeds_api_json_depth(body_text, MAX_API_JSON_DEPTH):
-                    await _send_json_error(
-                        send,
-                        status_code=422,
-                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                        detail="Request JSON exceeds maximum allowed nesting depth",
-                    )
-                    return
-                try:
-                    parsed_body = json.loads(
-                        body_text,
-                        parse_constant=_reject_non_finite_constant,
-                        parse_float=_parse_finite_api_float,
-                    )
-                except (ValueError, RecursionError):
-                    await _send_json_error(
-                        send,
-                        status_code=422,
-                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                        detail="Request body must be valid strict JSON without NaN or Infinity",
-                    )
-                    return
-                if _contains_nul_byte(parsed_body):
-                    await _send_json_error(
-                        send,
-                        status_code=422,
-                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
-                        detail="Request body contains disallowed NUL byte",
-                    )
-                    return
-
+            buffered = body_bytes if body_bytes is not None else b""
             body_sent = False
 
             async def _replay_receive() -> Message:
+                """Replay buffered HTTP body once, then delegate disconnect events upstream."""
                 nonlocal body_sent
                 if not body_sent:
                     body_sent = True
-                    return {"type": "http.request", "body": body_bytes, "more_body": False}
+                    return {"type": "http.request", "body": buffered, "more_body": False}
                 return await receive()
 
             downstream_receive = _replay_receive
 
-        # 6. Sanitized 500 fallback catching any unexpected downstream exception without leaking traces.
         response_started = False
 
         async def _tracked_send(message: Message) -> None:
+            """Track whether response headers were already transmitted before an error."""
             nonlocal response_started
             if message.get("type") == "http.response.start":
                 response_started = True
@@ -479,123 +492,73 @@ class _WorkbenchSecurityMiddleware:
 
 
 def _default_es_adapter(config: WorkbenchConfig) -> ESAdapter:
+    """Build the default local ES adapter via `control_plane.build_local_adapters`."""
     return control_plane.build_local_adapters(config)[0]
 
 
 def _default_llm_adapter(config: WorkbenchConfig) -> LLMAdapter:
+    """Build the default local LLM adapter via `control_plane.build_local_adapters`."""
     return control_plane.build_local_adapters(config)[1]
 
 
-def create_app(
-    config: WorkbenchConfig | None = None,
-    *,
-    es_adapter: ESAdapter | None = None,
-    llm_adapter: LLMAdapter | None = None,
-    rsigma: RSigmaRunner | None = None,
-) -> FastAPI:
-    """Create and wire the 21-route loopback-only FastAPI Workbench Control Plane."""
-    cfg = WorkbenchConfig.from_env() if config is None else config
-    if cfg.bind_host not in _LOOPBACK_HOSTS:
-        raise ValueError(
-            f"Refusing to boot API on non-loopback bind_host={cfg.bind_host!r} (ADR-018)"
+@dataclass
+class _ApiState:
+    """Shared runtime dependencies and mutable startup alarm latch for API route groups."""
+
+    cfg: WorkbenchConfig
+    schemas: SchemaRegistry
+    db: Database
+    cas: CASStore
+    outbox: OutboxWriter
+    es_adapter: ESAdapter
+    es_read: ESReadClient
+    llm_adapter: LLMAdapter
+    rsigma: RSigmaRunner
+    worker: RepairWorker
+    db_init_error: str | None
+    startup_refuse_run: bool
+
+    def adapter_mode(self) -> Literal["live", "mock"]:
+        """Return honest effective adapter mode (`mock` if any active adapter is simulated)."""
+        return control_plane.adapter_mode_for(
+            self.cfg,
+            es_read=self.es_read,
+            llm=self.llm_adapter,
         )
-    cfg.ensure_var_dirs()
 
-    schemas = SchemaRegistry(cfg.specs_dir)
-    db = Database(cfg.db_path, cfg.schema_sql_path)
-    db_init_error: str | None = None
-    try:
-        db.init_schema(records_path=cfg.records_path, cas_dir=cfg.cas_dir)
-    except WorkbenchError as exc:
-        if exc.reason_code == ReasonCode.REFUSE_RUN:
-            db_init_error = exc.detail
-            logger.error("API database init latched refuse_run: %s", exc.reason_code.value)
-        else:
-            raise
-    cas = CASStore(cfg.cas_dir)
-    outbox = OutboxWriter(
-        db=db,
-        records_path=cfg.records_path,
-        lock_path=cfg.outbox_lock_path,
-        schemas=schemas,
-    )
+    def rsigma_mode(self) -> Literal["live", "mock"]:
+        """Return honest effective `rsigma` execution mode."""
+        return control_plane.rsigma_mode_for(self.cfg)
 
-    if es_adapter is None or llm_adapter is None:
-        default_es, default_llm = control_plane.build_local_adapters(cfg)
-        resolved_es = default_es if es_adapter is None else es_adapter
-        resolved_llm = default_llm if llm_adapter is None else llm_adapter
-    else:
-        resolved_es = es_adapter
-        resolved_llm = llm_adapter
-    es_read = ESReadClient(resolved_es)
-    resolved_rsigma = RSigmaRunner(rsigma_bin=cfg.rsigma_bin) if rsigma is None else rsigma
+    def load_expected_token(self) -> str:
+        """Validate permissions and read the loopback API bearer token."""
+        return control_plane.load_api_bearer_token(self.cfg)
 
-    worker = RepairWorker(
-        config=cfg,
-        db=db,
-        cas=cas,
-        outbox=outbox,
-        schemas=schemas,
-        es_adapter=resolved_es,
-        es_read=es_read,
-        llm=resolved_llm,
-        rsigma=resolved_rsigma,
-    )
+    def require_bearer_auth(self, request: Request) -> None:
+        """FastAPI dependency enforcing strict Bearer token validation on `/v1/*` routes."""
+        raw_headers = request.scope.get("headers", [])
+        auth_vals = [bytes(v) for k, v in raw_headers if bytes(k).lower() == b"authorization"]
+        _validate_bearer_headers_raw(auth_vals, self.load_expected_token)
 
-    startup_refuse_run = db_init_error is not None
+    def build_job_detail(self, job: JobRow) -> JobDetailResponse:
+        """Project a `JobRow` into a `JobDetailResponse` via indexed SQLite lookups."""
+        detail = control_plane.build_job_detail_dict(
+            self.db,
+            self.outbox,
+            self.cas,
+            job.job_id,
+            config=self.cfg,
+            job=job,
+        )
+        return JobDetailResponse(**detail)
 
-    @asynccontextmanager
-    async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
-        nonlocal startup_refuse_run
-        if db_init_error is not None:
-            startup_refuse_run = True
-            fastapi_app.state.startup_result = None
-            logger.error("API lifespan startup_check skipped due to database init error")
-        else:
-            res = startup_check.run_startup_check(
-                db=db,
-                cas=cas,
-                outbox=outbox,
-                es_read=es_read,
-                config=cfg,
-                recover_orphans=True,
-            )
-            fastapi_app.state.startup_result = res
-            startup_refuse_run = bool(res.refuse_run)
-            if res.refuse_run:
-                logger.error(
-                    "API lifespan startup_check latched refuse_run=True (errors=%d)",
-                    len(res.errors),
-                )
-            else:
-                logger.info(
-                    "API lifespan startup_check passed (recovered_jobs=%d, recovered_activations=%d)",
-                    len(res.recovered_jobs),
-                    res.recovered_activations,
-                )
-        yield
 
-    app = FastAPI(
-        title="Parser Repair Workbench Control API",
-        version=PACKAGE_VERSION,
-        description="Loopback-only control plane for AI-assisted security-log parser repair.",
-        lifespan=_lifespan,
-    )
-    app.state.config = cfg
-    app.state.schemas = schemas
-    app.state.db = db
-    app.state.cas = cas
-    app.state.outbox = outbox
-    app.state.es_adapter = resolved_es
-    app.state.es_read = es_read
-    app.state.llm_adapter = resolved_llm
-    app.state.rsigma = resolved_rsigma
-    app.state.worker = worker
-    app.state.db_init_error = db_init_error
-    app.state.startup_result = None
+def _install_exception_handlers(app: FastAPI) -> None:
+    """Register uniform JSON exception handlers that never echo raw request inputs."""
 
     @app.exception_handler(WorkbenchError)
     async def _handle_workbench_error(_request: Request, exc: WorkbenchError) -> JSONResponse:
+        """Serialize a domain `WorkbenchError` into its uniform JSON error envelope."""
         return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
 
     @app.exception_handler(RequestValidationError)
@@ -603,6 +566,7 @@ def create_app(
         _request: Request,
         exc: RequestValidationError,
     ) -> JSONResponse:
+        """Serialize 422 validation errors while stripping submitted `input` payloads."""
         sanitized_errors: list[dict[str, Any]] = []
         for err in exc.errors():
             clean: dict[str, Any] = {}
@@ -633,6 +597,7 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+        """Return a sanitized 500 JSON envelope without leaking stack traces."""
         logger.error("Unhandled route exception (%s)", exc.__class__.__name__)
         return JSONResponse(
             status_code=500,
@@ -643,65 +608,34 @@ def create_app(
             },
         )
 
-    def _adapter_mode() -> Literal["live", "mock"]:
-        return control_plane.adapter_mode_for(cfg, es_read=es_read, llm=resolved_llm)
 
-    def _rsigma_mode() -> Literal["live", "mock"]:
-        return control_plane.rsigma_mode_for(cfg)
+def _register_health_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 1-3: public `/health`, authenticated `/v1/status`, and `/v1/metrics`."""
 
-    def _load_expected_token() -> str:
-        return control_plane.load_api_bearer_token(cfg)
-
-    allow_testserver = (
-        cfg.adapter_mode == "mock"
-        or os.environ.get("WORKBENCH_ALLOW_TESTSERVER") == "1"
-    )
-    app.add_middleware(
-        _WorkbenchSecurityMiddleware,
-        token_loader=_load_expected_token,
-        allow_testserver=allow_testserver,
-    )
-
-    def _require_bearer_auth(request: Request) -> None:
-        raw_headers = request.scope.get("headers", [])
-        auth_vals = [bytes(v) for k, v in raw_headers if bytes(k).lower() == b"authorization"]
-        _validate_bearer_headers_raw(auth_vals, _load_expected_token)
-
-    def _build_job_detail(job: JobRow) -> JobDetailResponse:
-        detail = control_plane.build_job_detail_dict(
-            db,
-            outbox,
-            cas,
-            job.job_id,
-            config=cfg,
-            job=job,
-        )
-        return JobDetailResponse(**detail)
-
-    # 1. GET /health (Public)
     @app.get("/health", response_model=HealthResponse)
     def get_health(response: Response) -> HealthResponse:
-        sqlite_ok = db_init_error is None
+        """Report SQLite, bearer-token, ES, LLM, and alarm health with honest mode banner."""
+        sqlite_ok = state.db_init_error is None
         head_seq = 0
-        refuse_run = startup_refuse_run or (db_init_error is not None)
+        refuse_run = state.startup_refuse_run or (state.db_init_error is not None)
         if sqlite_ok:
             try:
-                head_seq, _ = db.get_chain_head()
-                refuse_run = refuse_run or outbox.get_system_alarm_state().refuse_run
+                head_seq, _ = state.db.get_chain_head()
+                refuse_run = refuse_run or state.outbox.get_system_alarm_state().refuse_run
             except Exception as exc:
                 logger.error("Health check SQLite probe failed (%s)", exc.__class__.__name__)
                 sqlite_ok = False
                 refuse_run = True
 
         try:
-            _load_expected_token()
+            state.load_expected_token()
             api_token_ok = True
         except WorkbenchError:
             api_token_ok = False
 
-        eval_es_ok = bool(es_read.health("eval-es"))
-        sandbox_es_ok = bool(es_read.health("sandbox-es"))
-        llm_ok = bool(resolved_llm.health())
+        eval_es_ok = bool(state.es_read.health("eval-es"))
+        sandbox_es_ok = bool(state.es_read.health("sandbox-es"))
+        llm_ok = bool(state.llm_adapter.health())
 
         healthy = (
             sqlite_ok
@@ -711,8 +645,8 @@ def create_app(
             and llm_ok
             and (not refuse_run)
         )
-        amode = _adapter_mode()
-        rmode = _rsigma_mode()
+        amode = state.adapter_mode()
+        rmode = state.rsigma_mode()
         banner = (
             "[MOCKED] Tier 1 simulated adapters active"
             if (amode == "mock" or rmode == "mock")
@@ -734,62 +668,65 @@ def create_app(
             display_banner=banner,
         )
 
-    # 2. GET /v1/status
     @app.get(
         "/v1/status",
         response_model=StatusResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def get_status() -> StatusResponse:
+        """Return active stream, queue depth, chain head, and open alarm status."""
         status_dict, _ = control_plane.compute_status_and_metrics(
-            db,
-            outbox,
-            cfg,
-            es_read=es_read,
-            llm=resolved_llm,
+            state.db,
+            state.outbox,
+            state.cfg,
+            es_read=state.es_read,
+            llm=state.llm_adapter,
             include_metrics=False,
-            extra_refuse_run=startup_refuse_run,
+            extra_refuse_run=state.startup_refuse_run,
         )
         return StatusResponse(**status_dict)
 
-    # 3. GET /v1/metrics
     @app.get(
         "/v1/metrics",
         response_model=MetricsResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def get_metrics() -> MetricsResponse:
+        """Return Inference-Lens TTFT/ITL percentiles and gate pass-rate telemetry."""
         _, metrics_dict = control_plane.compute_status_and_metrics(
-            db,
-            outbox,
-            cfg,
-            es_read=es_read,
-            llm=resolved_llm,
+            state.db,
+            state.outbox,
+            state.cfg,
+            es_read=state.es_read,
+            llm=state.llm_adapter,
             include_metrics=True,
-            extra_refuse_run=startup_refuse_run,
+            extra_refuse_run=state.startup_refuse_run,
         )
         return MetricsResponse(**metrics_dict)
 
-    # 4. POST /v1/scan
+
+def _register_job_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 4-8: scan, job submit/list/detail, and job re-attempt."""
+
     @app.post(
         "/v1/scan",
         response_model=ScanResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_scan(req: ScanRequest, response: Response) -> ScanResponse:
-        # Enforce strict configs_dir containment on sigma_rules_path BEFORE touching ES/DB.
-        control_plane.resolve_sigma_rules_path(cfg, req.sigma_rules_path)
+        """Scan an event batch for parser drift and materialize C2 case bundles."""
+        control_plane.resolve_sigma_rules_path(state.cfg, req.sigma_rules_path)
         res = c1_monitor.scan_batch(
             stream=req.stream,
             pipeline_id=req.pipeline_id,
             events=req.events,
             oracle=req.oracle,
-            es_read=es_read,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=cfg,
+            es_read=state.es_read,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            config=state.cfg,
             base_pipeline_override=req.base_pipeline_override,
         )
         control_plane.materialize_scan_case_bundles(
@@ -802,9 +739,9 @@ def create_app(
             index_mapping=req.index_mapping,
             sigma_rules_path=req.sigma_rules_path,
             base_pipeline_override=req.base_pipeline_override,
-            es_read=es_read,
-            cas=cas,
-            config=cfg,
+            es_read=state.es_read,
+            cas=state.cas,
+            config=state.cfg,
         )
         if res.reason_code == ReasonCode.ES_ERROR:
             response.status_code = 503
@@ -815,14 +752,14 @@ def create_app(
             reason_code=res.reason_code.value if res.reason_code is not None else None,
         )
 
-    # 5. POST /v1/jobs
     @app.post(
         "/v1/jobs",
         response_model=JobDetailResponse,
         status_code=202,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_jobs(req: CreateJobRequest, response: Response) -> JobDetailResponse:
+        """Enqueue a repair job (202) or execute synchronously when `run_immediately=True`."""
         manual_bytes = (
             control_plane.encode_manual_patch_bytes(req.manual_patch_json)
             if req.method == "manual"
@@ -835,39 +772,39 @@ def create_app(
             mode=req.mode,
             manual_bytes=manual_bytes,
             run_immediately=req.run_immediately,
-            db=db,
-            outbox=outbox,
-            worker=worker,
-            config=cfg,
-            extra_refuse_run=startup_refuse_run,
+            db=state.db,
+            outbox=state.outbox,
+            worker=state.worker,
+            config=state.cfg,
+            extra_refuse_run=state.startup_refuse_run,
         )
         response.status_code = 201 if req.run_immediately else 202
-        return _build_job_detail(job)
+        return state.build_job_detail(job)
 
-    # 6. GET /v1/jobs
     @app.get(
         "/v1/jobs",
         response_model=JobListResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def list_jobs(
-        state: str | None = Query(default=None),
+        state_filter: str | None = Query(default=None, alias="state"),
         case_id: str | None = Query(default=None),
         method: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=1000),
         offset: int = Query(default=0, ge=0),
     ) -> JobListResponse:
-        with db.read_conn() as rconn:
-            rows = db.list_jobs(
-                state=state,
+        """List repair jobs with optional state, case_id, method, and pagination filters."""
+        with state.db.read_conn() as rconn:
+            rows = state.db.list_jobs(
+                state=state_filter,
                 case_id=case_id,
                 method=method,
                 limit=limit,
                 offset=offset,
                 conn=rconn,
             )
-            total = db.count_jobs(
-                state=state,
+            total = state.db.count_jobs(
+                state=state_filter,
                 case_id=case_id,
                 method=method,
                 conn=rconn,
@@ -887,116 +824,124 @@ def create_app(
         ]
         return JobListResponse(jobs=summaries, total=total)
 
-    # 7. GET /v1/jobs/{job_id}
     @app.get(
         "/v1/jobs/{job_id}",
         response_model=JobDetailResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def get_job(job_id: str) -> JobDetailResponse:
-        detail = control_plane.build_job_detail_dict(db, outbox, cas, job_id, config=cfg)
+        """Fetch full detail for a single job identifier."""
+        detail = control_plane.build_job_detail_dict(
+            state.db, state.outbox, state.cas, job_id, config=state.cfg
+        )
         return JobDetailResponse(**detail)
 
-    # 8. POST /v1/jobs/{job_id}/re-attempt
     @app.post(
         "/v1/jobs/{job_id}/re-attempt",
         response_model=JobDetailResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_re_attempt(
         job_id: str,
         response: Response,
         req: ReAttemptRequest | None = None,
     ) -> JobDetailResponse:
+        """Void latest receipt and queue (202) or execute (200) attempt `k + 1`."""
         effective = req if req is not None else ReAttemptRequest()
         manual_bytes = control_plane.encode_manual_patch_bytes(effective.manual_patch_json)
-        updated = worker.re_attempt(
+        updated = state.worker.re_attempt(
             job_id,
             run_immediately=effective.run_immediately,
             manual_patch_bytes=manual_bytes,
         )
         response.status_code = 200 if effective.run_immediately else 202
-        return _build_job_detail(updated)
+        return state.build_job_detail(updated)
 
-    # 9. POST /v1/jobs/{job_id}/approve
+
+def _register_review_release_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 9-15: approve, reject, activate, baseline, restore, revoke, and ack."""
+
     @app.post(
         "/v1/jobs/{job_id}/approve",
         response_model=ApprovalResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_approve(job_id: str, req: ApproveRequest) -> ApprovalResponse:
+        """Approve a passing `EvidenceReceipt v1` after verifying live digests."""
         result = control_plane.approve_job_receipt(
             job_id=job_id,
             receipt_sha256=req.receipt_sha256,
             approver=req.approver,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            es_read=es_read,
-            config=cfg,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            es_read=state.es_read,
+            config=state.cfg,
         )
         return ApprovalResponse(**result)
 
-    # 10. POST /v1/jobs/{job_id}/reject
     @app.post(
         "/v1/jobs/{job_id}/reject",
         response_model=JobDetailResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_reject(job_id: str, req: RejectRequest) -> JobDetailResponse:
+        """Reject an `awaiting_review` job and record the operator decision."""
         c8_report.reject_job(
             job_id=job_id,
             operator=req.operator,
             reason=req.reason,
-            db=db,
-            outbox=outbox,
-            config=cfg,
+            db=state.db,
+            outbox=state.outbox,
+            config=state.cfg,
         )
-        detail = control_plane.build_job_detail_dict(db, outbox, cas, job_id, config=cfg)
+        detail = control_plane.build_job_detail_dict(
+            state.db, state.outbox, state.cas, job_id, config=state.cfg
+        )
         return JobDetailResponse(**detail)
 
-    # 11. POST /v1/jobs/{job_id}/activate
     @app.post(
         "/v1/jobs/{job_id}/activate",
         response_model=ActivationResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_activate(job_id: str, req: ActivateRequest) -> ActivationResponse:
+        """Activate an approved job onto `sandbox-es` via the sole C9 chokepoint."""
         result = control_plane.activate_approved_job(
             job_id=job_id,
             pipeline_id=req.pipeline_id,
-            es_adapter=resolved_es,
-            es_read=es_read,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=cfg,
+            es_adapter=state.es_adapter,
+            es_read=state.es_read,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            config=state.cfg,
         )
         return ActivationResponse(**result)
 
-    # 12. POST /v1/approvals/baseline
     @app.post(
         "/v1/approvals/baseline",
         response_model=BaselineApprovalResponse,
         status_code=201,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_approve_baseline(req: BaselineApprovalRequest) -> BaselineApprovalResponse:
+        """Record a Git-pinned baseline `ApprovalRecord v1` and seed activation seq=1."""
         approval_doc, approval_sha, parser_sha = c8_report.approve_baseline(
             stream=req.stream,
             parser_pipeline=req.parser_pipeline,
             package_version=req.package_version,
             git_commit=req.git_commit,
             approver=req.approver,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=cfg,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            config=state.cfg,
         )
-        latest = db.get_latest_active_activation(req.stream, require_unrevoked=False)
+        latest = state.db.get_latest_active_activation(req.stream, require_unrevoked=False)
         return BaselineApprovalResponse(
             approval_sha256=approval_sha,
             parser_sha256=parser_sha,
@@ -1004,25 +949,25 @@ def create_app(
             seeded_activation_seq=latest.seq if latest is not None else None,
         )
 
-    # 13. POST /v1/restore
     @app.post(
         "/v1/restore",
         response_model=ActivationResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_restore(req: RestoreRequest) -> ActivationResponse:
+        """Monotonically restore a stream to its previous valid approved parser."""
         outcome = c9_release.restore_stream(
             stream=req.stream,
             pipeline_id=req.pipeline_id,
             reason_code=ReasonCode(req.reason_code),
             operator=req.operator,
-            es_adapter=resolved_es,
-            es_read=es_read,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=cfg,
+            es_adapter=state.es_adapter,
+            es_read=state.es_read,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            config=state.cfg,
         )
         return ActivationResponse(
             ok=outcome.ok,
@@ -1035,22 +980,22 @@ def create_app(
             reinstalled_prior_sha256=outcome.reinstalled_prior_sha256,
         )
 
-    # 14. POST /v1/revoke
     @app.post(
         "/v1/revoke",
         response_model=RevokeResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_revoke(req: RevokeRequest) -> RevokeResponse:
+        """Revoke an approval record and latch `refuse_run` if active on a stream."""
         _, rev_sha, triggered = c8_report.revoke_approval(
             approval_sha256=req.approval_sha256,
             revoked_by=req.revoked_by,
             reason=req.reason,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=cfg,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            config=state.cfg,
         )
         return RevokeResponse(
             revocation_sha256=rev_sha,
@@ -1058,19 +1003,18 @@ def create_app(
             triggered_refuse_run=triggered,
         )
 
-    # 15. POST /v1/ack
     @app.post(
         "/v1/ack",
         response_model=AckResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_ack(req: AckRequest) -> AckResponse:
-        nonlocal startup_refuse_run
+        """Acknowledge system alarms after fail-closed multi-stream integrity checks."""
         resolved_streams_map = control_plane.resolve_ack_stream_map(
             stream=req.stream,
             pipeline_id=req.pipeline_id,
-            db=db,
-            config=cfg,
+            db=state.db,
+            config=state.cfg,
             explicit_map=req.streams_to_pipelines,
         )
         ack_res = c9_release.ack_alarms(
@@ -1078,50 +1022,54 @@ def create_app(
             pipeline_id=req.pipeline_id,
             reason=req.reason,
             operator=req.operator,
-            es_read=es_read,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            config=cfg,
+            es_read=state.es_read,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            config=state.cfg,
             streams_to_pipelines=resolved_streams_map,
         )
         if bool(ack_res["acked"]) and not bool(ack_res["refuse_run"]):
-            startup_refuse_run = False
+            state.startup_refuse_run = False
         return AckResponse(
             acked=bool(ack_res["acked"]),
             refuse_run=bool(ack_res["refuse_run"]),
             seq=int(ack_res["seq"]),
         )
 
-    # 16. POST /v1/oracle
+
+def _register_ops_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 16-21: oracle, reconcile, backup, delete-expired, report, export."""
+
     @app.post(
         "/v1/oracle",
         response_model=OracleUpdateResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_oracle(req: OracleUpdateRequest) -> OracleUpdateResponse:
+        """Update a CaseBundle oracle and return its updated canonical SHA-256."""
         updated_bundle, oracle_sha = c2_store.update_case_oracle(
             case_id=req.case_id,
             oracle=req.oracle,
-            cases_dir=cfg.cases_dir,
-            cas=cas,
+            cases_dir=state.cfg.cases_dir,
+            cas=state.cas,
         )
         return OracleUpdateResponse(case_id=updated_bundle.case_id, oracle_sha256=oracle_sha)
 
-    # 17. POST /v1/reconcile
     @app.post(
         "/v1/reconcile",
         response_model=ReconcileResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_reconcile(req: ReconcileRequest) -> ReconcileResponse:
+        """Compare live `sandbox-es` pipeline digest against SQLite activation state."""
         res = reconcile.check_stream(
             stream=req.stream,
             pipeline_id=req.pipeline_id,
-            es_read=es_read,
-            db=db,
-            outbox=outbox,
-            config=cfg,
+            es_read=state.es_read,
+            db=state.db,
+            outbox=state.outbox,
+            config=state.cfg,
             raise_alarm_on_mismatch=True,
         )
         return ReconcileResponse(
@@ -1133,20 +1081,20 @@ def create_app(
             detail=res.detail,
         )
 
-    # 18. POST /v1/backup
     @app.post(
         "/v1/backup",
         response_model=BackupResponse,
         status_code=201,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_backup(req: BackupRequest, response: Response) -> BackupResponse:
+        """Create an immutable snapshot under `var/backups` with `MANIFEST.sha256`."""
         res = backup.create_snapshot(
-            db=db,
-            outbox=outbox,
-            config=cfg,
+            db=state.db,
+            outbox=state.outbox,
+            config=state.cfg,
             target_root=req.target_dir if req.target_dir is not None else None,
-            allowed_root=cfg.backups_dir,
+            allowed_root=state.cfg.backups_dir,
             simulate_failure=req.simulate_failure,
         )
         if not res.ok:
@@ -1159,46 +1107,46 @@ def create_app(
             reason_code=res.reason_code.value if res.reason_code is not None else None,
         )
 
-    # 19. POST /v1/delete-expired
     @app.post(
         "/v1/delete-expired",
         response_model=DeleteExpiredResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_delete_expired(req: DeleteExpiredRequest) -> DeleteExpiredResponse:
+        """Write a `DeletionRecord v1` tombstone and remove expired artifacts."""
         doc, tomb_sha = evidence_export.delete_expired_artifacts(
             operator=req.operator,
             retention_policy=req.retention_policy,
             reason=req.reason,
             target_items=req.target_items,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=cfg,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            schemas=state.schemas,
+            config=state.cfg,
         )
         return DeleteExpiredResponse(
             tombstone_sha256=tomb_sha,
             deleted_count=len(doc["deleted_items"]),
         )
 
-    # 20. GET /v1/jobs/{job_id}/report
     @app.get(
         "/v1/jobs/{job_id}/report",
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def get_job_report(job_id: str) -> Response:
-        job = db.get_job(job_id)
+        """Serve the sanitized static C8 HTML review report with deny-all CSP headers."""
+        job = state.db.get_job(job_id)
         if job is None:
             raise WorkbenchError(
                 ReasonCode.ILLEGAL_TRANSITION,
                 f"Job not found: {job_id}",
                 http_status=404,
             )
-        report_path = cfg.reports_dir / f"{job_id}.html"
+        report_path = state.cfg.reports_dir / f"{job_id}.html"
         if (
             report_path.is_symlink()
-            or not report_path.resolve().is_relative_to(cfg.reports_dir.resolve())
+            or not report_path.resolve().is_relative_to(state.cfg.reports_dir.resolve())
             or not report_path.is_file()
         ):
             raise WorkbenchError(
@@ -1212,24 +1160,24 @@ def create_app(
             headers=dict(_REPORT_SECURITY_HEADERS),
         )
 
-    # 21. POST /v1/jobs/{job_id}/export-evidence
     @app.post(
         "/v1/jobs/{job_id}/export-evidence",
         response_model=ExportEvidenceResponse,
-        dependencies=[Depends(_require_bearer_auth)],
+        dependencies=[Depends(state.require_bearer_auth)],
     )
     def post_export_evidence(
         job_id: str,
         out_dir: str | None = Query(default=None),
     ) -> ExportEvidenceResponse:
+        """Export a self-verifying, redacted `evidence_<job_id>.zip` bundle."""
         exp = evidence_export.export_job_evidence(
             job_id=job_id,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            config=cfg,
+            db=state.db,
+            cas=state.cas,
+            outbox=state.outbox,
+            config=state.cfg,
             output_dir=out_dir if out_dir is not None else None,
-            allowed_root=cfg.exports_dir,
+            allowed_root=state.cfg.exports_dir,
         )
         return ExportEvidenceResponse(
             job_id=job_id,
@@ -1238,6 +1186,156 @@ def create_app(
             file_count=exp.file_count,
         )
 
+
+def _build_api_state(
+    cfg: WorkbenchConfig,
+    *,
+    es_adapter: ESAdapter | None,
+    llm_adapter: LLMAdapter | None,
+    rsigma: RSigmaRunner | None,
+) -> _ApiState:
+    """Initialize SQLite, CAS, outbox, adapters, and `RepairWorker` for the FastAPI app."""
+    schemas = SchemaRegistry(cfg.specs_dir)
+    db = Database(cfg.db_path, cfg.schema_sql_path)
+    db_init_error: str | None = None
+    try:
+        db.init_schema(records_path=cfg.records_path, cas_dir=cfg.cas_dir)
+    except WorkbenchError as exc:
+        if exc.reason_code == ReasonCode.REFUSE_RUN:
+            db_init_error = exc.detail
+            logger.error("API database init latched refuse_run: %s", exc.reason_code.value)
+        else:
+            raise
+    cas = CASStore(cfg.cas_dir)
+    outbox = OutboxWriter(
+        db=db,
+        records_path=cfg.records_path,
+        lock_path=cfg.outbox_lock_path,
+        schemas=schemas,
+    )
+    if es_adapter is None or llm_adapter is None:
+        default_es, default_llm = control_plane.build_local_adapters(cfg)
+        resolved_es = default_es if es_adapter is None else es_adapter
+        resolved_llm = default_llm if llm_adapter is None else llm_adapter
+    else:
+        resolved_es = es_adapter
+        resolved_llm = llm_adapter
+    es_read = ESReadClient(resolved_es)
+    resolved_rsigma = RSigmaRunner(rsigma_bin=cfg.rsigma_bin) if rsigma is None else rsigma
+    worker = RepairWorker(
+        config=cfg,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        es_adapter=resolved_es,
+        es_read=es_read,
+        llm=resolved_llm,
+        rsigma=resolved_rsigma,
+    )
+    return _ApiState(
+        cfg=cfg,
+        schemas=schemas,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_adapter=resolved_es,
+        es_read=es_read,
+        llm_adapter=resolved_llm,
+        rsigma=resolved_rsigma,
+        worker=worker,
+        db_init_error=db_init_error,
+        startup_refuse_run=db_init_error is not None,
+    )
+
+
+def create_app(
+    config: WorkbenchConfig | None = None,
+    *,
+    es_adapter: ESAdapter | None = None,
+    llm_adapter: LLMAdapter | None = None,
+    rsigma: RSigmaRunner | None = None,
+) -> FastAPI:
+    """Create and wire the 21-route loopback-only FastAPI Workbench Control Plane."""
+    cfg = WorkbenchConfig.from_env() if config is None else config
+    if cfg.bind_host not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Refusing to boot API on non-loopback bind_host={cfg.bind_host!r} (ADR-018)"
+        )
+    cfg.ensure_var_dirs()
+    state = _build_api_state(
+        cfg,
+        es_adapter=es_adapter,
+        llm_adapter=llm_adapter,
+        rsigma=rsigma,
+    )
+
+    @asynccontextmanager
+    async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        """Run start-up integrity check and orphan recovery when the ASGI app boots."""
+        if state.db_init_error is not None:
+            state.startup_refuse_run = True
+            fastapi_app.state.startup_result = None
+            logger.error("API lifespan startup_check skipped due to database init error")
+        else:
+            res = startup_check.run_startup_check(
+                db=state.db,
+                cas=state.cas,
+                outbox=state.outbox,
+                es_read=state.es_read,
+                config=state.cfg,
+                recover_orphans=True,
+            )
+            fastapi_app.state.startup_result = res
+            state.startup_refuse_run = bool(res.refuse_run)
+            if res.refuse_run:
+                logger.error(
+                    "API lifespan startup_check latched refuse_run=True (errors=%d)",
+                    len(res.errors),
+                )
+            else:
+                logger.info(
+                    "API lifespan startup_check passed "
+                    "(recovered_jobs=%d, recovered_activations=%d)",
+                    len(res.recovered_jobs),
+                    res.recovered_activations,
+                )
+        yield
+
+    app = FastAPI(
+        title="Parser Repair Workbench Control API",
+        version=PACKAGE_VERSION,
+        description="Loopback-only control plane for AI-assisted security-log parser repair.",
+        lifespan=_lifespan,
+    )
+    app.state.config = state.cfg
+    app.state.schemas = state.schemas
+    app.state.db = state.db
+    app.state.cas = state.cas
+    app.state.outbox = state.outbox
+    app.state.es_adapter = state.es_adapter
+    app.state.es_read = state.es_read
+    app.state.llm_adapter = state.llm_adapter
+    app.state.rsigma = state.rsigma
+    app.state.worker = state.worker
+    app.state.db_init_error = state.db_init_error
+    app.state.startup_result = None
+
+    _install_exception_handlers(app)
+    allow_testserver = (
+        cfg.adapter_mode == "mock"
+        or os.environ.get("WORKBENCH_ALLOW_TESTSERVER") == "1"
+    )
+    app.add_middleware(
+        _WorkbenchSecurityMiddleware,
+        token_loader=state.load_expected_token,
+        allow_testserver=allow_testserver,
+    )
+
+    _register_health_routes(app, state)
+    _register_job_routes(app, state)
+    _register_review_release_routes(app, state)
+    _register_ops_routes(app, state)
     return app
 
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +17,7 @@ from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.grok_mapping import load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import FileLock
 from parser_repair.core.schemas import (
@@ -28,23 +28,6 @@ from parser_repair.core.schemas import (
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 logger = logging.getLogger(__name__)
-_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
-
-
-def _load_env_sha256(config: WorkbenchConfig) -> str:
-    if config.env_lock_path.is_file():
-        try:
-            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                val = data.get("environment_sha256")
-                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
-                    return val
-        except (OSError, ValueError) as exc:
-            logger.debug(
-                "Could not read env.lock.json (%s); falling back to zero digest",
-                exc.__class__.__name__,
-            )
-    return ZERO_SHA256_PREFIXED
 
 
 @dataclass(frozen=True)
@@ -68,8 +51,9 @@ def _raise_reconcile_alarm(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    """Append and flush an immutable `refuse_run` reconcile alarm record."""
     logger.error("Reconcile raising refuse_run alarm reason=%s", reason_code.value)
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
     with db.write_tx() as conn:
         outbox.append_in_tx(
             conn,
@@ -198,7 +182,10 @@ def check_stream(
                 expected_sha256=None,
                 live_sha256=live_sha,
                 reason_code=ReasonCode.UNAPPROVED_WRITE,
-                detail=f"Stream '{stream}' has live pipeline on sandbox-es without an approved activation",
+                detail=(
+                    f"Stream '{stream}' has live pipeline on sandbox-es "
+                    "without an approved activation"
+                ),
             )
 
         if live_sha != latest_unrevoked.parser_sha256:
@@ -240,7 +227,7 @@ def check_stream(
 
 
 def collect_case_cas_digests(cases_dir: Path | None) -> tuple[set[str], list[str]]:
-    """Collect CAS SHA-256 digests from `var/cases/*.json` and report corrupt/unreadable case files."""
+    """Collect CAS SHA-256 digests from `var/cases/*.json` and report corrupt files."""
     digests: set[str] = set()
     errors: list[str] = []
     if cases_dir is None or not cases_dir.is_dir():

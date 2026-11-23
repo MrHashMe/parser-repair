@@ -579,6 +579,7 @@ def audit_compose(compose_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
             )
 
     api_cfg = services.get("workbench-api", {})
+    use_http_mock_llm_configured = False
     if isinstance(api_cfg, dict):
         api_env = _normalize_compose_env(api_cfg.get("environment"))
         if api_env is None:
@@ -596,6 +597,17 @@ def audit_compose(compose_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
             ):
                 if req_var not in api_env:
                     errors.append(f"compose service `workbench-api` missing 12-factor env `{req_var}`")
+
+            if "WORKBENCH_USE_HTTP_MOCK_LLM" in api_env:
+                use_http_mock_llm_configured = True
+                raw_http_mock = _extract_compose_default_url(
+                    api_env.get("WORKBENCH_USE_HTTP_MOCK_LLM", "")
+                ).lower()
+                if raw_http_mock not in ("", "0", "1", "true", "false", "yes", "no"):
+                    errors.append(
+                        "compose service `workbench-api` WORKBENCH_USE_HTTP_MOCK_LLM must be a "
+                        f"boolean flag (0/1/true/false), got `{api_env['WORKBENCH_USE_HTTP_MOCK_LLM']}`"
+                    )
 
             raw_llm_url = api_env.get("LLM_BASE_URL", "")
             effective_llm_url = _extract_compose_default_url(raw_llm_url)
@@ -674,7 +686,11 @@ def audit_compose(compose_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
     return (
         len(errors) == 0,
         errors,
-        {"services": sorted(services.keys()), "docker_compose_cli": compose_cli_status},
+        {
+            "services": sorted(services.keys()),
+            "docker_compose_cli": compose_cli_status,
+            "use_http_mock_llm_configured": use_http_mock_llm_configured,
+        },
     )
 
 

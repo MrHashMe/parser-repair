@@ -76,6 +76,7 @@ class _ProcessorError(Exception):
     """Internal Elasticsearch ingest processor failure representation."""
 
     def __init__(self, err_type: str, reason: str) -> None:
+        """Store ES processor exception `err_type` and human-readable `reason`."""
         super().__init__(reason)
         self.err_type = err_type
         self.reason = reason
@@ -199,6 +200,58 @@ def _split_top_level(expr: str, sep: str) -> list[str]:
     return parts
 
 
+def _eval_if_method_call(match: re.Match[str], doc: dict[str, Any]) -> bool:
+    """Evaluate a `ctx.<path>.(contains|startsWith|endsWith)(...)` predicate."""
+    path = _normalize_ctx_path(match.group(1))
+    method = match.group(2)
+    needle = match.group(4)
+    found, val = _get_dotted(doc, path)
+    if not found or val is None:
+        return False
+    sval = str(val)
+    if method == "contains":
+        return needle in sval
+    if method == "startsWith":
+        return sval.startswith(needle)
+    return sval.endswith(needle)
+
+
+def _parse_if_rhs_literal(rhs_raw: str) -> Any:
+    """Parse a literal right-hand operand (`null`, bool, quoted string, int, float, or bare)."""
+    if rhs_raw == "null":
+        return None
+    if rhs_raw == "true":
+        return True
+    if rhs_raw == "false":
+        return False
+    if (rhs_raw.startswith("'") and rhs_raw.endswith("'")) or (
+        rhs_raw.startswith('"') and rhs_raw.endswith('"')
+    ):
+        return rhs_raw[1:-1]
+    try:
+        return int(rhs_raw)
+    except ValueError:
+        try:
+            return float(rhs_raw)
+        except ValueError:
+            return rhs_raw
+
+
+def _eval_if_comparison(match: re.Match[str], doc: dict[str, Any]) -> bool:
+    """Evaluate a `ctx.<path> ==/!= <literal>` predicate with strict type comparison."""
+    path = _normalize_ctx_path(match.group(1))
+    op = match.group(2)
+    rhs = _parse_if_rhs_literal(match.group(3).strip())
+    found, val = _get_dotted(doc, path)
+    lhs = val if found else None
+    is_eq = (
+        (type(lhs) is type(rhs) and lhs == rhs)
+        if (lhs is not None and rhs is not None)
+        else (lhs is rhs)
+    )
+    return is_eq if op == "==" else (not is_eq)
+
+
 def _eval_if_atom(expr: str, doc: dict[str, Any]) -> bool:
     """Evaluate a single safe AST-free Painless-subset predicate against doc."""
     text = expr.strip()
@@ -219,18 +272,7 @@ def _eval_if_atom(expr: str, doc: dict[str, Any]) -> bool:
         text,
     )
     if method_match:
-        path = _normalize_ctx_path(method_match.group(1))
-        method = method_match.group(2)
-        needle = method_match.group(4)
-        found, val = _get_dotted(doc, path)
-        if not found or val is None:
-            return False
-        sval = str(val)
-        if method == "contains":
-            return needle in sval
-        if method == "startsWith":
-            return sval.startswith(needle)
-        return sval.endswith(needle)
+        return _eval_if_method_call(method_match, doc)
 
     # Regex match: ctx.foo =~ /pattern/
     regex_match = re.fullmatch(r"(ctx[a-zA-Z0-9_.\[\]'\"?@-]+)\s*=~\s*/(.+)/", text)
@@ -243,40 +285,15 @@ def _eval_if_atom(expr: str, doc: dict[str, Any]) -> bool:
         try:
             return re.search(pattern, str(val)) is not None
         except re.error as exc:
-            raise _ProcessorError("script_exception", f"Invalid regex in if condition: {exc}") from exc
+            raise _ProcessorError(
+                "script_exception",
+                f"Invalid regex in if condition: {exc}",
+            ) from exc
 
     # Equality / inequality: ctx.foo == 'x' | != null | == 123 | == true
-    cmp_match = re.fullmatch(
-        r"(ctx[a-zA-Z0-9_.\[\]'\"?@-]+)\s*(==|!=)\s*(.+)",
-        text,
-    )
+    cmp_match = re.fullmatch(r"(ctx[a-zA-Z0-9_.\[\]'\"?@-]+)\s*(==|!=)\s*(.+)", text)
     if cmp_match:
-        path = _normalize_ctx_path(cmp_match.group(1))
-        op = cmp_match.group(2)
-        rhs_raw = cmp_match.group(3).strip()
-        found, val = _get_dotted(doc, path)
-        lhs = val if found else None
-        rhs: Any
-        if rhs_raw == "null":
-            rhs = None
-        elif rhs_raw == "true":
-            rhs = True
-        elif rhs_raw == "false":
-            rhs = False
-        elif (rhs_raw.startswith("'") and rhs_raw.endswith("'")) or (
-            rhs_raw.startswith('"') and rhs_raw.endswith('"')
-        ):
-            rhs = rhs_raw[1:-1]
-        else:
-            try:
-                rhs = int(rhs_raw)
-            except ValueError:
-                try:
-                    rhs = float(rhs_raw)
-                except ValueError:
-                    rhs = rhs_raw
-        is_eq = (type(lhs) is type(rhs) and lhs == rhs) if (lhs is not None and rhs is not None) else (lhs is rhs)
-        return is_eq if op == "==" else (not is_eq)
+        return _eval_if_comparison(cmp_match, doc)
 
     # Bare truthiness check strictly on valid ctx.<path> expressions (reject unsupported ops!)
     if re.fullmatch(r"ctx[a-zA-Z0-9_.\[\]'\"?@-]+", text):
@@ -320,6 +337,7 @@ def _compile_grok_pattern(
 
 
 def _run_grok(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `grok` processor with macro expansion and typed capture casting."""
     field = str(params["field"])
     patterns = params["patterns"]
     pattern_defs = params.get("pattern_definitions")
@@ -380,7 +398,78 @@ def _run_grok(doc: dict[str, Any], params: dict[str, Any]) -> None:
     )
 
 
+def _tokenize_dissect_pattern(pattern: str) -> list[tuple[str, str]]:
+    """Tokenize a dissect pattern into ordered `('lit'|'key', content)` pairs."""
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    for match in _DISSECT_TOKEN_RE.finditer(pattern):
+        if match.start() > pos:
+            tokens.append(("lit", pattern[pos : match.start()]))
+        tokens.append(("key", match.group(1)))
+        pos = match.end()
+    if pos < len(pattern):
+        tokens.append(("lit", pattern[pos:]))
+    return tokens
+
+
+def _record_dissect_capture(
+    key_spec: str,
+    captured: str,
+    *,
+    named_refs: dict[str, str],
+    assignments: list[tuple[str, str]],
+    appends: dict[str, list[tuple[int, int, str]]],
+    append_seq: int,
+) -> int:
+    """Record a single dissect key capture into `named_refs`, `assignments`, or `appends`."""
+    if not key_spec:
+        return append_seq
+    if key_spec.startswith("?"):
+        ref_name = key_spec[1:]
+        if ref_name:
+            named_refs[ref_name] = captured
+        return append_seq
+    if key_spec.startswith("&"):
+        ref_name = key_spec[1:]
+        resolved_key = named_refs.get(ref_name)
+        if not resolved_key:
+            raise _ProcessorError(
+                "illegal_argument_exception",
+                f"Dissect named reference [{ref_name}] not found",
+            )
+        assignments.append((resolved_key, captured))
+        return append_seq
+    if key_spec.startswith("+"):
+        body = key_spec[1:]
+        order = 0
+        if "/" in body:
+            kname, order_str = body.rsplit("/", 1)
+            try:
+                order = int(order_str)
+            except ValueError as exc:
+                raise _ProcessorError(
+                    "illegal_argument_exception",
+                    f"Invalid dissect append order [{order_str}] for key [{kname}]",
+                ) from exc
+        else:
+            kname = body
+        if kname.startswith("&"):
+            ref_name = kname[1:]
+            resolved_key = named_refs.get(ref_name)
+            if not resolved_key:
+                raise _ProcessorError(
+                    "illegal_argument_exception",
+                    f"Dissect named reference [{ref_name}] not found",
+                )
+            kname = resolved_key
+        appends.setdefault(kname, []).append((order, append_seq, captured))
+        return append_seq + 1
+    assignments.append((key_spec, captured))
+    return append_seq
+
+
 def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `dissect` processor with padding, named refs, and ordered appends."""
     field = str(params["field"])
     pattern = str(params["pattern"])
     append_sep = str(params.get("append_separator", ""))
@@ -395,16 +484,7 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
             f"field [{field}] not present as part of path [{field}]",
         )
     text = str(raw_val)
-
-    tokens: list[tuple[str, str]] = []  # (kind: 'lit'|'key', content)
-    pos = 0
-    for match in _DISSECT_TOKEN_RE.finditer(pattern):
-        if match.start() > pos:
-            tokens.append(("lit", pattern[pos : match.start()]))
-        tokens.append(("key", match.group(1)))
-        pos = match.end()
-    if pos < len(pattern):
-        tokens.append(("lit", pattern[pos:]))
+    tokens = _tokenize_dissect_pattern(pattern)
 
     cursor = 0
     appends: dict[str, list[tuple[int, int, str]]] = {}
@@ -425,12 +505,9 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
             idx += 1
             continue
 
-        # Key token
         right_pad = content.endswith("->")
         key_spec = content[:-2] if right_pad else content
-        next_lit: str | None = None
-        if idx + 1 < len(tokens) and tokens[idx + 1][0] == "lit":
-            next_lit = tokens[idx + 1][1]
+        next_lit = tokens[idx + 1][1] if (idx + 1 < len(tokens) and tokens[idx + 1][0] == "lit") else None
 
         if next_lit is not None:
             found_at = text.find(next_lit, cursor)
@@ -450,50 +527,14 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
             cursor = len(text)
             idx += 1
 
-        if not key_spec:
-            continue
-        if key_spec.startswith("?"):
-            ref_name = key_spec[1:]
-            if ref_name:
-                named_refs[ref_name] = captured
-            continue
-        if key_spec.startswith("&"):
-            ref_name = key_spec[1:]
-            resolved_key = named_refs.get(ref_name)
-            if not resolved_key:
-                raise _ProcessorError(
-                    "illegal_argument_exception",
-                    f"Dissect named reference [{ref_name}] not found",
-                )
-            assignments.append((resolved_key, captured))
-            continue
-        if key_spec.startswith("+"):
-            body = key_spec[1:]
-            order = 0
-            if "/" in body:
-                kname, order_str = body.rsplit("/", 1)
-                try:
-                    order = int(order_str)
-                except ValueError as exc:
-                    raise _ProcessorError(
-                        "illegal_argument_exception",
-                        f"Invalid dissect append order [{order_str}] for key [{kname}]",
-                    ) from exc
-            else:
-                kname = body
-            if kname.startswith("&"):
-                ref_name = kname[1:]
-                resolved_key = named_refs.get(ref_name)
-                if not resolved_key:
-                    raise _ProcessorError(
-                        "illegal_argument_exception",
-                        f"Dissect named reference [{ref_name}] not found",
-                    )
-                kname = resolved_key
-            appends.setdefault(kname, []).append((order, append_seq, captured))
-            append_seq += 1
-        else:
-            assignments.append((key_spec, captured))
+        append_seq = _record_dissect_capture(
+            key_spec,
+            captured,
+            named_refs=named_refs,
+            assignments=assignments,
+            appends=appends,
+            append_seq=append_seq,
+        )
 
     for kname, val in assignments:
         _set_dotted(doc, kname, val)
@@ -571,6 +612,7 @@ def _strip_matching_brackets(val: str) -> str:
 
 
 def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `kv` processor splitting key/value pairs with trimming and key filters."""
     field = str(params["field"])
     field_split = str(params["field_split"])
     value_split = str(params["value_split"])
@@ -631,6 +673,7 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
 
 def _run_rename(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `rename` processor moving a dotted field path to `target_field`."""
     field = str(params["field"])
     target_field = str(params["target_field"])
     ignore_missing = bool(params.get("ignore_missing", False))
@@ -931,6 +974,7 @@ def _parse_date_with_format(
 
 
 def _run_date(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `date` processor parsing timestamp formats into `@timestamp` or target."""
     field = str(params["field"])
     formats = [str(f) for f in params["formats"]]
     target_field = str(params.get("target_field", "@timestamp"))
@@ -959,94 +1003,122 @@ def _run_date(doc: dict[str, Any], params: dict[str, Any]) -> None:
     )
 
 
-def _convert_scalar(val: Any, target_type: str) -> Any:
-    """Convert a single value according to ES convert processor type rules."""
-    if target_type in ("integer", "long"):
-        if isinstance(val, bool):
-            raise _ProcessorError("illegal_argument_exception", f"Cannot convert boolean to {target_type}")
-        if isinstance(val, int):
-            return int(val)
-        if isinstance(val, str):
-            stripped = val.strip()
-            if re.fullmatch(r"[+-]?[0-9]+", stripped):
-                return int(stripped)
+def _convert_int(val: Any, target_type: str) -> int:
+    """Convert a scalar value to integer/long, rejecting booleans and non-digits."""
+    if isinstance(val, bool):
+        raise _ProcessorError(
+            "illegal_argument_exception",
+            f"Cannot convert boolean to {target_type}",
+        )
+    if isinstance(val, int):
+        return int(val)
+    if isinstance(val, str):
+        stripped = val.strip()
+        if re.fullmatch(r"[+-]?[0-9]+", stripped):
+            return int(stripped)
+    raise _ProcessorError("illegal_argument_exception", f"Unable to convert [{val!r}] to {target_type}")
+
+
+def _convert_float(val: Any, target_type: str) -> float:
+    """Convert a scalar value to finite float/double, rejecting booleans and NaN/Inf."""
+    if isinstance(val, bool):
+        raise _ProcessorError(
+            "illegal_argument_exception",
+            f"Cannot convert boolean to {target_type}",
+        )
+    try:
+        fval = float(val)
+    except (TypeError, ValueError) as exc:
         raise _ProcessorError(
             "illegal_argument_exception",
             f"Unable to convert [{val!r}] to {target_type}",
-        )
-    if target_type in ("float", "double"):
-        if isinstance(val, bool):
-            raise _ProcessorError("illegal_argument_exception", f"Cannot convert boolean to {target_type}")
-        try:
-            fval = float(val)
-        except (TypeError, ValueError) as exc:
+        ) from exc
+    if math.isnan(fval) or math.isinf(fval):
+        raise _ProcessorError("illegal_argument_exception", "Non-finite float value rejected")
+    return fval
+
+
+def _convert_string(val: Any) -> str:
+    """Convert a scalar or JSON container value to its ES string representation."""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (dict, list)):
+        return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
+    return str(val)
+
+
+def _convert_bool(val: Any) -> bool:
+    """Convert a scalar value to boolean following ES `convert` processor rules."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        if isinstance(val, float) and not math.isfinite(val):
             raise _ProcessorError(
                 "illegal_argument_exception",
-                f"Unable to convert [{val!r}] to {target_type}",
-            ) from exc
-        if math.isnan(fval) or math.isinf(fval):
-            raise _ProcessorError("illegal_argument_exception", "Non-finite float value rejected")
-        return fval
-    if target_type == "string":
-        if isinstance(val, bool):
-            return "true" if val else "false"
-        if isinstance(val, (dict, list)):
-            return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
-        return str(val)
-    if target_type == "boolean":
-        if isinstance(val, bool):
-            return val
-        if isinstance(val, (int, float)):
-            if isinstance(val, float) and not math.isfinite(val):
-                raise _ProcessorError(
-                    "illegal_argument_exception",
-                    f"Unable to convert non-finite [{val!r}] to boolean",
-                )
-            return val != 0
-        if isinstance(val, str):
-            low = val.strip().lower()
-            if low == "true":
-                return True
-            if low == "false":
-                return False
+                f"Unable to convert non-finite [{val!r}] to boolean",
+            )
+        return val != 0
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+    raise _ProcessorError("illegal_argument_exception", f"Unable to convert [{val!r}] to boolean")
+
+
+def _convert_ip(val: Any) -> str:
+    """Validate and canonicalize an IPv4/IPv6 string literal."""
+    if not isinstance(val, str):
         raise _ProcessorError(
             "illegal_argument_exception",
-            f"Unable to convert [{val!r}] to boolean",
+            f"Unable to convert non-string [{val!r}] to ip",
         )
+    try:
+        return str(ipaddress.ip_address(val.strip()))
+    except ValueError as exc:
+        raise _ProcessorError("illegal_argument_exception", f"Invalid IP address [{val}]") from exc
+
+
+def _convert_auto(val: Any) -> Any:
+    """Auto-infer boolean, integer, finite float, or string from a scalar value."""
+    if isinstance(val, (bool, int, float)):
+        return val
+    s = str(val).strip()
+    if s.lower() == "true":
+        return True
+    if s.lower() == "false":
+        return False
+    if re.fullmatch(r"[+-]?[0-9]+", s):
+        return int(s)
+    try:
+        fval = float(s)
+        if not (math.isnan(fval) or math.isinf(fval)):
+            return fval
+    except ValueError:
+        pass
+    return str(val)
+
+
+def _convert_scalar(val: Any, target_type: str) -> Any:
+    """Convert a single value according to ES convert processor type rules."""
+    if target_type in ("integer", "long"):
+        return _convert_int(val, target_type)
+    if target_type in ("float", "double"):
+        return _convert_float(val, target_type)
+    if target_type == "string":
+        return _convert_string(val)
+    if target_type == "boolean":
+        return _convert_bool(val)
     if target_type == "ip":
-        if not isinstance(val, str):
-            raise _ProcessorError(
-                "illegal_argument_exception",
-                f"Unable to convert non-string [{val!r}] to ip",
-            )
-        try:
-            return str(ipaddress.ip_address(val.strip()))
-        except ValueError as exc:
-            raise _ProcessorError(
-                "illegal_argument_exception",
-                f"Invalid IP address [{val}]",
-            ) from exc
+        return _convert_ip(val)
     if target_type == "auto":
-        if isinstance(val, (bool, int, float)):
-            return val
-        s = str(val).strip()
-        if s.lower() == "true":
-            return True
-        if s.lower() == "false":
-            return False
-        if re.fullmatch(r"[+-]?[0-9]+", s):
-            return int(s)
-        try:
-            fval = float(s)
-            if not (math.isnan(fval) or math.isinf(fval)):
-                return fval
-        except ValueError:
-            pass
-        return str(val)
+        return _convert_auto(val)
     raise _ProcessorError("illegal_argument_exception", f"Unsupported convert type: {target_type}")
 
 
 def _run_convert(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `convert` processor across scalar or list field values."""
     field = str(params["field"])
     target_type = str(params["type"])
     target_field = str(params.get("target_field", field))
@@ -1109,6 +1181,7 @@ def _translate_java_gsub_replacement(replacement: str, n_groups: int) -> str:
 
 
 def _run_gsub(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `gsub` regex substitution processor on strings or string lists."""
     field = str(params["field"])
     target_field = str(params.get("target_field", field))
     pattern = str(params["pattern"])
@@ -1165,6 +1238,7 @@ def _deep_merge_dict(target: dict[str, Any], incoming: dict[str, Any]) -> None:
 
 
 def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `json` processor parsing JSON text into a target field or document root."""
     field = str(params["field"])
     target_field = params.get("target_field")
     add_to_root = bool(params.get("add_to_root", False))
@@ -1184,15 +1258,18 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
         )
 
     def _reject_const(token: str) -> Any:
+        """Reject non-standard JSON `NaN`/`Infinity` constants."""
         raise ValueError(f"Non-standard JSON constant: {token}")
 
     def _parse_finite_float(token: str) -> float:
+        """Parse a JSON float token and reject non-finite overflow values."""
         fval = float(token)
         if not math.isfinite(fval):
             raise ValueError(f"Non-finite JSON float rejected: {token}")
         return fval
 
     def _no_dup_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        """Reject duplicate object keys when `allow_duplicate_keys` is False."""
         out: dict[str, Any] = {}
         for k_item, v_item in pairs:
             if k_item in out:
@@ -1237,6 +1314,7 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
 
 def _run_split(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `split` processor dividing a string field into a list via regex."""
     field = str(params["field"])
     separator = str(params["separator"])
     target_field = str(params.get("target_field", field))
@@ -1270,6 +1348,7 @@ def _run_split(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
 
 def _run_set(doc: dict[str, Any], params: dict[str, Any]) -> None:
+    """Execute an ES `set` processor writing a constant, mustache template, or copied field."""
     field = str(params["field"])
     override = bool(params.get("override", True))
     ignore_empty = bool(params.get("ignore_empty_value", False))
@@ -1294,6 +1373,7 @@ def _run_set(doc: dict[str, Any], params: dict[str, Any]) -> None:
         value = params.get("value")
         if isinstance(value, str) and "{{" in value:
             def _sub_mustache(match: re.Match[str]) -> str:
+                """Resolve a `{{field}}` mustache placeholder against `doc`."""
                 found_m, mval = _get_dotted(doc, match.group(1))
                 return "" if (not found_m or mval is None) else str(mval)
 
@@ -1327,6 +1407,7 @@ class MockESAdapter:
         initial_pipelines: dict[str, dict[str, Any]] | None = None,
         index_mappings: dict[str, dict[str, Any]] | None = None,
     ) -> None:
+        """Initialize mock `eval-es`/`sandbox-es` state with optional pipelines and mappings."""
         self.meta: AdapterMeta = AdapterMeta(mode="mock", is_mock=True, label="mock-es")
         self._pipelines: dict[str, dict[str, dict[str, Any]]] = {
             "eval-es": {},
@@ -1435,6 +1516,7 @@ class MockESAdapter:
         self._pipelines["sandbox-es"][pipeline_id] = stamped
 
     def _require_node_up(self, node: str) -> None:
+        """Raise `DEPENDENCY_ERROR` (503) if `node` is unknown or marked stopped."""
         if node not in self._stopped_nodes:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -1450,7 +1532,166 @@ class MockESAdapter:
             )
 
     def health(self, node: Literal["eval-es", "sandbox-es"]) -> bool:
+        """Return True iff the specified mock ES node is running."""
         return not self._stopped_nodes.get(node, True)
+
+    def _handle_processor_failure(
+        self,
+        *,
+        cur: dict[str, Any],
+        proc_results: list[dict[str, Any]],
+        err_obj: dict[str, Any],
+        proc_type: str,
+        tag: Any,
+        ignore_failure: bool,
+        on_failure: Any,
+        verbose: bool,
+        depth: int,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Handle processor failure via `ignore_failure` or nested `on_failure` chain."""
+        entry_rec: dict[str, Any] | None = None
+        if verbose:
+            entry_rec = {
+                "processor_type": proc_type,
+                "tag": tag,
+                "status": "error",
+                "doc": {"_source": copy.deepcopy(cur)},
+                "error": err_obj,
+            }
+            proc_results.append(entry_rec)
+        if ignore_failure:
+            return True, None
+        if isinstance(on_failure, list) and depth < 4:
+            _set_dotted(cur, "_ingest.on_failure_message", str(err_obj.get("reason", "")))
+            _set_dotted(cur, "_ingest.on_failure_processor_type", proc_type)
+            if tag is not None:
+                _set_dotted(cur, "_ingest.on_failure_processor_tag", str(tag))
+            of_results, of_fatal = self._run_processor_sequence(
+                on_failure,
+                cur,
+                verbose=verbose,
+                depth=depth + 1,
+            )
+            if entry_rec is not None:
+                entry_rec["on_failure_results"] = of_results
+                entry_rec["doc"] = {"_source": copy.deepcopy(cur)}
+            if of_fatal is not None:
+                return False, of_fatal
+            return True, None
+        return False, err_obj
+
+    @staticmethod
+    def _build_proc_error(
+        err_type: str,
+        reason: str,
+        proc_type: str,
+        tag: Any,
+    ) -> dict[str, Any]:
+        """Build a standardized ES processor failure payload dict."""
+        err_obj: dict[str, Any] = {
+            "type": err_type,
+            "reason": reason,
+            "processor_type": proc_type,
+        }
+        if tag is not None:
+            err_obj["tag"] = tag
+        return err_obj
+
+    def _run_single_processor(
+        self,
+        proc: Any,
+        cur: dict[str, Any],
+        proc_results: list[dict[str, Any]],
+        *,
+        verbose: bool,
+        depth: int,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Execute one processor entry and return `(should_continue, fatal_error)`."""
+        if not isinstance(proc, dict) or len(proc) != 1:
+            return False, {
+                "type": "parse_exception",
+                "reason": "Each processor must be a single-key object",
+            }
+        proc_type, raw_params = next(iter(proc.items()))
+        params = raw_params if isinstance(raw_params, dict) else {}
+        tag = params.get("tag")
+        ignore_failure = bool(params.get("ignore_failure", False))
+        on_failure = params.get("on_failure")
+        if_cond = params.get("if")
+
+        if if_cond is not None:
+            try:
+                should_run = _eval_if_expr(str(if_cond), cur)
+            except _ProcessorError as exc:
+                err_obj = self._build_proc_error(exc.err_type, exc.reason, proc_type, tag)
+                return self._handle_processor_failure(
+                    cur=cur,
+                    proc_results=proc_results,
+                    err_obj=err_obj,
+                    proc_type=proc_type,
+                    tag=tag,
+                    ignore_failure=ignore_failure,
+                    on_failure=on_failure,
+                    verbose=verbose,
+                    depth=depth,
+                )
+            if not should_run:
+                if verbose:
+                    proc_results.append(
+                        {
+                            "processor_type": proc_type,
+                            "tag": tag,
+                            "status": "skipped",
+                            "doc": {"_source": copy.deepcopy(cur)},
+                        }
+                    )
+                return True, None
+
+        handler = _PROCESSOR_HANDLERS.get(proc_type)
+        if handler is None:
+            err_obj = self._build_proc_error(
+                "illegal_argument_exception",
+                f"Processor type [{proc_type}] is not supported in sandbox",
+                proc_type,
+                tag,
+            )
+            return self._handle_processor_failure(
+                cur=cur,
+                proc_results=proc_results,
+                err_obj=err_obj,
+                proc_type=proc_type,
+                tag=tag,
+                ignore_failure=ignore_failure,
+                on_failure=on_failure,
+                verbose=verbose,
+                depth=depth,
+            )
+
+        try:
+            handler(cur, params)
+            if verbose:
+                proc_results.append(
+                    {
+                        "processor_type": proc_type,
+                        "tag": tag,
+                        "status": "executed",
+                        "doc": {"_source": copy.deepcopy(cur)},
+                    }
+                )
+            return True, None
+        except _ProcessorError as exc:
+            err_obj = self._build_proc_error(exc.err_type, exc.reason, proc_type, tag)
+            return self._handle_processor_failure(
+                cur=cur,
+                proc_results=proc_results,
+                err_obj=err_obj,
+                proc_type=proc_type,
+                tag=tag,
+                ignore_failure=ignore_failure,
+                on_failure=on_failure,
+                verbose=verbose,
+                depth=depth,
+            )
 
     def _run_processor_sequence(
         self,
@@ -1460,134 +1701,20 @@ class MockESAdapter:
         verbose: bool,
         depth: int = 0,
     ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Run an ordered list of ES ingest processors against `cur` with verbose trace support."""
         proc_results: list[dict[str, Any]] = []
         fatal_error: dict[str, Any] | None = None
-
-        def _handle_failure(
-            err_obj: dict[str, Any],
-            proc_type: str,
-            tag: Any,
-            ignore_failure: bool,
-            on_failure: Any,
-        ) -> tuple[bool, dict[str, Any] | None]:
-            """Handle processor failure via ignore_failure or processor on_failure chain.
-
-            Returns `(should_continue, updated_fatal_error)`.
-            """
-            entry_rec: dict[str, Any] | None = None
-            if verbose:
-                entry_rec = {
-                    "processor_type": proc_type,
-                    "tag": tag,
-                    "status": "error",
-                    "doc": {"_source": copy.deepcopy(cur)},
-                    "error": err_obj,
-                }
-                proc_results.append(entry_rec)
-            if ignore_failure:
-                return True, None
-            if isinstance(on_failure, list) and depth < 4:
-                _set_dotted(cur, "_ingest.on_failure_message", str(err_obj.get("reason", "")))
-                _set_dotted(cur, "_ingest.on_failure_processor_type", proc_type)
-                if tag is not None:
-                    _set_dotted(cur, "_ingest.on_failure_processor_tag", str(tag))
-                of_results, of_fatal = self._run_processor_sequence(
-                    on_failure,
-                    cur,
-                    verbose=verbose,
-                    depth=depth + 1,
-                )
-                if entry_rec is not None:
-                    entry_rec["on_failure_results"] = of_results
-                    entry_rec["doc"] = {"_source": copy.deepcopy(cur)}
-                if of_fatal is not None:
-                    return False, of_fatal
-                return True, None
-            return False, err_obj
-
         for proc in processors:
-            if not isinstance(proc, dict) or len(proc) != 1:
-                fatal_error = {
-                    "type": "parse_exception",
-                    "reason": "Each processor must be a single-key object",
-                }
+            cont, err = self._run_single_processor(
+                proc,
+                cur,
+                proc_results,
+                verbose=verbose,
+                depth=depth,
+            )
+            if not cont:
+                fatal_error = err
                 break
-            proc_type, raw_params = next(iter(proc.items()))
-            params = raw_params if isinstance(raw_params, dict) else {}
-            tag = params.get("tag")
-            ignore_failure = bool(params.get("ignore_failure", False))
-            on_failure = params.get("on_failure")
-            if_cond = params.get("if")
-
-            # Evaluate inner `if` guard
-            if if_cond is not None:
-                try:
-                    should_run = _eval_if_expr(str(if_cond), cur)
-                except _ProcessorError as exc:
-                    err_obj = {
-                        "type": exc.err_type,
-                        "reason": exc.reason,
-                        "processor_type": proc_type,
-                    }
-                    if tag is not None:
-                        err_obj["tag"] = tag
-                    cont, sub_err = _handle_failure(err_obj, proc_type, tag, ignore_failure, on_failure)
-                    if cont:
-                        continue
-                    fatal_error = sub_err
-                    break
-                if not should_run:
-                    if verbose:
-                        proc_results.append(
-                            {
-                                "processor_type": proc_type,
-                                "tag": tag,
-                                "status": "skipped",
-                                "doc": {"_source": copy.deepcopy(cur)},
-                            }
-                        )
-                    continue
-
-            handler = _PROCESSOR_HANDLERS.get(proc_type)
-            if handler is None:
-                err_obj = {
-                    "type": "illegal_argument_exception",
-                    "reason": f"Processor type [{proc_type}] is not supported in sandbox",
-                    "processor_type": proc_type,
-                }
-                if tag is not None:
-                    err_obj["tag"] = tag
-                cont, sub_err = _handle_failure(err_obj, proc_type, tag, ignore_failure, on_failure)
-                if cont:
-                    continue
-                fatal_error = sub_err
-                break
-
-            try:
-                handler(cur, params)
-                if verbose:
-                    proc_results.append(
-                        {
-                            "processor_type": proc_type,
-                            "tag": tag,
-                            "status": "executed",
-                            "doc": {"_source": copy.deepcopy(cur)},
-                        }
-                    )
-            except _ProcessorError as exc:
-                err_obj = {
-                    "type": exc.err_type,
-                    "reason": exc.reason,
-                    "processor_type": proc_type,
-                }
-                if tag is not None:
-                    err_obj["tag"] = tag
-                cont, sub_err = _handle_failure(err_obj, proc_type, tag, ignore_failure, on_failure)
-                if cont:
-                    continue
-                fatal_error = sub_err
-                break
-
         return proc_results, fatal_error
 
     def _execute_pipeline_on_doc(
@@ -1597,6 +1724,7 @@ class MockESAdapter:
         *,
         verbose: bool,
     ) -> dict[str, Any]:
+        """Execute a complete ingest pipeline and optional pipeline-level `on_failure` on one doc."""
         cur = copy.deepcopy(source_doc)
         processors = pipeline.get("processors", [])
         if not isinstance(processors, list):
@@ -1657,6 +1785,7 @@ class MockESAdapter:
         *,
         verbose: bool = False,
     ) -> dict[str, Any]:
+        """Simulate an ingest pipeline in memory across `docs` with RBAC checks."""
         self._require_node_up(node)
         if role not in (_ROLE_READ, _ROLE_G5_SIM, _ROLE_C9):
             raise WorkbenchError(
@@ -1678,6 +1807,7 @@ class MockESAdapter:
         pipeline: dict[str, Any],
         docs: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        """Simulate G5 destination index ingest and strict mapping validation on `eval-es`."""
         if node != "eval-es" or role != _ROLE_G5_SIM:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -1719,6 +1849,7 @@ class MockESAdapter:
         role: str,
         index: str,
     ) -> int:
+        """Return simulated document count for `index` on `eval-es` under `l15-g5-sim`."""
         if node != "eval-es" or role != _ROLE_G5_SIM:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -1734,6 +1865,7 @@ class MockESAdapter:
         role: str,
         pipeline_id: str,
     ) -> dict[str, Any]:
+        """Return a deep copy of stored ingest pipeline `pipeline_id` from `node`."""
         self._require_node_up(node)
         if role not in (_ROLE_READ, _ROLE_G5_SIM, _ROLE_C9):
             raise WorkbenchError(
@@ -1758,6 +1890,7 @@ class MockESAdapter:
         pipeline_id: str,
         body: dict[str, Any],
     ) -> dict[str, Any]:
+        """Write an ingest pipeline strictly on `sandbox-es` under `l15-c9` with timestamp stamping."""
         if node != "sandbox-es" or role != _ROLE_C9:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,

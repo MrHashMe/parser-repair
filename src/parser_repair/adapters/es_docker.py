@@ -43,6 +43,7 @@ class DockerESAdapter:
         ca_cert_path: str | None = None,
         allow_insecure_tls: bool = False,
     ) -> None:
+        """Configure Docker ES container names, curl timeout, and TLS verification policy."""
         for label, cname in (
             ("eval_container", eval_container),
             ("sandbox_container", sandbox_container),
@@ -66,6 +67,7 @@ class DockerESAdapter:
         self._allow_insecure_tls: bool = bool(allow_insecure_tls)
 
     def _validate_role(self, role: str) -> None:
+        """Ensure `role` belongs to the closed least-privilege ES role set."""
         if role not in _VALID_ROLES:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -81,6 +83,7 @@ class DockerESAdapter:
         api_path: str,
         payload: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
+        """Execute an authenticated container-local HTTPS request via `docker exec -i curl`."""
         self._validate_role(role)
         if self._ca_cert_path is not None:
             tls_args = ["--cacert", self._ca_cert_path]
@@ -244,6 +247,7 @@ class DockerESAdapter:
         return http_status, parsed
 
     def health(self, node: Literal["eval-es", "sandbox-es"]) -> bool:
+        """Return True iff target ES node reports cluster health `green` or `yellow`."""
         try:
             status, body = self._exec_curl(node, _ROLE_READ, "GET", "/_cluster/health")
         except WorkbenchError:
@@ -259,6 +263,7 @@ class DockerESAdapter:
         *,
         verbose: bool = False,
     ) -> dict[str, Any]:
+        """Run `POST /_ingest/pipeline/_simulate` on `node` using `l15-read` or `l15-g5-sim`."""
         if role not in (_ROLE_READ, _ROLE_G5_SIM):
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -284,6 +289,7 @@ class DockerESAdapter:
         pipeline: dict[str, Any],
         docs: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        """Run ES 9.x G5 `POST /_ingest/{index}/_simulate` with `pipeline_substitutions`."""
         if node != "eval-es" or role != _ROLE_G5_SIM:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -348,6 +354,7 @@ class DockerESAdapter:
         role: str,
         index: str,
     ) -> int:
+        """Query `GET /{index}/_count` on `eval-es` to verify zero documents leaked during G5."""
         if node != "eval-es" or role != _ROLE_G5_SIM:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -376,6 +383,7 @@ class DockerESAdapter:
         role: str,
         pipeline_id: str,
     ) -> dict[str, Any]:
+        """Fetch an ingest pipeline definition from `node` and unwrap its top-level envelope."""
         if not _PIPELINE_ID_RE.fullmatch(pipeline_id):
             raise WorkbenchError(
                 ReasonCode.ES_ERROR,
@@ -395,6 +403,7 @@ class DockerESAdapter:
         pipeline_id: str,
         body: dict[str, Any],
     ) -> dict[str, Any]:
+        """Write an ingest pipeline strictly on `sandbox-es` under the `l15-c9` role."""
         if node != "sandbox-es" or role != _ROLE_C9:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,

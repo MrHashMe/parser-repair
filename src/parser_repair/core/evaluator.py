@@ -1,12 +1,13 @@
 """Layer 4 paired C4 vs. B1 v1 benchmark evaluator, cluster bootstrap & MDE engine.
 
 Executes all benchmark cases in deterministic seeded order across primary arms
-(`c4`, `b1_v1`) and optional dev ablations (`c4_no_c3`, `c4_no_retry`), persists
-schema-valid `RunRecord v1` entries (boolean/numeric metrics only) through the
-SQLite transactional outbox, projects flat `runs.csv` (with string `adapter_mode`
-and `rsigma_mode`), and computes 10,000-replicate package-cluster bootstrap 95%
-CIs, exact Wilson intervals, 80%-power MDE, symmetric Negative verdict, failure
-taxonomy, and 3-axis Pareto frontier summary (`eval_summary.json`).
+(`c4`, `b1_v1`) and optional dev ablations (`c4_no_c3`, `c4_no_retry`) by
+delegating every arm execution directly to `RepairWorker.run_benchmark_arm_job`
+(`EVAL -> WRK`), persists schema-valid `RunRecord v1` entries (boolean/numeric
+metrics only) through the SQLite transactional outbox, projects flat `runs.csv`,
+and computes 10,000-replicate package-cluster bootstrap 95% CIs, exact Wilson
+intervals, 80%-power MDE, symmetric ADR-033 verdicts, failure taxonomy, and
+3-axis Pareto frontier summary (`eval_summary.json`).
 """
 
 from __future__ import annotations
@@ -18,40 +19,26 @@ import logging
 import math
 import random
 import statistics
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from parser_repair import ZERO_SHA256_PREFIXED
-from parser_repair.adapters.base import ESAdapter, LLMAdapter, LLMCompletionResult
+from parser_repair.adapters.base import ESAdapter, LLMAdapter
 from parser_repair.config import WorkbenchConfig
-from parser_repair.core.b1_baseline import run_b1_search
 from parser_repair.core.c2_store import CaseBundle
-from parser_repair.core.c3_localizer import localize_suspects
-from parser_repair.core.c4_adapter import C4CallOutcome, invoke_c4
-from parser_repair.core.c5_linter import C5LintResult, lint_raw_reply
 from parser_repair.core.c6_c7_gates import (
     GateEvalResult,
     compute_bundle_sha256,
-    evaluate_candidate,
     resolve_environment_sha256,
 )
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
-from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
-from parser_repair.core.repair_case import build_and_check_budget
+from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.rsigma_runner import RSigmaRunner
-from parser_repair.core.schemas import (
-    SchemaRegistry,
-    sha256_prefixed,
-    strip_es_pipeline_timestamps,
-    utc_now_iso,
-)
-from parser_repair.core.worker import OfflineTokenizerAdapter
-from parser_repair.errors import ReasonCode, WorkbenchError
+from parser_repair.core.schemas import SchemaRegistry, utc_now_iso
+from parser_repair.core.worker import BenchmarkArmResult, RepairWorker
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +116,7 @@ class WilsonCI:
 
 
 def _bootstrap_ci_to_dict(ci: BootstrapCI) -> dict[str, Any]:
+    """Serialize a `BootstrapCI` dataclass to a plain JSON-safe dictionary."""
     return {
         "point": ci.point,
         "ci_lo": ci.ci_lo,
@@ -140,6 +128,7 @@ def _bootstrap_ci_to_dict(ci: BootstrapCI) -> dict[str, Any]:
 
 
 def _wilson_ci_to_dict(ci: WilsonCI | None) -> dict[str, Any] | None:
+    """Serialize an optional `WilsonCI` dataclass to a plain JSON-safe dictionary."""
     if ci is None:
         return None
     return {
@@ -241,6 +230,7 @@ def wilson_ci(k: int, n: int, *, confidence: float = 0.95) -> WilsonCI:
 
 
 def _percentile(sorted_vals: list[float], q: float) -> float:
+    """Compute linear-interpolated quantile `q` in `[0, 1]` over sorted floats."""
     if not sorted_vals:
         return 0.0
     if len(sorted_vals) == 1:
@@ -507,6 +497,7 @@ def write_eval_summary_json(summary: PairedEvalSummary, output_path: Path) -> Pa
 
 
 def _load_model_profile(config: WorkbenchConfig) -> dict[str, Any]:
+    """Load the configured model profile from `configs/model.lock.json` or fallback defaults."""
     if config.model_lock_path.is_file():
         data = json.loads(config.model_lock_path.read_text(encoding="utf-8"))
         profiles = data.get("profiles", {}) if isinstance(data, dict) else {}
@@ -583,6 +574,7 @@ def _classify_failure_category(
     c5_failed: bool,
     reason_code: str | None,
 ) -> str:
+    """Classify a single arm execution into a mutually exclusive taxonomy bucket."""
     if outcome == "passed":
         return "passed"
     if outcome == "abstained":
@@ -606,492 +598,17 @@ def _classify_failure_category(
     return "gates_failed"
 
 
-def _seed_adapter_for_case(es_adapter: ESAdapter, bundle: CaseBundle, base_pipeline_body: dict[str, Any]) -> None:
-    """Seed mock ES adapter with per-case pipeline & index mapping when running Tier-1 simulator."""
-    seed_fn = getattr(es_adapter, "seed_pipeline", None)
-    if callable(seed_fn):
-        seed_fn("eval-es", bundle.base_pipeline, base_pipeline_body)
-        seed_fn("sandbox-es", bundle.base_pipeline, base_pipeline_body)
-    map_fn = getattr(es_adapter, "set_index_mapping", None)
-    if callable(map_fn) and bundle.index_mapping:
-        map_fn(bundle.index_name, bundle.index_mapping)
-
-
-def _execute_single_arm(
+def _project_arm_row(
     *,
     run_order: int,
     arm: str,
+    method: Literal["c4", "b1_v1"],
     bundle: CaseBundle,
-    base_pipeline_body: dict[str, Any],
-    es_adapter: ESAdapter,
-    es_read: ESReadClient,
-    llm: LLMAdapter,
-    rsigma: RSigmaRunner,
-    db: Database,
-    cas: CASStore,
-    outbox: OutboxWriter,
-    schemas: SchemaRegistry,
-    config: WorkbenchConfig,
-    model_profile: dict[str, Any],
-    system_prompt: str,
-    commit_sha: str,
-    env_sha256: str,
-    bundle_sha256: str,
+    result: BenchmarkArmResult,
+    seed: int,
 ) -> dict[str, Any]:
-    """Execute one benchmark arm (`c4`, `b1_v1`, `c4_no_c3`, `c4_no_retry`) for one case."""
-    method: Literal["c4", "b1_v1"] = "b1_v1" if arm == "b1_v1" else "c4"
-    slug = bundle.slug or bundle.case_id
-    job_id = f"bench-{arm}-{slug}-{run_order:02d}"
-
-    t_job_start = time.perf_counter()
-    c2_start = time.perf_counter()
-    _seed_adapter_for_case(es_adapter, bundle, base_pipeline_body)
-    cleaned_base = strip_es_pipeline_timestamps(base_pipeline_body)
-    cas.put_json(cleaned_base)
-    c2_ms = round((time.perf_counter() - c2_start) * 1000.0, 3)
-
-    db.enqueue_job(
-        job_id=job_id,
-        stream=bundle.stream,
-        case_id=bundle.case_id,
-        method=method,
-        mode="benchmark",
-    )
-    db.transition_job(job_id, "queued", "running")
-
-    # Localization (C3) — disabled for `c4_no_c3` ablation (blind /processors/0 guess)
-    if arm == "c4_no_c3":
-        suspects: list[dict[str, Any]] = [
-            {"rank": 1, "pointer": "/processors/0", "divergence_kind": "pipeline_error"}
-        ]
-        hints: list[str] = []
-        c3_ms = 0.0
-    else:
-        raw_crit = bundle.oracle.get("critical_fields") if isinstance(bundle.oracle, dict) else None
-        crit_fields = [str(f) for f in raw_crit] if isinstance(raw_crit, list) else None
-        loc = localize_suspects(
-            pipeline=cleaned_base,
-            shown_failing=bundle.shown_failing,
-            es_read=es_read,
-            critical_fields=crit_fields,
-        )
-        suspects = loc.suspects
-        hints = loc.hints
-        c3_ms = loc.elapsed_ms
-
-    max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
-    c4_prefill_ms: float | None = None
-    c4_decode_ms: float | None = None
-    c5_ms = 0.0
-    c6_sim_ms: float | None = None
-    c6_g5_ms: float | None = None
-    c6_rsigma_ms: float | None = None
-    prompt_tokens = 0
-    completion_tokens = 0
-    total_tokens = 0
-    attempts_used = 0
-    b1_evals_used = 0
-
-    outcome = "gates_failed"
-    final_job_state = "gates_failed"
-    reason_code: str | None = None
-    c5_failed = False
-    gate_res: GateEvalResult | None = None
-    rsigma_is_mock = True
-    cas_digests: list[str] = []
-    model_sha_used: str | None = (
-        str(model_profile.get("model_sha256")) if method == "c4" else None
-    )
-
-    try:
-        if method == "b1_v1":
-            built = build_and_check_budget(
-                job_id=job_id,
-                bundle=bundle,
-                base_pipeline_body=cleaned_base,
-                suspects=suspects,
-                hints=hints,
-                system_prompt_text=system_prompt,
-                llm=OfflineTokenizerAdapter(),
-                max_input_tokens=max_input_tokens,
-                schemas=schemas,
-                cas=cas,
-                config=config,
-                raise_on_exceeded=False,
-            )
-            cas_digests.append(built.repair_case_sha256)
-            attempts_used = 1
-            db.charge_attempt(job_id, 1)
-
-            b1_res = run_b1_search(
-                job_id=job_id,
-                attempt_no=1,
-                bundle=bundle,
-                repair_case=built.repair_case,
-                base_pipeline_body=cleaned_base,
-                es_read=es_read,
-                rsigma=rsigma,
-                schemas=schemas,
-                cas=cas,
-                config=config,
-                max_evals=200,
-                deadline_monotonic=time.monotonic() + float(config.job_budget_s),
-            )
-            b1_evals_used = b1_res.evaluations_used
-            c5_ms = b1_res.elapsed_ms
-            lint_res: C5LintResult = b1_res.lint_result
-
-            if lint_res.ok and lint_res.proposal is not None and lint_res.proposal_sha256 is not None:
-                cas_digests.append(lint_res.proposal_sha256)
-                db.record_proposal(lint_res.proposal_sha256, job_id, 1)
-                if lint_res.proposal.get("kind") == "abstain":
-                    outcome = "abstained"
-                    final_job_state = "abstained"
-                elif (
-                    lint_res.candidate_pipelines is not None
-                    and lint_res.candidate_sha256 is not None
-                ):
-                    cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-                    gate_res = evaluate_candidate(
-                        job_id=job_id,
-                        attempt_no=1,
-                        method="b1_v1",
-                        scope="held_out",
-                        bundle=bundle,
-                        proposal=lint_res.proposal,
-                        proposal_sha256=lint_res.proposal_sha256,
-                        candidate_pipeline=cand_pipe,
-                        candidate_sha256=lint_res.candidate_sha256,
-                        es_read=es_read,
-                        rsigma=rsigma,
-                        schemas=schemas,
-                        cas=cas,
-                        config=config,
-                        model_sha256=None,
-                        prompt_sha256=None,
-                        environment_sha256=env_sha256,
-                        bundle_sha256=bundle_sha256,
-                    )
-                    rsigma_is_mock = gate_res.rsigma_is_mock
-                    c6_sim_ms = gate_res.timings_ms["c6_sim_ms"]
-                    c6_g5_ms = gate_res.timings_ms["c6_g5_ms"]
-                    c6_rsigma_ms = gate_res.timings_ms["c6_rsigma_ms"]
-                    cas_digests.extend([gate_res.replay_report_sha256, gate_res.gate_report_sha256])
-                    if gate_res.inconclusive:
-                        outcome = "failed"
-                        final_job_state = "failed"
-                        reason_code = ReasonCode.INCONCLUSIVE.value
-                    elif gate_res.overall_pass and gate_res.receipt_sha256 is not None:
-                        cas_digests.append(gate_res.receipt_sha256)
-                        db.record_receipt(gate_res.receipt_sha256, lint_res.proposal_sha256)
-                        outcome = "passed"
-                        final_job_state = "awaiting_review"
-                    else:
-                        outcome = "gates_failed"
-                        final_job_state = "gates_failed"
-                        if gate_res.redos_timed_out:
-                            reason_code = ReasonCode.REDOS_RISK.value
-            else:
-                c5_failed = True
-                outcome = "gates_failed"
-                final_job_state = "gates_failed"
-                if lint_res.rejection is not None:
-                    reason_code = str(lint_res.rejection.get("reason_code") or "") or None
-        else:
-            max_attempts = 1 if arm == "c4_no_retry" else 3
-            prior_feedback: list[tuple[str, str]] | None = None
-            tot_prefill = 0.0
-            tot_decode = 0.0
-            winning_candidate: (
-                tuple[int, dict[str, Any], str, dict[str, Any], str, str, str] | None
-            ) = None
-
-            for attempt_no in range(1, max_attempts + 1):
-                built = build_and_check_budget(
-                    job_id=job_id,
-                    bundle=bundle,
-                    base_pipeline_body=cleaned_base,
-                    suspects=suspects,
-                    hints=hints,
-                    system_prompt_text=system_prompt,
-                    llm=llm,
-                    max_input_tokens=max_input_tokens,
-                    schemas=schemas,
-                    cas=cas,
-                    config=config,
-                    attempt_feedback=prior_feedback,
-                    attempt_no=attempt_no,
-                )
-                cas_digests.append(built.repair_case_sha256)
-                attempts_used = attempt_no
-                db.charge_attempt(job_id, attempt_no)
-
-                try:
-                    c4_out = invoke_c4(
-                        repair_case=built.repair_case,
-                        attempt_no=attempt_no,
-                        prior_feedback=prior_feedback,
-                        llm=llm,
-                        schemas=schemas,
-                        config=config,
-                        model_profile=model_profile,
-                    )
-                except WorkbenchError as exc:
-                    if exc.reason_code != ReasonCode.OVERSIZE:
-                        raise
-                    sentinel_bytes = b"X" * 8193
-                    req_digest = str(
-                        exc.context.get("request_digest")
-                        or sha256_prefixed(built.rendered_user_prompt.encode("utf-8"))
-                    )
-                    c4_out = C4CallOutcome(
-                        raw_bytes=sentinel_bytes,
-                        request_digest=req_digest,
-                        model_id=str(
-                            exc.context.get("model_id")
-                            or model_profile.get("model_id", "unknown")
-                        ),
-                        model_sha256=str(
-                            exc.context.get("model_sha256")
-                            or model_profile.get("model_sha256", ZERO_SHA256_PREFIXED)
-                        ),
-                        prompt_sha256=str(
-                            exc.context.get("prompt_sha256")
-                            or sha256_prefixed(system_prompt.encode("utf-8"))
-                        ),
-                        completion=LLMCompletionResult(
-                            raw_bytes=sentinel_bytes,
-                            prefill_ms=0.0,
-                            decode_ms=0.0,
-                            prompt_tokens=built.input_tokens,
-                            completion_tokens=0,
-                            total_tokens=built.input_tokens,
-                            finish_reason="length",
-                            tokens_per_second=0.0,
-                        ),
-                    )
-
-                model_sha_used = c4_out.model_sha256
-                tot_prefill += c4_out.completion.prefill_ms
-                tot_decode += c4_out.completion.decode_ms
-                c4_prefill_ms = round(tot_prefill, 3)
-                c4_decode_ms = round(tot_decode, 3)
-                prompt_tokens += c4_out.completion.prompt_tokens
-                completion_tokens += c4_out.completion.completion_tokens
-                total_tokens += c4_out.completion.total_tokens
-
-                t_c5 = time.perf_counter()
-                lint_res = lint_raw_reply(
-                    c4_out.raw_bytes,
-                    job_id=job_id,
-                    case_id=bundle.case_id,
-                    attempt=attempt_no,
-                    producer="C4 Proposer",
-                    repairer="c4",
-                    model_id=c4_out.model_id,
-                    request_digest=c4_out.request_digest,
-                    base_pipelines={bundle.base_pipeline: cleaned_base},
-                    schemas=schemas,
-                    cas=cas,
-                )
-                c5_ms += round((time.perf_counter() - t_c5) * 1000.0, 3)
-
-                if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
-                    c5_failed = True
-                    if lint_res.rejection_sha256 is not None:
-                        cas_digests.append(lint_res.rejection_sha256)
-                    if lint_res.rejection is not None:
-                        reason_code = str(lint_res.rejection.get("reason_code") or "") or None
-                    prior_feedback = list(lint_res.retry_feedback)
-                    continue
-
-                cas_digests.append(lint_res.proposal_sha256)
-                db.record_proposal(lint_res.proposal_sha256, job_id, attempt_no)
-
-                if lint_res.proposal.get("kind") == "abstain":
-                    outcome = "abstained"
-                    final_job_state = "abstained"
-                    reason_code = None
-                    break
-
-                if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
-                    outcome = "gates_failed"
-                    final_job_state = "gates_failed"
-                    continue
-
-                cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-                # Strictly evaluate search_pass inside the retry loop (zero held-out leakage!).
-                search_gate = evaluate_candidate(
-                    job_id=job_id,
-                    attempt_no=attempt_no,
-                    method="c4",
-                    scope="search_pass",
-                    bundle=bundle,
-                    proposal=lint_res.proposal,
-                    proposal_sha256=lint_res.proposal_sha256,
-                    candidate_pipeline=cand_pipe,
-                    candidate_sha256=lint_res.candidate_sha256,
-                    es_read=es_read,
-                    rsigma=rsigma,
-                    schemas=schemas,
-                    cas=cas,
-                    config=config,
-                    model_sha256=c4_out.model_sha256,
-                    prompt_sha256=c4_out.prompt_sha256,
-                    environment_sha256=env_sha256,
-                    bundle_sha256=bundle_sha256,
-                )
-                gate_res = search_gate
-                rsigma_is_mock = search_gate.rsigma_is_mock
-                c6_sim_ms = round((c6_sim_ms or 0.0) + float(search_gate.timings_ms["c6_sim_ms"]), 3)
-                c6_g5_ms = round((c6_g5_ms or 0.0) + float(search_gate.timings_ms["c6_g5_ms"]), 3)
-                c6_rsigma_ms = round(
-                    (c6_rsigma_ms or 0.0) + float(search_gate.timings_ms["c6_rsigma_ms"]),
-                    3,
-                )
-                cas_digests.extend(
-                    [search_gate.replay_report_sha256, search_gate.gate_report_sha256]
-                )
-
-                if search_gate.inconclusive:
-                    outcome = "failed"
-                    final_job_state = "failed"
-                    reason_code = ReasonCode.INCONCLUSIVE.value
-                    break
-                if search_gate.overall_pass:
-                    winning_candidate = (
-                        attempt_no,
-                        lint_res.proposal,
-                        lint_res.proposal_sha256,
-                        cand_pipe,
-                        lint_res.candidate_sha256,
-                        c4_out.model_sha256,
-                        c4_out.prompt_sha256,
-                    )
-                    break
-
-                outcome = "gates_failed"
-                final_job_state = "gates_failed"
-                if search_gate.redos_timed_out:
-                    reason_code = ReasonCode.REDOS_RISK.value
-                    prior_feedback = [(ReasonCode.REDOS_RISK.value, "/ops/0")]
-                else:
-                    failed_gates = [
-                        (f"gate_{gk}_failed", f"/gates/{gk}")
-                        for gk, gval in search_gate.gate_report.get("gates", {}).items()
-                        if isinstance(gval, dict) and gval.get("status") == "False"
-                    ]
-                    prior_feedback = failed_gates or [(ReasonCode.SCHEMA_VIOLATION.value, "/ops")]
-
-            # Evaluate held_out ONCE on the search_pass winner (never retry on held-out failure!).
-            if winning_candidate is not None:
-                (
-                    win_attempt,
-                    win_proposal,
-                    win_proposal_sha,
-                    win_cand_pipe,
-                    win_cand_sha,
-                    win_model_sha,
-                    win_prompt_sha,
-                ) = winning_candidate
-                held_gate = evaluate_candidate(
-                    job_id=job_id,
-                    attempt_no=win_attempt,
-                    method="c4",
-                    scope="held_out",
-                    bundle=bundle,
-                    proposal=win_proposal,
-                    proposal_sha256=win_proposal_sha,
-                    candidate_pipeline=win_cand_pipe,
-                    candidate_sha256=win_cand_sha,
-                    es_read=es_read,
-                    rsigma=rsigma,
-                    schemas=schemas,
-                    cas=cas,
-                    config=config,
-                    model_sha256=win_model_sha,
-                    prompt_sha256=win_prompt_sha,
-                    environment_sha256=env_sha256,
-                    bundle_sha256=bundle_sha256,
-                )
-                gate_res = held_gate
-                rsigma_is_mock = held_gate.rsigma_is_mock
-                c6_sim_ms = round((c6_sim_ms or 0.0) + float(held_gate.timings_ms["c6_sim_ms"]), 3)
-                c6_g5_ms = round((c6_g5_ms or 0.0) + float(held_gate.timings_ms["c6_g5_ms"]), 3)
-                c6_rsigma_ms = round(
-                    (c6_rsigma_ms or 0.0) + float(held_gate.timings_ms["c6_rsigma_ms"]),
-                    3,
-                )
-                cas_digests.extend(
-                    [held_gate.replay_report_sha256, held_gate.gate_report_sha256]
-                )
-                if held_gate.inconclusive:
-                    outcome = "failed"
-                    final_job_state = "failed"
-                    reason_code = ReasonCode.INCONCLUSIVE.value
-                elif held_gate.overall_pass and held_gate.receipt_sha256 is not None:
-                    cas_digests.append(held_gate.receipt_sha256)
-                    db.record_receipt(held_gate.receipt_sha256, win_proposal_sha)
-                    outcome = "passed"
-                    final_job_state = "awaiting_review"
-                    reason_code = None
-                else:
-                    outcome = "gates_failed"
-                    final_job_state = "gates_failed"
-                    if held_gate.redos_timed_out:
-                        reason_code = ReasonCode.REDOS_RISK.value
-
-    except WorkbenchError as exc:
-        rc_sha = exc.context.get("repair_case_sha256")
-        if isinstance(rc_sha, str) and rc_sha:
-            cas_digests.append(rc_sha)
-        outcome = "failed"
-        final_job_state = "failed"
-        reason_code = exc.reason_code.value
-        logger.warning(
-            "Benchmark arm=%s case_id=%s failed with reason_code=%s",
-            arm,
-            bundle.case_id,
-            reason_code,
-        )
-
-    c5_ms_rounded = round(c5_ms, 3)
-    phase_sum = sum(
-        v
-        for v in (
-            c2_ms,
-            c3_ms,
-            c4_prefill_ms,
-            c4_decode_ms,
-            c5_ms_rounded,
-            c6_sim_ms,
-            c6_g5_ms,
-            c6_rsigma_ms,
-        )
-        if v is not None
-    )
-    total_ms = round(max((time.perf_counter() - t_job_start) * 1000.0, phase_sum), 3)
-
-    # Transition SQLite job cleanly (reason_code strictly NULL unless state == "failed")
-    job_rc = reason_code if final_job_state == "failed" else None
-    if final_job_state == "failed" and job_rc not in {
-        "dependency_error",
-        "interrupted",
-        "c4_timeout",
-        "job_budget",
-        "inconclusive",
-        "memory_ceiling",
-        "case_too_long",
-    }:
-        job_rc = ReasonCode.DEPENDENCY_ERROR.value
-
-    ttft_ms = c4_prefill_ms if c4_prefill_ms is not None else 0.0
-    itl_ms = (
-        round(c4_decode_ms / completion_tokens, 3)
-        if (c4_decode_ms is not None and completion_tokens > 0)
-        else 0.0
-    )
-
+    """Project a `RepairWorker` benchmark arm result into a flat `runs.csv` row dict."""
+    gate_res = result.gate_res
     gates = gate_res.gate_report.get("gates", {}) if gate_res is not None else {}
     g1_st = str(gates.get("g1", {}).get("status", "N/A"))
     g2_st = str(gates.get("g2", {}).get("status", "N/A"))
@@ -1101,78 +618,18 @@ def _execute_single_arm(
     g6_st = str(gates.get("g6", {}).get("status", "N/A"))
     field_f1 = gates.get("g2", {}).get("field_f1")
 
-    adapter_is_mock = bool(es_adapter.meta.is_mock or llm.meta.is_mock)
-    timings = empty_timings_ms(
-        total_ms=total_ms,
-        c2_ms=c2_ms,
-        c3_ms=c3_ms,
-        c4_prefill_ms=c4_prefill_ms,
-        c4_decode_ms=c4_decode_ms,
-        c5_ms=round(c5_ms, 3),
-        c6_sim_ms=c6_sim_ms,
-        c6_g5_ms=c6_g5_ms,
-        c6_rsigma_ms=c6_rsigma_ms,
-        c9_ms=None,
-    )
-    tokens_obj = (
-        {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
-        }
-        if method == "c4" and attempts_used > 0
-        else None
-    )
-
-    with db.write_tx() as conn:
-        db.transition_job(job_id, "running", final_job_state, job_rc, conn=conn)
-        outbox.append_in_tx(
-            conn,
-            {
-                "job_id": job_id,
-                "producer": "Evaluator",
-                "step": f"benchmark_{arm}",
-                "commit_sha": commit_sha,
-                "bundle_sha256": bundle_sha256,
-                "environment_sha256": env_sha256,
-                "model_sha256": model_sha_used,
-                "method": method,
-                "mode": "benchmark",
-                "seed": config.global_seed,
-                "outcome": outcome,
-                "raised_by": None,
-                "reason_code": reason_code,
-                "cas_digests": list(dict.fromkeys(cas_digests)),
-                "tokens": tokens_obj,
-                "timings_ms": timings,
-                # Strictly boolean / numeric / null values in RunRecord v1.metrics!
-                "metrics": {
-                    "adapter_is_mock": adapter_is_mock,
-                    "rsigma_is_mock": bool(rsigma_is_mock),
-                    "overall_pass": outcome == "passed",
-                    "abstained": outcome == "abstained",
-                    "attempts_used": attempts_used,
-                    "b1_evals_used": b1_evals_used,
-                    "field_f1": float(field_f1) if isinstance(field_f1, (int, float)) else None,
-                    "ttft_ms": ttft_ms,
-                    "itl_ms": itl_ms,
-                },
-            },
-        )
-    outbox.flush_pending()
-
     failure_cat = _classify_failure_category(
-        outcome=outcome,
+        outcome=result.outcome,
         gate_res=gate_res,
-        c5_failed=c5_failed,
-        reason_code=reason_code,
+        c5_failed=result.c5_failed,
+        reason_code=result.reason_code,
     )
     g6_rejected = 1 if (gate_res is not None and g6_st == "False") else 0
-    audit_rejected = g6_rejected
+    slug = bundle.slug or bundle.case_id
 
     return {
         "run_order": run_order,
-        "job_id": job_id,
+        "job_id": result.job.job_id,
         "case_id": bundle.case_id,
         "slug": slug,
         "family": bundle.family or bundle.stream,
@@ -1181,19 +638,19 @@ def _execute_single_arm(
         "arm": arm,
         "method": method,
         "mode": "benchmark",
-        "seed": config.global_seed,
-        "adapter_mode": "mock" if adapter_is_mock else "live",
-        "rsigma_mode": "mock" if rsigma_is_mock else "live",
-        "outcome": outcome,
-        "passed": 1 if outcome == "passed" else 0,
-        "abstained": 1 if outcome == "abstained" else 0,
-        "audit_rejected": audit_rejected,
+        "seed": seed,
+        "adapter_mode": "mock" if result.adapter_is_mock else "live",
+        "rsigma_mode": "mock" if result.rsigma_is_mock else "live",
+        "outcome": result.outcome,
+        "passed": 1 if result.outcome == "passed" else 0,
+        "abstained": 1 if result.outcome == "abstained" else 0,
+        "audit_rejected": g6_rejected,
         "g6_rejected": g6_rejected,
         "human_audit_rejected": None,
         "failure_category": failure_cat,
-        "reason_code": reason_code or "",
-        "attempts_used": attempts_used,
-        "b1_evals_used": b1_evals_used,
+        "reason_code": result.reason_code or "",
+        "attempts_used": result.attempts_used,
+        "b1_evals_used": result.b1_evals_used,
         "g1_status": g1_st,
         "g2_status": g2_st,
         "g3_status": g3_st,
@@ -1201,117 +658,92 @@ def _execute_single_arm(
         "g5_status": g5_st,
         "g6_status": g6_st,
         "field_f1": "" if field_f1 is None else field_f1,
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": total_tokens,
-        "ttft_ms": ttft_ms,
-        "itl_ms": itl_ms,
-        "c2_ms": c2_ms,
-        "c3_ms": c3_ms,
-        "c4_prefill_ms": "" if c4_prefill_ms is None else c4_prefill_ms,
-        "c4_decode_ms": "" if c4_decode_ms is None else c4_decode_ms,
-        "c5_ms": round(c5_ms, 3),
-        "c6_sim_ms": "" if c6_sim_ms is None else c6_sim_ms,
-        "c6_g5_ms": "" if c6_g5_ms is None else c6_g5_ms,
-        "c6_rsigma_ms": "" if c6_rsigma_ms is None else c6_rsigma_ms,
+        "prompt_tokens": result.prompt_tokens,
+        "completion_tokens": result.completion_tokens,
+        "total_tokens": result.total_tokens,
+        "ttft_ms": result.ttft_ms,
+        "itl_ms": result.itl_ms,
+        "c2_ms": result.c2_ms,
+        "c3_ms": result.c3_ms,
+        "c4_prefill_ms": "" if result.c4_prefill_ms is None else result.c4_prefill_ms,
+        "c4_decode_ms": "" if result.c4_decode_ms is None else result.c4_decode_ms,
+        "c5_ms": result.c5_ms,
+        "c6_sim_ms": "" if result.c6_sim_ms is None else result.c6_sim_ms,
+        "c6_g5_ms": "" if result.c6_g5_ms is None else result.c6_g5_ms,
+        "c6_rsigma_ms": "" if result.c6_rsigma_ms is None else result.c6_rsigma_ms,
         "c9_ms": "",
-        "total_ms": total_ms,
+        "total_ms": result.total_ms,
     }
 
 
+def _build_arm_workers(
+    *,
+    arms: Sequence[str],
+    config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    es_adapter: ESAdapter,
+    es_read: ESReadClient,
+    llm: LLMAdapter,
+    rsigma: RSigmaRunner,
+) -> dict[str, RepairWorker]:
+    """Construct `RepairWorker` instances with exact per-arm ablation switches (`EVAL -> WRK`)."""
+    workers: dict[str, RepairWorker] = {}
+    for arm in arms:
+        workers[arm] = RepairWorker(
+            config=config,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            es_adapter=es_adapter,
+            es_read=es_read,
+            llm=llm,
+            rsigma=rsigma,
+            ablation_disable_c3=(arm == "c4_no_c3"),
+            ablation_disable_retry=(arm == "c4_no_retry"),
+        )
+    return workers
+
+
 def _write_runs_csv(rows: list[dict[str, Any]], output_csv: Path) -> None:
+    """Write flat `runs.csv` matching `RUNS_CSV_COLUMNS` exactly."""
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     with output_csv.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(RUNS_CSV_COLUMNS))
         writer.writeheader()
         for row in rows:
             writer.writerow(
-                {col: ("" if row.get(col) is None else row.get(col, "")) for col in RUNS_CSV_COLUMNS}
+                {
+                    col: ("" if row.get(col) is None else row.get(col, ""))
+                    for col in RUNS_CSV_COLUMNS
+                }
             )
 
 
-def run_paired_benchmark(
+def _aggregate_paired_stats(
+    all_rows: list[dict[str, Any]],
     *,
-    cases_dir: Path,
-    config: WorkbenchConfig,
-    es_adapter: ESAdapter,
-    llm: LLMAdapter,
-    rsigma: RSigmaRunner,
-    output_csv: Path,
-    include_ablations: bool = True,
-    summary_json: Path | None = None,
-    require_min_cases: int = 30,
-    check_set_gain: float | None = None,
-) -> PairedEvalSummary:
-    """Execute paired C4 vs. B1 v1 benchmark (plus optional ablations) across all cases."""
-    config.ensure_var_dirs()
-    schemas = SchemaRegistry(config.specs_dir)
-    db = Database(config.db_path, config.schema_sql_path)
-    db.init_schema()
-    cas = CASStore(config.cas_dir)
-    outbox = OutboxWriter(
-        db=db,
-        records_path=config.records_path,
-        lock_path=config.outbox_lock_path,
-        schemas=schemas,
-    )
-    es_read = ESReadClient(es_adapter)
-    model_profile = _load_model_profile(config)
-    system_prompt = (
-        config.prompt_path.read_text(encoding="utf-8")
-        if config.prompt_path.is_file()
-        else "Return strictly valid C4RawReply v1 JSON."
-    )
-    commit_sha = config.resolve_commit_sha()
-    env_sha256 = resolve_environment_sha256(config)
-    bundle_sha256 = compute_bundle_sha256(config, schemas)
-
-    loaded_cases = _load_benchmark_cases(cases_dir, seed=config.global_seed)
-    arms: list[str] = ["c4", "b1_v1"]
-    if include_ablations:
-        arms.extend(["c4_no_c3", "c4_no_retry"])
-
-    all_rows: list[dict[str, Any]] = []
-    run_counter = 0
-
-    for _raw_case, bundle in loaded_cases:
-        base_body = bundle.base_pipeline_body
-        if not isinstance(base_body, dict):
-            continue
-        for arm in arms:
-            run_counter += 1
-            row = _execute_single_arm(
-                run_order=run_counter,
-                arm=arm,
-                bundle=bundle,
-                base_pipeline_body=base_body,
-                es_adapter=es_adapter,
-                es_read=es_read,
-                llm=llm,
-                rsigma=rsigma,
-                db=db,
-                cas=cas,
-                outbox=outbox,
-                schemas=schemas,
-                config=config,
-                model_profile=model_profile,
-                system_prompt=system_prompt,
-                commit_sha=commit_sha,
-                env_sha256=env_sha256,
-                bundle_sha256=bundle_sha256,
-            )
-            all_rows.append(row)
-
-    _write_runs_csv(all_rows, output_csv)
-
-    # Aggregate paired C4 vs B1 v1 statistics clustered by family
+    seed: int,
+) -> tuple[
+    BootstrapCI,
+    BootstrapCI,
+    BootstrapCI,
+    WilsonCI,
+    WilsonCI,
+    int,
+    dict[str, int | float],
+    dict[str, int | float],
+]:
+    """Compute paired C4 vs B1 v1 cluster bootstrap CIs, Wilson CIs, McNemar, and sign test."""
     c4_rows = {str(r["case_id"]): r for r in all_rows if r["arm"] == "c4"}
     b1_rows = {str(r["case_id"]): r for r in all_rows if r["arm"] == "b1_v1"}
 
     c4_by_cluster: dict[str, list[float]] = {}
     b1_by_cluster: dict[str, list[float]] = {}
     diff_by_cluster: dict[str, list[float]] = {}
-
     c4_paired_vals: list[int] = []
     b1_paired_vals: list[int] = []
     c4_pass_count = 0
@@ -1335,41 +767,32 @@ def run_paired_benchmark(
         b1_pass_count += int(r_b1["passed"])
         paired_case_count += 1
 
-    c4_ci = cluster_bootstrap_ci(c4_by_cluster, n_reps=10000, seed=config.global_seed)
-    b1_ci = cluster_bootstrap_ci(b1_by_cluster, n_reps=10000, seed=config.global_seed)
-    gain_ci = cluster_bootstrap_ci(diff_by_cluster, n_reps=10000, seed=config.global_seed)
+    c4_ci = cluster_bootstrap_ci(c4_by_cluster, n_reps=10000, seed=seed)
+    b1_ci = cluster_bootstrap_ci(b1_by_cluster, n_reps=10000, seed=seed)
+    gain_ci = cluster_bootstrap_ci(diff_by_cluster, n_reps=10000, seed=seed)
     c4_wil = wilson_ci(c4_pass_count, paired_case_count)
     b1_wil = wilson_ci(b1_pass_count, paired_case_count)
-    mde_80, mde_80_unclamped, mde_80_reachable = compute_mde_80_details(
-        paired_case_count,
-        b1_ci.point,
-    )
-    verdict = symmetric_verdict(
-        c4_ci,
-        gain_ci,
-        require_min_cases=require_min_cases,
-        check_set_gain=check_set_gain,
-    )
-    verdict_reason = symmetric_verdict_reason(
-        c4_ci,
-        gain_ci,
-        require_min_cases=require_min_cases,
-        check_set_gain=check_set_gain,
-    )
-    directional_smoke_verdict = symmetric_verdict(
-        c4_ci,
-        gain_ci,
-        require_min_cases=1,
-        check_set_gain=check_set_gain,
-    )
     mcnemar_res = mcnemar_exact_test(c4_paired_vals, b1_paired_vals)
     sign_res = cluster_sign_test(diff_by_cluster)
+    return (c4_ci, b1_ci, gain_ci, c4_wil, b1_wil, paired_case_count, mcnemar_res, sign_res)
 
-    # 10,000-rep cluster-bootstrap CIs, failure taxonomy & 3-axis Pareto frontier across all arms
-    arm_bootstrap_cis: dict[str, BootstrapCI] = {
-        "c4": c4_ci,
-        "b1_v1": b1_ci,
-    }
+
+def _build_arm_summaries(
+    *,
+    arms: Sequence[str],
+    all_rows: list[dict[str, Any]],
+    c4_ci: BootstrapCI,
+    b1_ci: BootstrapCI,
+    seed: int,
+) -> tuple[
+    dict[str, BootstrapCI],
+    dict[str, dict[str, int]],
+    list[dict[str, Any]],
+    dict[str, dict[str, Any]],
+    int,
+]:
+    """Compute per-arm 10k bootstrap CIs, failure taxonomy, Pareto frontier, and G6 counts."""
+    arm_bootstrap_cis: dict[str, BootstrapCI] = {"c4": c4_ci, "b1_v1": b1_ci}
     failure_taxonomy: dict[str, dict[str, int]] = {}
     pareto_summary: list[dict[str, Any]] = []
     ablation_summary: dict[str, dict[str, Any]] = {}
@@ -1386,7 +809,7 @@ def run_paired_benchmark(
             arm_bootstrap_cis[arm] = cluster_bootstrap_ci(
                 arm_by_cluster,
                 n_reps=10000,
-                seed=config.global_seed,
+                seed=seed,
             )
         arm_ci = arm_bootstrap_cis[arm]
 
@@ -1431,6 +854,152 @@ def run_paired_benchmark(
         }
         pareto_summary.append(pareto_entry)
         ablation_summary[arm] = pareto_entry
+
+    return (
+        arm_bootstrap_cis,
+        failure_taxonomy,
+        pareto_summary,
+        ablation_summary,
+        total_g6_rejected,
+    )
+
+
+def run_paired_benchmark(
+    *,
+    cases_dir: Path,
+    config: WorkbenchConfig,
+    es_adapter: ESAdapter,
+    llm: LLMAdapter,
+    rsigma: RSigmaRunner,
+    output_csv: Path,
+    include_ablations: bool = True,
+    summary_json: Path | None = None,
+    require_min_cases: int = 30,
+    check_set_gain: float | None = None,
+) -> PairedEvalSummary:
+    """Execute paired C4 vs. B1 v1 benchmark (plus optional ablations) via `RepairWorker`."""
+    config.ensure_var_dirs()
+    schemas = SchemaRegistry(config.specs_dir)
+    db = Database(config.db_path, config.schema_sql_path)
+    db.init_schema()
+    cas = CASStore(config.cas_dir)
+    outbox = OutboxWriter(
+        db=db,
+        records_path=config.records_path,
+        lock_path=config.outbox_lock_path,
+        schemas=schemas,
+    )
+    es_read = ESReadClient(es_adapter)
+    model_profile = _load_model_profile(config)
+    system_prompt = (
+        config.prompt_path.read_text(encoding="utf-8")
+        if config.prompt_path.is_file()
+        else "Return strictly valid C4RawReply v1 JSON."
+    )
+    env_sha256 = resolve_environment_sha256(config)
+    bundle_sha256 = compute_bundle_sha256(config, schemas)
+
+    loaded_cases = _load_benchmark_cases(cases_dir, seed=config.global_seed)
+    arms: list[str] = ["c4", "b1_v1"]
+    if include_ablations:
+        arms.extend(["c4_no_c3", "c4_no_retry"])
+
+    arm_workers = _build_arm_workers(
+        arms=arms,
+        config=config,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        es_adapter=es_adapter,
+        es_read=es_read,
+        llm=llm,
+        rsigma=rsigma,
+    )
+
+    all_rows: list[dict[str, Any]] = []
+    run_counter = 0
+
+    for _raw_case, bundle in loaded_cases:
+        base_body = bundle.base_pipeline_body
+        if not isinstance(base_body, dict):
+            continue
+        slug = bundle.slug or bundle.case_id
+        for arm in arms:
+            run_counter += 1
+            method: Literal["c4", "b1_v1"] = "b1_v1" if arm == "b1_v1" else "c4"
+            job_id = f"bench-{arm}-{slug}-{run_counter:02d}"
+            result = arm_workers[arm].run_benchmark_arm_job(
+                job_id=job_id,
+                arm=arm,
+                method=method,
+                bundle=bundle,
+                base_pipeline_body=base_body,
+                model_profile=model_profile,
+                system_prompt=system_prompt,
+                env_sha256=env_sha256,
+                bundle_sha256=bundle_sha256,
+            )
+            all_rows.append(
+                _project_arm_row(
+                    run_order=run_counter,
+                    arm=arm,
+                    method=method,
+                    bundle=bundle,
+                    result=result,
+                    seed=config.global_seed,
+                )
+            )
+
+    _write_runs_csv(all_rows, output_csv)
+
+    (
+        c4_ci,
+        b1_ci,
+        gain_ci,
+        c4_wil,
+        b1_wil,
+        paired_case_count,
+        mcnemar_res,
+        sign_res,
+    ) = _aggregate_paired_stats(all_rows, seed=config.global_seed)
+
+    mde_80, mde_80_unclamped, mde_80_reachable = compute_mde_80_details(
+        paired_case_count,
+        b1_ci.point,
+    )
+    verdict = symmetric_verdict(
+        c4_ci,
+        gain_ci,
+        require_min_cases=require_min_cases,
+        check_set_gain=check_set_gain,
+    )
+    verdict_reason = symmetric_verdict_reason(
+        c4_ci,
+        gain_ci,
+        require_min_cases=require_min_cases,
+        check_set_gain=check_set_gain,
+    )
+    directional_smoke_verdict = symmetric_verdict(
+        c4_ci,
+        gain_ci,
+        require_min_cases=1,
+        check_set_gain=check_set_gain,
+    )
+
+    (
+        arm_bootstrap_cis,
+        failure_taxonomy,
+        pareto_summary,
+        ablation_summary,
+        total_g6_rejected,
+    ) = _build_arm_summaries(
+        arms=arms,
+        all_rows=all_rows,
+        c4_ci=c4_ci,
+        b1_ci=b1_ci,
+        seed=config.global_seed,
+    )
 
     adapter_mode_str = "mock" if (es_adapter.meta.is_mock or llm.meta.is_mock) else "live"
     rsigma_mode_str = (

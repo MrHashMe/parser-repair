@@ -291,3 +291,36 @@ def test_encode_manual_patch_and_submit_oversize_and_ack_map(
         "cisco-asa": "logs-cisco_asa.log-default",
         "fortinet": "logs-fortinet.log-default",
     }
+
+
+def test_api_models_manual_patch_size_ceiling() -> None:
+    """CreateJobRequest and ReAttemptRequest enforce the 64 KiB UTF-8 manual_patch_json ceiling."""
+    from pydantic import ValidationError
+
+    from parser_repair.api.models import (
+        MAX_MANUAL_PATCH_BYTES,
+        CreateJobRequest,
+        ReAttemptRequest,
+    )
+
+    ok_str = "a" * MAX_MANUAL_PATCH_BYTES
+    req_ok = CreateJobRequest(
+        case_id="case-0123456789abcdef",
+        stream="cisco-asa",
+        method="manual",
+        manual_patch_json=ok_str,
+    )
+    assert req_ok.manual_patch_json == ok_str
+    re_ok = ReAttemptRequest(manual_patch_json=ok_str)
+    assert re_ok.manual_patch_json == ok_str
+
+    over_str = "a" * (MAX_MANUAL_PATCH_BYTES + 1)
+    with pytest.raises(ValidationError, match="manual_patch_json exceeds"):
+        CreateJobRequest(
+            case_id="case-0123456789abcdef",
+            stream="cisco-asa",
+            method="manual",
+            manual_patch_json=over_str,
+        )
+    with pytest.raises(ValidationError, match="manual_patch_json exceeds"):
+        ReAttemptRequest(manual_patch_json=over_str)

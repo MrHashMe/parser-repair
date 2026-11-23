@@ -466,10 +466,16 @@ def verify_submission(
     dep_audit_path = artifacts_dir / "dep_audit.json"
     if dep_audit_path.is_file():
         dep_audit = json.loads(dep_audit_path.read_text(encoding="utf-8"))
-        dep_ok = bool(dep_audit.get("ok"))
-        checks["dep_audit"] = {"ok": dep_ok}
+        trans_mismatches = dep_audit.get("transitive_lockfile_mismatches") or []
+        dep_ok = bool(dep_audit.get("ok")) and len(trans_mismatches) == 0
+        checks["dep_audit"] = {
+            "ok": dep_ok,
+            "audit_mode": dep_audit.get("audit_mode"),
+            "transitive_lockfile_pins_checked": dep_audit.get("transitive_lockfile_pins_checked"),
+            "transitive_lockfile_mismatches": len(trans_mismatches),
+        }
         if not dep_ok:
-            errors.append("artifacts/dep_audit.json reported policy errors")
+            errors.append("artifacts/dep_audit.json reported policy or transitive-lockfile errors")
     else:
         checks["dep_audit"] = {"ok": False, "missing": True}
         _record_missing("Missing artifacts/dep_audit.json")

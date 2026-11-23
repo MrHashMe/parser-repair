@@ -1,0 +1,61 @@
+# Complete 50-package transitive dependency closure lockfile rooted at `parser-repair`
+# (build-system + core + `api`, `viz`, `dev` extras; sorted alphabetically by PEP 503 name).
+#
+# Lockfile roles for deterministic offline reproducibility:
+# - `requirements.lock`            : 18 direct dev/full pins (core + API + viz + dev + build backend)
+# - `requirements-api.lock`        : 6 slim API runtime pins for `Dockerfile` (zero dev/viz/build bloat)
+# - `requirements-transitive.lock` : complete 50-package transitive closure matching `artifacts/sbom.cdx.json`
+#
+# Zero fabricated `--require-hashes` digests; wheel RECORD SHA-256 hashes are
+# captured authentically in `artifacts/sbom.cdx.json` via `tools/sbom_and_audit.py`.
+
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.12.0
+attrs==25.4.0
+certifi==2025.11.12
+charset-normalizer==3.4.4
+click==8.1.8
+colorama==0.4.6
+coverage==7.13.0
+fastapi==0.127.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.11
+iniconfig==2.3.0
+Jinja2==3.1.6
+jsonschema==4.23.0
+jsonschema-specifications==2025.9.1
+librt==0.7.4
+MarkupSafe==3.0.3
+mypy==1.19.1
+mypy_extensions==1.1.0
+numpy==2.2.6
+packaging==25.0
+pandas==2.3.3
+pathspec==0.12.1
+pillow==11.3.0
+pluggy==1.6.0
+pydantic==2.12.5
+pydantic_core==2.41.5
+Pygments==2.20.0
+PyMuPDF==1.26.7
+pytest==9.0.2
+pytest-cov==7.0.0
+python-dateutil==2.9.0.post0
+pytz==2025.2
+PyYAML==6.0.2
+referencing==0.37.0
+reportlab==4.4.7
+rpds-py==0.30.0
+ruff==0.14.10
+scipy==1.16.3
+setuptools==84.0.0
+six==1.17.0
+starlette==0.50.0
+tabulate==0.9.0
+typing_extensions==4.15.0
+typing-inspection==0.4.2
+tzdata==2025.3
+uvicorn==0.40.0

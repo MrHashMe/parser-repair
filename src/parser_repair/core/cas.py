@@ -62,9 +62,11 @@ class CASStore:
     """Immutable content-addressed object store rooted at `var/cas/<2hex>/<64hex>.bin`."""
 
     def __init__(self, cas_dir: Path) -> None:
+        """Initialize the content-addressed store rooted at `cas_dir`."""
         self.cas_dir: Path = Path(cas_dir)
 
     def _validate_digest(self, digest: str) -> str:
+        """Validate `sha256:<64hex>` format and return the 64-char hex suffix."""
         if not isinstance(digest, str) or _DIGEST_RE.fullmatch(digest) is None:
             raise WorkbenchError(
                 ReasonCode.SCHEMA_VIOLATION,
@@ -83,6 +85,7 @@ class CASStore:
         return self.object_path(digest).is_file()
 
     def _verify_existing_blob(self, dst: Path, digest: str) -> str:
+        """Verify an existing CAS blob's SHA-256 matches `digest`, failing closed on corruption."""
         try:
             existing = _read_bytes_with_retry(dst)
         except PermissionError as exc:

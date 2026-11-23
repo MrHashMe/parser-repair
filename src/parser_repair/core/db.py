@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -65,18 +65,21 @@ _VALID_JOB_STATES: frozenset[str] = frozenset(s.value for s in JobState)
 
 
 def _as_str(value: str | Enum) -> str:
+    """Return string value of a string or `Enum` member."""
     if isinstance(value, Enum):
         return str(value.value)
     return value
 
 
 def _as_opt_str(value: str | Enum | None) -> str | None:
+    """Return optional string value of a string, `Enum`, or `None`."""
     if value is None:
         return None
     return _as_str(value)
 
 
 def _map_integrity_error(exc: sqlite3.IntegrityError) -> WorkbenchError:
+    """Map SQLite trigger and uniqueness `IntegrityError` messages into `WorkbenchError`."""
     msg = str(exc).strip()
     if msg == "queue_full":
         return WorkbenchError(
@@ -203,7 +206,68 @@ class RestoreTarget:
     approval_sha256: str
 
 
+@dataclass(frozen=True)
+class AlarmProjection:
+    """Pure projection of open alarms, backup failures, and revoked active streams."""
+
+    refuse_run: bool
+    open_alarms: list[dict[str, Any]]
+    last_ack_seq: int
+    last_backup_failed_seq: int
+    backup_failed_open: bool
+    active_approval_revoked_streams: list[str]
+    reasons: list[str]
+
+
+def project_alarm_state_from_rows(
+    alarm_records: Sequence[dict[str, Any]],
+    revoked_active_streams: Sequence[str] = (),
+) -> AlarmProjection:
+    """Project deterministic `refuse_run` alarm state from immutable outbox rows & revocations."""
+    last_ack_seq = 0
+    last_backup_failed_seq = 0
+    last_backup_ok_seq = 0
+    raised_records: list[dict[str, Any]] = []
+
+    for rec in alarm_records:
+        seq = int(rec["seq"])
+        step = rec.get("step")
+        if step == "alarm_acked":
+            last_ack_seq = seq
+        elif step == "alarm_raised":
+            raised_records.append(rec)
+        elif step == "backup_failed":
+            last_backup_failed_seq = seq
+        elif step == "backup_ok":
+            last_backup_ok_seq = seq
+
+    open_alarms = [rec for rec in raised_records if int(rec["seq"]) > last_ack_seq]
+    backup_failed_open = last_backup_failed_seq > last_backup_ok_seq
+    revoked_list = list(revoked_active_streams)
+
+    reasons: list[str] = [
+        f"alarm_raised:{rec.get('reason_code') or 'refuse_run'}:seq={int(rec['seq'])}"
+        for rec in open_alarms
+    ]
+    if backup_failed_open:
+        reasons.append(f"backup_failed:seq={last_backup_failed_seq}")
+    for stream_name in revoked_list:
+        reasons.append(f"active_approval_revoked:{stream_name}")
+
+    refuse_run = bool(open_alarms) or backup_failed_open or bool(revoked_list)
+    return AlarmProjection(
+        refuse_run=refuse_run,
+        open_alarms=open_alarms,
+        last_ack_seq=last_ack_seq,
+        last_backup_failed_seq=last_backup_failed_seq,
+        backup_failed_open=backup_failed_open,
+        active_approval_revoked_streams=revoked_list,
+        reasons=reasons,
+    )
+
+
 def _row_to_job(row: sqlite3.Row) -> JobRow:
+    """Convert a SQLite `jobs` row into a typed `JobRow`."""
     return JobRow(
         job_id=str(row["job_id"]),
         stream=str(row["stream"]),
@@ -217,6 +281,7 @@ def _row_to_job(row: sqlite3.Row) -> JobRow:
 
 
 def _row_to_activation(row: sqlite3.Row) -> ActivationRow:
+    """Convert a SQLite `activations` row into a typed `ActivationRow`."""
     return ActivationRow(
         stream=str(row["stream"]),
         seq=int(row["seq"]),
@@ -234,6 +299,7 @@ class Database:
     """Per-operation SQLite WAL database wrapper enforcing canonical DDL & triggers."""
 
     def __init__(self, db_path: Path, schema_sql_path: Path) -> None:
+        """Bind `Database` to `db_path` and immutable DDL contract `schema_sql_path`."""
         self.db_path: Path = Path(db_path)
         self.schema_sql_path: Path = Path(schema_sql_path)
 
@@ -260,6 +326,7 @@ class Database:
         records_path: Path | None = None,
         cas_dir: Path | None = None,
     ) -> bool:
+        """Return True if non-empty outbox records or CAS blobs already exist on disk."""
         eff_records = (
             Path(records_path)
             if records_path is not None
@@ -389,6 +456,7 @@ class Database:
 
     @contextmanager
     def _write_scope(self, conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:
+        """Yield caller's write connection or open a fresh `write_tx()` scope."""
         if conn is not None:
             try:
                 yield conn
@@ -400,6 +468,7 @@ class Database:
 
     @contextmanager
     def _read_scope(self, conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:
+        """Yield caller's read connection or open a fresh `read_conn()` scope."""
         if conn is not None:
             try:
                 yield conn
@@ -1215,49 +1284,15 @@ class Database:
                 approval_sha256=str(row["approval_sha256"]),
             )
 
-    def derive_refuse_run_reasons(
+    def list_revoked_active_streams(
         self,
         *,
         streams: list[str] | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> list[str]:
-        """Derive active `refuse_run` trigger reasons strictly from immutable tables.
-
-        Zero extra mutable alarm-flag tables are needed: `refuse_run` is derived
-        deterministically from:
-        1. `record_outbox` rows with `step == 'alarm_raised'` and `seq > last alarm_acked seq`.
-        2. `record_outbox` rows with `max(backup_failed seq) > max(backup_ok seq)`.
-        3. Any stream whose latest `ok = 1` activation references a revoked approval.
-        """
-        reasons: list[str] = []
+        """Return streams whose latest successful (`ok = 1`) activation uses a revoked approval."""
+        revoked_streams: list[str] = []
         with self._read_scope(conn) as c:
-            records = self.query_alarm_outbox_rows(conn=c)
-
-            last_ack_seq = 0
-            last_backup_failed_seq = 0
-            last_backup_ok_seq = 0
-            alarm_events: list[tuple[int, str]] = []
-
-            for rec in records:
-                seq = int(rec["seq"])
-                step = rec.get("step")
-                if step == "alarm_acked":
-                    last_ack_seq = seq
-                elif step == "alarm_raised":
-                    rc = rec.get("reason_code") or "refuse_run"
-                    alarm_events.append((seq, str(rc)))
-                elif step == "backup_failed":
-                    last_backup_failed_seq = seq
-                elif step == "backup_ok":
-                    last_backup_ok_seq = seq
-
-            for seq, rc in alarm_events:
-                if seq > last_ack_seq:
-                    reasons.append(f"alarm_raised:{rc}:seq={seq}")
-
-            if last_backup_failed_seq > last_backup_ok_seq:
-                reasons.append(f"backup_failed:seq={last_backup_failed_seq}")
-
             target_streams = (
                 sorted(set(streams))
                 if streams is not None
@@ -1273,14 +1308,34 @@ class Database:
                     latest.approval_sha256,
                     conn=c,
                 ):
-                    reasons.append(f"active_approval_revoked:{stream_name}")
+                    revoked_streams.append(stream_name)
+        return revoked_streams
 
-        return reasons
+    def derive_refuse_run_reasons(
+        self,
+        *,
+        streams: list[str] | None = None,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[str]:
+        """Derive active `refuse_run` trigger reasons strictly from immutable tables.
+
+        Zero extra mutable alarm-flag tables are needed: `refuse_run` is derived
+        deterministically from:
+        1. `record_outbox` rows with `step == 'alarm_raised'` and `seq > last alarm_acked seq`.
+        2. `record_outbox` rows with `max(backup_failed seq) > max(backup_ok seq)`.
+        3. Any stream whose latest `ok = 1` activation references a revoked approval.
+        """
+        with self._read_scope(conn) as c:
+            records = self.query_alarm_outbox_rows(conn=c)
+            revoked = self.list_revoked_active_streams(streams=streams, conn=c)
+        return project_alarm_state_from_rows(records, revoked).reasons
 
 
 __all__ = [
     "ActivationRow",
+    "AlarmProjection",
     "Database",
     "JobRow",
     "RestoreTarget",
+    "project_alarm_state_from_rows",
 ]

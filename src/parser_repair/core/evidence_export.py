@@ -25,6 +25,7 @@ from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
+from parser_repair.core.grok_mapping import load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import (
     make_writable_for_cleanup,
@@ -62,7 +63,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 def _is_safe_relpath(rel: str) -> bool:
     if not rel or "\\x00" in rel or "\\\\" in rel or ":" in rel:
         return False
-    if rel.startswith("/") or PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute():
+    if (
+        rel.startswith("/")
+        or PurePosixPath(rel).is_absolute()
+        or PureWindowsPath(rel).is_absolute()
+    ):
         return False
     parts = rel.split("/")
     return not any(part in ("", ".", "..") for part in parts)
@@ -241,28 +246,14 @@ if __name__ == "__main__":
 '''
 
 
-def _load_env_sha256(config: WorkbenchConfig) -> str:
-    if config.env_lock_path.is_file():
-        try:
-            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                val = data.get("environment_sha256")
-                if isinstance(val, str) and _DIGEST_RE.fullmatch(val) is not None:
-                    return val
-        except (OSError, ValueError) as exc:
-            logger.debug(
-                "Could not read env.lock.json (%s); falling back to zero digest",
-                exc.__class__.__name__,
-            )
-    return ZERO_SHA256_PREFIXED
-
-
 def _slugify_schema(schema_name: str) -> str:
+    """Convert a schema name into a safe lowercase filename slug."""
     slug = _SAFE_SLUG_RE.sub("_", schema_name.lower()).strip("_")
     return slug or "cas_object"
 
 
 def _extract_nested_digests(doc: dict[str, Any]) -> list[str]:
+    """Extract referenced `sha256:` digests from known binding keys in `doc`."""
     found: list[str] = []
     for key in (
         "base_sha256",
@@ -283,15 +274,21 @@ def _extract_nested_digests(doc: dict[str, Any]) -> list[str]:
 
 
 def _is_safe_archive_relpath(rel: str) -> bool:
+    """Return True if `rel` is a safe relative POSIX archive member path."""
     if not rel or "\x00" in rel or "\\" in rel or ":" in rel:
         return False
-    if rel.startswith("/") or PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute():
+    if (
+        rel.startswith("/")
+        or PurePosixPath(rel).is_absolute()
+        or PureWindowsPath(rel).is_absolute()
+    ):
         return False
     parts = rel.split("/")
     return not any(part in ("", ".", "..") for part in parts)
 
 
 def _validate_safe_job_id(job_id: str) -> None:
+    """Validate `job_id` contains only safe ASCII filename characters without traversal."""
     if (
         not isinstance(job_id, str)
         or _SAFE_JOB_ID_RE.fullmatch(job_id) is None
@@ -372,38 +369,20 @@ class ExportResult:
     file_count: int
 
 
-def export_job_evidence(
+def _collect_job_root_digests(
     *,
     job_id: str,
+    case_id: str,
     db: Database,
-    cas: CASStore,
     outbox: OutboxWriter,
     config: WorkbenchConfig,
-    output_dir: Path | str | None = None,
-    allowed_root: Path | None = None,
-) -> ExportResult:
-    """Export all verified artifacts for `job_id` into `evidence_<job_id>.zip` with `verify.py`."""
-    _validate_safe_job_id(job_id)
-    dest_dir = resolve_contained_dir(
-        output_dir,
-        default_dir=config.exports_dir,
-        allowed_root=allowed_root,
-        label="out_dir",
-    )
-
-    job = db.get_job(job_id)
-    if job is None:
-        raise WorkbenchError(
-            ReasonCode.ILLEGAL_TRANSITION,
-            f"Job not found: {job_id}",
-            http_status=404,
-        )
-
-    # 1. Gather root CAS digests bound to this job across SQLite + record_outbox + CaseBundle.
+) -> tuple[list[str], set[str], list[dict[str, Any]]]:
+    """Gather root CAS digests and outbox records bound to `job_id` across SQLite, outbox, cases."""
     queue: list[str] = []
     seen_digests: set[str] = set()
 
     def _enqueue(digest: str | None) -> None:
+        """Append valid unseen SHA-256 digest to `queue`."""
         if digest is not None and _DIGEST_RE.fullmatch(digest) and digest not in seen_digests:
             seen_digests.add(digest)
             queue.append(digest)
@@ -442,16 +421,15 @@ def export_job_evidence(
             _enqueue(str(row["approval_sha256"]))
             _enqueue(str(row["parser_sha256"]))
 
-    all_records = outbox.iter_records()
     job_records: list[dict[str, Any]] = []
-    for rec in all_records:
+    for rec in outbox.iter_records():
         if rec.get("job_id") == job_id:
             job_records.append(rec)
             for d in rec.get("cas_digests", []):
                 if isinstance(d, str):
                     _enqueue(d)
 
-    case_path = config.cases_dir / f"{job.case_id}.json"
+    case_path = config.cases_dir / f"{case_id}.json"
     if case_path.is_file():
         try:
             case_data = json.loads(case_path.read_text(encoding="utf-8"))
@@ -462,20 +440,24 @@ def export_job_evidence(
             logger.warning(
                 "Could not parse case bundle during evidence export job=%s case=%s (%s)",
                 job_id,
-                job.case_id,
+                case_id,
                 exc.__class__.__name__,
             )
+    return (queue, seen_digests, job_records)
 
-    # 2. Transitively verify and collect all referenced CAS blobs (fails closed on CAS corruption!).
+
+def _collect_transitive_cas_artifacts(
+    queue: list[str],
+    seen_digests: set[str],
+    cas: CASStore,
+) -> dict[str, bytes]:
+    """Transitively verify, redact, and collect referenced CAS blobs into `{arc_path: bytes}`."""
     zip_files: dict[str, bytes] = {}
     idx = 0
     while idx < len(queue):
         digest = queue[idx]
         idx += 1
         if not cas.exists(digest):
-            # Digests like external oracle/environment/bundle hashes may not reside as CAS objects.
-            # However any digest present in SQLite tables or outbox cas_digests MUST exist cleanly;
-            # verify_bytes will raise REFUSE_RUN on corruption if file exists.
             continue
         raw = cas.get_bytes(digest)
         short_hex = digest[7:15]
@@ -489,27 +471,66 @@ def export_job_evidence(
                 elif "processors" in parsed:
                     schema_slug = "pipeline"
                 for nested in _extract_nested_digests(parsed):
-                    _enqueue(nested)
+                    if nested not in seen_digests:
+                        seen_digests.add(nested)
+                        queue.append(nested)
                 redacted = _redact_exported_cas_doc(parsed)
                 if redacted is not None:
                     export_bytes = canonical_json_bytes(redacted)
         except (UnicodeDecodeError, ValueError):
             pass
-        arc_path = f"artifacts/{schema_slug}_{short_hex}.json"
-        zip_files[arc_path] = export_bytes
+        zip_files[f"artifacts/{schema_slug}_{short_hex}.json"] = export_bytes
+    return zip_files
 
-    # Double-check all directly bound outbox CAS digests were verified (fail closed if missing/corrupt).
+
+def export_job_evidence(
+    *,
+    job_id: str,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+    output_dir: Path | str | None = None,
+    allowed_root: Path | None = None,
+) -> ExportResult:
+    """Export all verified artifacts for `job_id` into `evidence_<job_id>.zip` with `verify.py`."""
+    _validate_safe_job_id(job_id)
+    dest_dir = resolve_contained_dir(
+        output_dir,
+        default_dir=config.exports_dir,
+        allowed_root=allowed_root,
+        label="out_dir",
+    )
+
+    job = db.get_job(job_id)
+    if job is None:
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job not found: {job_id}",
+            http_status=404,
+        )
+
+    queue, seen_digests, job_records = _collect_job_root_digests(
+        job_id=job_id,
+        case_id=job.case_id,
+        db=db,
+        outbox=outbox,
+        config=config,
+    )
+    zip_files = _collect_transitive_cas_artifacts(queue, seen_digests, cas)
+
+    # Double-check all directly bound outbox CAS digests (fail closed if missing/corrupt).
     for rec in job_records:
         for d in rec.get("cas_digests", []):
             if isinstance(d, str) and _DIGEST_RE.fullmatch(d):
                 cas.get_bytes(d)
 
-    # 3. Include C8 HTML report if present.
+    # Include C8 HTML report if present.
     report_path = config.reports_dir / f"{job_id}.html"
     if report_path.is_file():
         zip_files[f"reports/{job_id}.html"] = report_path.read_bytes()
 
-    # 4. Include filtered JSONL run records excerpt and chain_head snapshot.
+    # Include filtered JSONL run records excerpt and chain_head snapshot.
     excerpt_lines = [canonical_json_bytes(rec) for rec in job_records]
     zip_files["records/run_records_excerpt.jsonl"] = (
         (b"\n".join(excerpt_lines) + b"\n") if excerpt_lines else b""
@@ -524,13 +545,14 @@ def export_job_evidence(
         }
     )
 
-    # 5. Include standalone zero-dependency verify.py verifier script.
+    # Include standalone zero-dependency verify.py verifier script.
     zip_files["verify.py"] = _STANDALONE_VERIFY_PY.replace("\r\n", "\n").encode("utf-8")
 
-    # 6. Build sorted POSIX MANIFEST.sha256 covering every entry except MANIFEST.sha256 itself.
-    manifest_lines: list[str] = []
-    for rel_posix in sorted(zip_files.keys()):
-        manifest_lines.append(f"{sha256_hex(zip_files[rel_posix])}  {rel_posix}\n")
+    # Build sorted POSIX MANIFEST.sha256 covering every entry except MANIFEST.sha256 itself.
+    manifest_lines = [
+        f"{sha256_hex(zip_files[rel_posix])}  {rel_posix}\n"
+        for rel_posix in sorted(zip_files.keys())
+    ]
     manifest_bytes = "".join(manifest_lines).encode("utf-8")
     manifest_sha256 = sha256_prefixed(manifest_bytes)
 
@@ -565,7 +587,9 @@ def verify_evidence_zip(zip_path: Path) -> tuple[bool, list[str]]:
             for info in infos:
                 if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                     errors.append(f"Symlink zip member rejected: {info.filename}")
-                if info.filename != "MANIFEST.sha256" and not _is_safe_archive_relpath(info.filename):
+                if info.filename != "MANIFEST.sha256" and not _is_safe_archive_relpath(
+                    info.filename
+                ):
                     errors.append(f"Unsafe zip member path: {info.filename}")
             names = set(raw_names)
             if "MANIFEST.sha256" not in names:
@@ -655,10 +679,16 @@ def _validate_deletable_target(artifact_class: str, posix_rel: str) -> None:
             f"Unsupported artifact_class for deletion: {artifact_class}",
             http_status=422,
         )
-    if not any(posix_rel.startswith(prefix) and len(posix_rel) > len(prefix) for prefix in allowed_prefixes):
+    if not any(
+        posix_rel.startswith(prefix) and len(posix_rel) > len(prefix)
+        for prefix in allowed_prefixes
+    ):
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
-            f"Target path '{posix_rel}' is not in the deletable allowlist for artifact_class '{artifact_class}'",
+            (
+                f"Target path '{posix_rel}' is not in the deletable allowlist "
+                f"for artifact_class '{artifact_class}'"
+            ),
             http_status=422,
         )
 
@@ -724,7 +754,9 @@ def delete_expired_artifacts(
                 continue
             cur_check = cur_check / seg
             try:
-                is_link = cur_check.is_symlink() or (callable(isjunction) and bool(isjunction(cur_check)))
+                is_link = cur_check.is_symlink() or (
+                    callable(isjunction) and bool(isjunction(cur_check))
+                )
             except OSError as exc:
                 raise WorkbenchError(
                     ReasonCode.SCHEMA_VIOLATION,
@@ -803,7 +835,7 @@ def delete_expired_artifacts(
     }
     schemas.validate("DeletionRecord v1", deletion_doc)
     tombstone_sha256 = cas.put_json(deletion_doc)
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
 
     with db.write_tx() as conn:
         outbox.append_in_tx(

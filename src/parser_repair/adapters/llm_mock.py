@@ -55,6 +55,7 @@ _BENCHMARK_RETRY_CASES: dict[str, str] = {
 
 
 def _extract_data_block(user_content: str, pattern: re.Pattern[str]) -> dict[str, Any]:
+    """Extract and JSON-parse a tagged `<data>` block from a user prompt message."""
     match = pattern.search(user_content)
     if match is None:
         return {}
@@ -67,6 +68,7 @@ def _extract_data_block(user_content: str, pattern: re.Pattern[str]) -> dict[str
 
 
 def _pointer_index(pointer: str) -> int:
+    """Parse the integer processor index suffix from a `/processors/<N>` JSON pointer."""
     try:
         return int(pointer.rsplit("/", 1)[-1])
     except ValueError:
@@ -76,6 +78,7 @@ def _pointer_index(pointer: str) -> int:
 def _first_localized_entry(
     excerpt: list[dict[str, Any]],
 ) -> tuple[str, dict[str, Any]] | None:
+    """Return the first localized `(pointer, editable_body)` pair from `pipeline_excerpt`."""
     for entry in excerpt:
         if entry.get("localized") and isinstance(entry.get("editable_body"), dict):
             return str(entry["pointer"]), copy.deepcopy(entry["editable_body"])
@@ -85,6 +88,7 @@ def _first_localized_entry(
 def _all_localized_entries(
     excerpt: list[dict[str, Any]],
 ) -> list[tuple[str, dict[str, Any]]]:
+    """Return all localized `(pointer, editable_body)` pairs from `pipeline_excerpt`."""
     entries: list[tuple[str, dict[str, Any]]] = []
     for entry in excerpt:
         if entry.get("localized") and isinstance(entry.get("editable_body"), dict):
@@ -93,6 +97,7 @@ def _all_localized_entries(
 
 
 def _max_excerpt_index(excerpt: list[dict[str, Any]]) -> int:
+    """Return the maximum processor index present in `pipeline_excerpt` (or `0`)."""
     if not excerpt:
         return 0
     return max(_pointer_index(str(e.get("pointer", "/processors/0"))) for e in excerpt)
@@ -133,6 +138,7 @@ class _SolveContext:
     next_insert_idx: int
 
     def alloc_insert_pointer(self) -> str:
+        """Allocate the next sequential `/processors/<N>` insertion pointer."""
         ptr = f"/processors/{self.next_insert_idx}"
         self.next_insert_idx += 1
         return ptr
@@ -771,6 +777,7 @@ class MockLLMAdapter:
         stopped: bool = False,
         simulated_tok_s: float = 22.0,
     ) -> None:
+        """Initialize deterministic mock LLM adapter with scenario and throughput settings."""
         self.meta: AdapterMeta = AdapterMeta(mode="mock", is_mock=True, label="mock-llm")
         self.scenario: str = scenario
         self.stopped: bool = bool(stopped)
@@ -789,12 +796,15 @@ class MockLLMAdapter:
         self.stopped = bool(stopped)
 
     def health(self) -> bool:
+        """Return True iff the mock LLM service is not stopped or in `down` scenario."""
         return not self.stopped and self.scenario != "down"
 
     def verify_pid_liveness(self) -> bool:
+        """Return mock child-PID liveness matching `health()`."""
         return not self.stopped and self.scenario != "down"
 
     def tokenize(self, text: str) -> int:
+        """Estimate token count deterministically or raise `DEPENDENCY_ERROR` when down."""
         if self.stopped or self.scenario == "down":
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -809,6 +819,7 @@ class MockLLMAdapter:
         pipeline_name: str,
         target_pointer: str,
     ) -> bytes:
+        """Synthesize adversarial reply bytes targeting one specific C5 linter rejection code."""
         if code_name == "oversize":
             payload = {
                 "schema_version": "1.0.0",
@@ -976,6 +987,7 @@ class MockLLMAdapter:
         prefill_ms: float,
         decode_ms: float,
     ) -> LLMCompletionResult:
+        """Package raw mock reply bytes and simulated timings into `LLMCompletionResult`."""
         completion_tokens = max(1, int(len(raw_bytes) * self._tokens_per_char))
         return LLMCompletionResult(
             raw_bytes=raw_bytes,
@@ -995,6 +1007,7 @@ class MockLLMAdapter:
         timeout_s: float,
         max_read_bytes: int = 65536,
     ) -> LLMCompletionResult:
+        """Generate a deterministic mock completion strictly from visible `<data>` prompt blocks."""
         t0 = time.perf_counter()
         self.call_count += 1
         self.last_request = copy.deepcopy(request_payload)

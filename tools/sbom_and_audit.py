@@ -340,6 +340,31 @@ def _parse_requirements_lock(lock_path: Path) -> dict[str, str]:
     return pins
 
 
+def format_transitive_lockfile(sbom: dict[str, Any]) -> str:
+    """Render deterministic alphabetically sorted `requirements-transitive.lock` from an SBOM."""
+    components = list(sbom.get("components", []))
+    sorted_comps = sorted(
+        components,
+        key=lambda c: (_normalize_pkg_name(str(c["name"])), str(c["version"])),
+    )
+    count = len(sorted_comps)
+    header = [
+        f"# Complete {count}-package transitive dependency closure lockfile rooted at `parser-repair`",
+        "# (build-system + core + `api`, `viz`, `dev` extras; sorted alphabetically by PEP 503 name).",
+        "#",
+        "# Lockfile roles for deterministic offline reproducibility:",
+        "# - `requirements.lock`            : 18 direct dev/full pins (core + API + viz + dev + build backend)",
+        "# - `requirements-api.lock`        : 6 slim API runtime pins for `Dockerfile` (zero dev/viz/build bloat)",
+        f"# - `requirements-transitive.lock` : complete {count}-package transitive closure matching `artifacts/sbom.cdx.json`",
+        "#",
+        "# Zero fabricated `--require-hashes` digests; wheel RECORD SHA-256 hashes are",
+        "# captured authentically in `artifacts/sbom.cdx.json` via `tools/sbom_and_audit.py`.",
+        "",
+    ]
+    pins = [f"{comp['name']}=={comp['version']}" for comp in sorted_comps]
+    return "\n".join([*header, *pins]) + "\n"
+
+
 def run_dependency_audit(
     project_root: Path,
     sbom: dict[str, Any],
@@ -437,6 +462,63 @@ def run_dependency_audit(
                 f"locked {locked_ver}, installed {actual_ver}"
             )
 
+    # Verify complete transitive closure `requirements-transitive.lock` parity against SBOM closure
+    trans_lock_path = project_root / "requirements-transitive.lock"
+    trans_lock_present = trans_lock_path.is_file()
+    trans_lock_pins = _parse_requirements_lock(trans_lock_path)
+    trans_mismatches: list[dict[str, Any]] = []
+    if not trans_lock_present:
+        warnings.append(
+            "Missing requirements-transitive.lock (complete transitive dependency closure lockfile)"
+        )
+    else:
+        banned_in_trans = sorted(set(trans_lock_pins.keys()) & BANNED_PROJECT_PACKAGES)
+        if banned_in_trans:
+            errors.append(
+                f"Banned deserialization packages found in requirements-transitive.lock: {banned_in_trans}"
+            )
+        for norm_pkg, locked_ver in sorted(trans_lock_pins.items()):
+            actual_ver = installed_by_norm.get(norm_pkg)
+            if actual_ver is None:
+                trans_mismatches.append(
+                    {
+                        "package": norm_pkg,
+                        "locked_version": locked_ver,
+                        "installed_version": None,
+                        "reason": "not_in_sbom_closure",
+                    }
+                )
+                errors.append(
+                    f"requirements-transitive.lock package `{norm_pkg}=={locked_ver}` is not in SBOM closure"
+                )
+            elif actual_ver != locked_ver:
+                trans_mismatches.append(
+                    {
+                        "package": norm_pkg,
+                        "locked_version": locked_ver,
+                        "installed_version": actual_ver,
+                        "reason": "version_mismatch",
+                    }
+                )
+                errors.append(
+                    f"requirements-transitive.lock version mismatch for `{norm_pkg}`: "
+                    f"locked {locked_ver}, installed {actual_ver}"
+                )
+        for norm_pkg, actual_ver in sorted(installed_by_norm.items()):
+            if norm_pkg not in trans_lock_pins:
+                trans_mismatches.append(
+                    {
+                        "package": norm_pkg,
+                        "locked_version": None,
+                        "installed_version": actual_ver,
+                        "reason": "missing_from_transitive_lockfile",
+                    }
+                )
+                errors.append(
+                    f"SBOM transitive dependency `{norm_pkg}=={actual_ver}` is missing from "
+                    "requirements-transitive.lock"
+                )
+
     # Optional online pip-audit invocation gated strictly behind explicit --allow-network opt-in
     pip_audit_status = "offline_policy_audit_only"
     network_calls_made = False
@@ -475,6 +557,9 @@ def run_dependency_audit(
         "lockfile_checks": pin_checks,
         "api_lockfile_checks": api_pin_checks,
         "api_lockfile_forbidden_found": forbidden_api_pkgs,
+        "transitive_lockfile_present": trans_lock_present,
+        "transitive_lockfile_pins_checked": len(trans_lock_pins),
+        "transitive_lockfile_mismatches": trans_mismatches,
         "warnings": warnings,
         "errors": errors,
     }
@@ -525,7 +610,9 @@ def main(argv: list[str] | None = None) -> int:
     status = "PASS" if audit["ok"] else "FAIL"
     print(
         f"[sbom_and_audit] {status}: wrote {len(sbom['components'])} CycloneDX 1.5 components to "
-        f"{sbom_path.as_posix()} and audit to {audit_path.as_posix()}"
+        f"{sbom_path.as_posix()} and audit to {audit_path.as_posix()} "
+        f"(transitive_pins={audit['transitive_lockfile_pins_checked']}, "
+        f"mismatches={len(audit['transitive_lockfile_mismatches'])})"
     )
     for warn in audit["warnings"]:
         print(f"  ~ warning: {warn}")

@@ -461,13 +461,18 @@ def test_h1_delete_expired_rejects_protected_var_paths_and_leaves_intact(
                 "target_items": [target],
             },
         )
-        assert resp.status_code == 422, f"Expected 422 for {target}, got {resp.status_code}: {resp.text}"
+        assert resp.status_code == 422, (
+            f"Expected 422 for {target}, got {resp.status_code}: {resp.text}"
+        )
         assert resp.json()["reason_code"] == "schema_violation"
 
     # All protected files MUST remain 100% intact on disk!
     assert workbench_config.records_path.read_bytes() == records_before
     assert workbench_config.api_token_file.read_bytes() == token_before
-    assert workbench_config.db_path.is_file() and workbench_config.db_path.stat().st_size >= db_size_before
+    assert (
+        workbench_config.db_path.is_file()
+        and workbench_config.db_path.stat().st_size >= db_size_before
+    )
     assert lock_file.is_file()
 
 
@@ -711,7 +716,9 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
             api_token_file=workbench_config.api_token_file,
             api_url=f"http://127.0.0.1:{port}",
         )
-        st_get, data_get = cli_mod._api_request(api_cfg, "GET", "/v1/jobs", query={"state": "queued"})
+        st_get, data_get = cli_mod._api_request(
+            api_cfg, "GET", "/v1/jobs", query={"state": "queued"}
+        )
         assert st_get == 200 and "state=queued" in data_get["path"]
 
         st_post, data_post = cli_mod._api_request(api_cfg, "POST", "/v1/echo", body={"k": "v"})
@@ -735,7 +742,8 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
         cli_mod._api_request(api_cfg, "GET", "/v1/jobs")
     assert e_down.value.http_status == 503
 
-    # 5. M5: API-mode `submit --manual` sends raw malformed bytes straight to C5 AND `export-evidence --out-dir` honors out_dir!
+    # 5. M5: API-mode `submit --manual` sends raw malformed bytes straight to C5,
+    # and `export-evidence --out-dir` honors out_dir!
     fx = _load_asa_fixtures(project_root)
     es = MockESAdapter(
         initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
@@ -749,7 +757,12 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
     r_scan = client.post(
         "/v1/scan",
         headers=headers,
-        json={"stream": _STREAM, "pipeline_id": _PIPE_ID, "events": fx["drift_events"], "oracle": fx["oracle"]},
+        json={
+            "stream": _STREAM,
+            "pipeline_id": _PIPE_ID,
+            "events": fx["drift_events"],
+            "oracle": fx["oracle"],
+        },
     )
     case_id = r_scan.json()["case_ids"][0]
     c2_store.create_case_bundle(
@@ -823,7 +836,7 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
     assert man_out["method"] == "manual"
     assert man_out["state"] == "gates_failed"
 
-    # export-evidence --out-dir in API mode writes zip strictly inside var/exports/<relative_subdir>!
+    # export-evidence --out-dir in API mode writes zip inside var/exports/<relative_subdir>!
     rc_exp = cli_mod.main(
         [
             "--var-dir",
@@ -863,7 +876,14 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
     assert rc_sub == 0
     direct_job_id = json.loads(capsys.readouterr().out)["job_id"]
     rc_re = cli_mod.main(
-        ["--var-dir", str(workbench_config.var_dir), "--json", "re-attempt", direct_job_id, "--run"],
+        [
+            "--var-dir",
+            str(workbench_config.var_dir),
+            "--json",
+            "re-attempt",
+            direct_job_id,
+            "--run",
+        ],
         es_adapter=es,
         llm_adapter=llm,
     )
@@ -931,7 +951,12 @@ def test_api_and_cli_default_adapters_and_error_guards(
     r_scan = client.post(
         "/v1/scan",
         headers=headers,
-        json={"stream": _STREAM, "pipeline_id": _PIPE_ID, "events": fx["drift_events"], "oracle": fx["oracle"]},
+        json={
+            "stream": _STREAM,
+            "pipeline_id": _PIPE_ID,
+            "events": fx["drift_events"],
+            "oracle": fx["oracle"],
+        },
     )
     cid = r_scan.json()["case_ids"][0]
     c2_store.create_case_bundle(
@@ -969,7 +994,7 @@ def test_api_and_cli_default_adapters_and_error_guards(
     # Empty bearer token after "Bearer " -> 401
     assert client.get("/v1/status", headers={"Authorization": "Bearer   "}).status_code == 401
 
-    # 3. CLI direct error handling: missing events file (exit 2), ValueError (exit 2), RuntimeError (exit 1)
+    # 3. Direct CLI errors: missing events file (exit 2), ValueError (exit 2), RuntimeError (1)
     rc_bad_ev = cli_mod.main(
         [
             "--var-dir",
@@ -1014,7 +1039,9 @@ def test_api_and_cli_default_adapters_and_error_guards(
     capsys.readouterr()
 
     # Unexpected Exception inside _dispatch_direct -> exit 1
-    monkeypatch.setattr(cli_mod, "_dispatch_direct", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(
+        cli_mod, "_dispatch_direct", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
     assert cli_mod.main(["--var-dir", str(workbench_config.var_dir), "--json", "status"]) == 1
     capsys.readouterr()
 
@@ -1065,13 +1092,17 @@ def test_scan_sigma_rules_path_containment_blocks_traversal_and_accepts_configs_
                 "sigma_rules_path": bad_path,
             },
         )
-        assert resp.status_code == 422, f"Expected 422 for {bad_path!r}, got {resp.status_code}: {resp.text}"
+        assert resp.status_code == 422, (
+            f"Expected 422 for {bad_path!r}, got {resp.status_code}: {resp.text}"
+        )
         assert resp.json()["reason_code"] == "schema_violation"
 
     # 2. Symlink/junction rejection inside configs_dir
     monkeypatch.setattr(control_plane, "_is_junction_or_symlink", lambda _p: True)
     with pytest.raises(WorkbenchError) as e_sym:
-        control_plane.resolve_sigma_rules_path(workbench_config, "configs/fixtures/sigma_rules_asa.yml")
+        control_plane.resolve_sigma_rules_path(
+            workbench_config, "configs/fixtures/sigma_rules_asa.yml"
+        )
     assert e_sym.value.reason_code == ReasonCode.SCHEMA_VIOLATION
     assert e_sym.value.http_status == 422
     monkeypatch.undo()
@@ -1121,7 +1152,10 @@ def test_scan_sigma_rules_path_containment_blocks_traversal_and_accepts_configs_
     ext_rule.write_text("title: test\n", encoding="utf-8")
     resolved_ext = control_plane.resolve_sigma_rules_path(ext_cfg, "custom.yaml")
     assert resolved_ext == ext_rule.resolve()
-    assert control_plane.format_sigma_rules_relpath(ext_cfg, resolved_ext) == ext_rule.resolve().as_posix()
+    assert (
+        control_plane.format_sigma_rules_relpath(ext_cfg, resolved_ext)
+        == ext_rule.resolve().as_posix()
+    )
 
 
 def test_api_lifespan_startup_check_latches_refuse_run_on_corrupt_cas_and_outbox(
@@ -1135,7 +1169,9 @@ def test_api_lifespan_startup_check_latches_refuse_run_on_corrupt_cas_and_outbox
     fx = _load_asa_fixtures(project_root)
 
     def _make_cfg(name: str) -> WorkbenchConfig:
-        cfg = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / name, adapter_mode="mock")
+        cfg = WorkbenchConfig(
+            project_root=project_root, var_dir=tmp_path / name, adapter_mode="mock"
+        )
         cfg.ensure_var_dirs()
         cfg.api_token_file.write_text("lifespan-test-token\n", encoding="utf-8")
         if os.name == "posix":
@@ -1189,7 +1225,9 @@ def test_api_lifespan_startup_check_latches_refuse_run_on_corrupt_cas_and_outbox
         r_h_bad = client_bad.get("/health")
         assert r_h_bad.status_code == 503
         assert r_h_bad.json()["refuse_run"] is True
-        r_st_bad = client_bad.get("/v1/status", headers={"Authorization": "Bearer lifespan-test-token"})
+        r_st_bad = client_bad.get(
+            "/v1/status", headers={"Authorization": "Bearer lifespan-test-token"}
+        )
         assert r_st_bad.status_code == 200
         assert r_st_bad.json()["refuse_run"] is True
         r_job_refused = client_bad.post(
@@ -1484,7 +1522,9 @@ def test_api_health_api_token_ok_live_host_testserver_and_replay_receive_disconn
     async def _send(msg: Any) -> None:
         sent_events.append(dict(msg))
 
-    mw = _WorkbenchSecurityMiddleware(_downstream_app, token_loader=lambda: "tok", allow_testserver=True)
+    mw = _WorkbenchSecurityMiddleware(
+        _downstream_app, token_loader=lambda: "tok", allow_testserver=True
+    )
     scope: dict[str, Any] = {
         "type": "http",
         "method": "POST",
@@ -1655,7 +1695,7 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     assert st_https == 200 and data_https == {"ok": True}
     monkeypatch.undo()
 
-    # 4. Direct CLI error & edge branches (scan, submit, jobs, ack --streams-map, backup fail, worker)
+    # 4. Direct CLI error/edge branches (scan, submit, jobs, ack --streams-map, backup, worker)
     fx = _load_asa_fixtures(project_root)
     es = MockESAdapter(
         initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
@@ -1742,8 +1782,20 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     capsys.readouterr()
 
     # Invalid jobs --limit / --offset -> exit 2
-    assert cli_mod.main(["--var-dir", var_arg, "--json", "jobs", "--limit", "0"], es_adapter=es, llm_adapter=llm) == 2
-    assert cli_mod.main(["--var-dir", var_arg, "--json", "jobs", "--offset", "-1"], es_adapter=es, llm_adapter=llm) == 2
+    assert (
+        cli_mod.main(
+            ["--var-dir", var_arg, "--json", "jobs", "--limit", "0"], es_adapter=es, llm_adapter=llm
+        )
+        == 2
+    )
+    assert (
+        cli_mod.main(
+            ["--var-dir", var_arg, "--json", "jobs", "--offset", "-1"],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 2
+    )
     capsys.readouterr()
 
     # Manual submit missing --manual -> exit 2
@@ -1769,12 +1821,20 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     capsys.readouterr()
 
     # Worker --once on empty queue -> exit 0, processed=0
-    assert cli_mod.main(["--var-dir", var_arg, "--json", "worker", "--once"], es_adapter=es, llm_adapter=llm) == 0
+    assert (
+        cli_mod.main(
+            ["--var-dir", var_arg, "--json", "worker", "--once"], es_adapter=es, llm_adapter=llm
+        )
+        == 0
+    )
     assert json.loads(capsys.readouterr().out)["processed"] == 0
 
     # Worker run_forever branch (monkeypatched to return immediately)
     monkeypatch.setattr(cli_mod.RepairWorker, "run_forever", lambda _self, **_kw: 0)
-    assert cli_mod.main(["--var-dir", var_arg, "--json", "worker"], es_adapter=es, llm_adapter=llm) == 0
+    assert (
+        cli_mod.main(["--var-dir", var_arg, "--json", "worker"], es_adapter=es, llm_adapter=llm)
+        == 0
+    )
     assert json.loads(capsys.readouterr().out)["processed"] == 0
     monkeypatch.undo()
 
@@ -1814,7 +1874,10 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     )
     capsys.readouterr()
 
-    assert cli_mod.main(["--var-dir", var_arg, "--json", "backup"], es_adapter=es, llm_adapter=llm) == 0
+    assert (
+        cli_mod.main(["--var-dir", var_arg, "--json", "backup"], es_adapter=es, llm_adapter=llm)
+        == 0
+    )
     capsys.readouterr()
 
     assert (
@@ -1842,7 +1905,7 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     )
     assert json.loads(capsys.readouterr().out)["acked"] is True
 
-    # API-mode CLI: scan with --old-events / --index-mapping / --sigma-rules, async re-attempt, ack --streams-map
+    # API-mode CLI: scan with --old-events/--index-mapping/--sigma-rules, re-attempt, ack map
     app_api = create_app(workbench_config, es_adapter=es, llm_adapter=llm)
     tclient = TestClient(app_api)
     headers = _auth_headers(workbench_config)
@@ -1906,7 +1969,7 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     assert rc_api_scan == 0
     api_cid = json.loads(capsys.readouterr().out)["case_ids"][0]
 
-    # Submit + run via API mode, then async re-attempt (default timeout 25s) & sync --run re-attempt (>=930s)
+    # Submit+run via API mode, then async re-attempt (25s) & sync --run re-attempt (>=930s)
     assert (
         cli_mod.main(
             [
@@ -2018,4 +2081,139 @@ def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
     capsys.readouterr()
 
 
+def test_compose_http_mock_llm_wiring_real_loopback_http(
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WORKBENCH_USE_HTTP_MOCK_LLM=1 contacts mock-llm over HTTP while stamping mock mode."""
+    import http.server
+    import os
+    import threading
 
+    from parser_repair.core import control_plane
+
+    hit_paths: list[str] = []
+
+    class _LocalMockLLMHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            hit_paths.append(f"GET {self.path}")
+            self._send_json(200, {"status": "ok", "mode": "mock"})
+
+        def do_POST(self) -> None:
+            hit_paths.append(f"POST {self.path}")
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(length) if length > 0 else b"{}"
+            req = json.loads(body.decode("utf-8"))
+            if self.path.rstrip("/") == "/tokenize":
+                txt = str(req.get("content", ""))
+                self._send_json(200, {"count": max(1, len(txt.split()))})
+                return
+            if self.path.rstrip("/") == "/v1/chat/completions":
+                msg = json.dumps(
+                    {
+                        "schema_version": "1.0.0",
+                        "kind": "abstain",
+                        "abstention_reason": {
+                            "code": "out_of_scope_processor",
+                            "text": "mock compose llm",
+                        },
+                    }
+                )
+                self._send_json(
+                    200,
+                    {
+                        "choices": [
+                            {
+                                "message": {"role": "assistant", "content": msg},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 16,
+                            "completion_tokens": 12,
+                            "total_tokens": 28,
+                        },
+                        "timings": {
+                            "prompt_ms": 5.0,
+                            "predicted_ms": 5.0,
+                            "predicted_per_second": 2400.0,
+                        },
+                    },
+                )
+                return
+            self._send_json(404, {"error": "not_found"})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LocalMockLLMHandler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("WORKBENCH_USE_HTTP_MOCK_LLM", "1")
+        cfg = WorkbenchConfig(
+            project_root=project_root,
+            var_dir=tmp_path / "var_http_mock",
+            adapter_mode="mock",
+            llm_base_url=f"http://127.0.0.1:{port}",
+        )
+        cfg.ensure_var_dirs()
+        cfg.api_token_file.write_text("http-mock-api-token\n", encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(cfg.api_token_file, 0o600)
+
+        es_adapter, llm_adapter = control_plane.build_local_adapters(cfg)
+        assert es_adapter.meta.is_mock is True
+        assert llm_adapter.meta.mode == "mock"
+        assert llm_adapter.meta.is_mock is True
+        assert llm_adapter.meta.label == "mock-llm-http"
+
+        # Real loopback HTTP calls hit /health, /tokenize, and /v1/chat/completions
+        assert llm_adapter.health() is True
+        assert llm_adapter.verify_pid_liveness() is True
+        assert llm_adapter.tokenize("hello mock compose llm") == 4
+        comp = llm_adapter.chat_completions(
+            {"model": "mock", "messages": [{"role": "user", "content": "hi"}]},
+            timeout_s=5.0,
+        )
+        assert b'"abstain"' in comp.raw_bytes
+        assert "GET /health" in hit_paths
+        assert "POST /tokenize" in hit_paths
+        assert "POST /v1/chat/completions" in hit_paths
+
+        # FastAPI create_app wires HTTP mock-llm cleanly while still reporting adapter_mode="mock"
+        hit_paths.clear()
+        app = create_app(cfg)
+        client = TestClient(app)
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        hdata = resp.json()
+        assert hdata["adapter_mode"] == "mock"
+        assert hdata["llm_ok"] is True
+        assert "[MOCKED]" in hdata["display_banner"]
+        assert "GET /health" in hit_paths
+
+        # Compose bridge URL (`http://mock-llm:8080`) also constructs cleanly in mock mode
+        compose_cfg = WorkbenchConfig(
+            project_root=project_root,
+            var_dir=tmp_path / "var_compose_host",
+            adapter_mode="mock",
+            llm_base_url="http://mock-llm:8080",
+        )
+        _, compose_llm = control_plane.build_local_adapters(compose_cfg)
+        assert compose_llm.meta.mode == "mock"
+        assert compose_llm.meta.is_mock is True
+        assert compose_llm.meta.label == "mock-llm-http"
+    finally:
+        srv.shutdown()
+        srv.server_close()

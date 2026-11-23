@@ -62,6 +62,7 @@ def _strict_pattern_validator(
     instance: Any,
     _schema: Any,
 ) -> Iterator[ValidationError]:
+    """Enforce ECMA-262 strict `$` end-of-string semantics for JSON Schema `pattern`."""
     if not validator.is_type(instance, "string") or not isinstance(patrn, str):
         return
     strict_pat = _ecma_dollar_to_py_end(patrn)
@@ -113,7 +114,52 @@ def strip_es_pipeline_timestamps(pipeline: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def check_json_depth(raw_bytes: bytes | str, *, max_depth: int = 32) -> None:
+    """Verify JSON nesting depth does not exceed `max_depth` in iterative O(N) time.
+
+    Ignores braces and brackets inside quoted JSON string literals and raises
+    `WorkbenchError(ReasonCode.SCHEMA_VIOLATION, http_status=422)` if nesting
+    depth exceeds `max_depth`.
+    """
+    raw = (
+        raw_bytes.encode("utf-8", errors="replace")
+        if isinstance(raw_bytes, str)
+        else bytes(raw_bytes)
+    )
+    if max_depth < 0:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"JSON nesting depth exceeds maximum allowed depth ({max_depth})",
+            http_status=422,
+        )
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:
+                escaped = True
+            elif byte == 0x22:
+                in_string = False
+            continue
+        if byte == 0x22:
+            in_string = True
+        elif byte in (0x7B, 0x5B):
+            depth += 1
+            if depth > max_depth:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"JSON nesting depth exceeds maximum allowed depth ({max_depth})",
+                    http_status=422,
+                )
+        elif byte in (0x7D, 0x5D):
+            depth = max(0, depth - 1)
+
+
 def _is_valid_rfc3339_datetime(value: object) -> bool:
+    """Return True iff `value` is a non-string or a valid RFC 3339 `date-time` string."""
     if not isinstance(value, str):
         return True
     match = _RFC3339_DATETIME_RE.fullmatch(value)
@@ -144,6 +190,7 @@ class SchemaRegistry:
     """Loads and validates against all 14 Draft 2020-12 schemas and `allowlist-1.0.0.json`."""
 
     def __init__(self, specs_dir: Path) -> None:
+        """Load `allowlist-1.0.0.json` and all 14 Draft 2020-12 schemas from `specs_dir`."""
         self.specs_dir: Path = Path(specs_dir)
         self._format_checker: FormatChecker = build_rfc3339_format_checker()
 
@@ -243,6 +290,7 @@ __all__ = [
     "StrictDraft202012Validator",
     "build_rfc3339_format_checker",
     "canonical_json_bytes",
+    "check_json_depth",
     "sha256_hex",
     "sha256_prefixed",
     "strip_es_pipeline_timestamps",

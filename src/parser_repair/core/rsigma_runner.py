@@ -119,6 +119,50 @@ def _validate_selection_modifiers(block: Any) -> None:
                 _validate_selection_modifiers(item)
 
 
+def _match_modified_value(
+    actual: Any,
+    expected: Any,
+    *,
+    has_cidr: bool,
+    has_re: bool,
+    str_mods: list[str],
+    cased: bool,
+) -> bool:
+    """Evaluate Sigma `cidr`, `re`, and string-position modifiers against a scalar value."""
+    if has_cidr:
+        if not isinstance(actual, str) or not isinstance(expected, str):
+            return False
+        try:
+            addr = ipaddress.ip_address(actual.strip())
+            net = ipaddress.ip_network(expected.strip(), strict=False)
+        except ValueError:
+            return False
+        if addr not in net:
+            return False
+
+    if has_re:
+        if not isinstance(expected, str):
+            return False
+        flags = 0 if cased else re.IGNORECASE
+        if re.search(expected, str(actual), flags=flags) is None:
+            return False
+
+    if str_mods:
+        s_act = str(actual)
+        s_exp = str(expected)
+        if not cased:
+            s_act = s_act.lower()
+            s_exp = s_exp.lower()
+        if "contains" in str_mods and s_exp not in s_act:
+            return False
+        if "startswith" in str_mods and not s_act.startswith(s_exp):
+            return False
+        if "endswith" in str_mods and not s_act.endswith(s_exp):
+            return False
+
+    return True
+
+
 def _match_single_value(
     actual: Any,
     expected: Any,
@@ -141,38 +185,14 @@ def _match_single_value(
     str_mods = [m for m in modifiers if m in ("contains", "startswith", "endswith")]
 
     if has_cidr or has_re or str_mods:
-        if has_cidr:
-            if not isinstance(actual, str) or not isinstance(expected, str):
-                return False
-            try:
-                addr = ipaddress.ip_address(actual.strip())
-                net = ipaddress.ip_network(expected.strip(), strict=False)
-            except ValueError:
-                return False
-            if addr not in net:
-                return False
-
-        if has_re:
-            if not isinstance(expected, str):
-                return False
-            flags = 0 if cased else re.IGNORECASE
-            if re.search(expected, str(actual), flags=flags) is None:
-                return False
-
-        if str_mods:
-            s_act = str(actual)
-            s_exp = str(expected)
-            if not cased:
-                s_act = s_act.lower()
-                s_exp = s_exp.lower()
-            if "contains" in str_mods and s_exp not in s_act:
-                return False
-            if "startswith" in str_mods and not s_act.startswith(s_exp):
-                return False
-            if "endswith" in str_mods and not s_act.endswith(s_exp):
-                return False
-
-        return True
+        return _match_modified_value(
+            actual,
+            expected,
+            has_cidr=has_cidr,
+            has_re=has_re,
+            str_mods=str_mods,
+            cased=cased,
+        )
 
     # Strict boolean vs integer separation (True != 1 in JSON/ECS!)
     if isinstance(expected, bool) or isinstance(actual, bool):
@@ -288,27 +308,32 @@ class _ConditionParser:
     """Recursive-descent boolean parser for Sigma `condition:` expressions (zero eval)."""
 
     def __init__(self, tokens: list[str], results: dict[str, bool]) -> None:
+        """Initialize parser with tokenized condition and per-selection boolean results."""
         self._tokens = tokens
         self._results = results
         self._pos = 0
 
     def _peek(self) -> str | None:
+        """Return the current lookahead token or `None` at end of input."""
         if self._pos < len(self._tokens):
             return self._tokens[self._pos]
         return None
 
     def _consume(self) -> str:
+        """Advance cursor and return the consumed condition token."""
         tok = self._tokens[self._pos]
         self._pos += 1
         return tok
 
     def parse(self) -> bool:
+        """Parse and evaluate the complete condition token stream."""
         val = self._parse_or()
         if self._pos != len(self._tokens):
             raise ValueError(f"Unexpected trailing Sigma condition token: {self._tokens[self._pos]!r}")
         return val
 
     def _parse_or(self) -> bool:
+        """Parse left-associative `or` expressions."""
         left = self._parse_and()
         while (tok := self._peek()) is not None and tok.lower() == "or":
             self._consume()
@@ -317,6 +342,7 @@ class _ConditionParser:
         return left
 
     def _parse_and(self) -> bool:
+        """Parse left-associative `and` expressions."""
         left = self._parse_not()
         while (tok := self._peek()) is not None and tok.lower() == "and":
             self._consume()
@@ -325,6 +351,7 @@ class _ConditionParser:
         return left
 
     def _parse_not(self) -> bool:
+        """Parse prefix unary `not` expressions."""
         tok = self._peek()
         if tok is not None and tok.lower() == "not":
             self._consume()
@@ -332,6 +359,7 @@ class _ConditionParser:
         return self._parse_primary()
 
     def _parse_primary(self) -> bool:
+        """Parse parenthesized expressions, `N/all of ...` quantifiers, or selection names."""
         tok = self._peek()
         if tok is None:
             raise ValueError("Unexpected end of Sigma condition expression")
@@ -396,6 +424,7 @@ class RSigmaRunner:
     """Sigma G4 rule evaluator with transparent live `rsigma` CLI / offline engine dispatch."""
 
     def __init__(self, rsigma_bin: str = "rsigma") -> None:
+        """Configure runner with target `rsigma` CLI executable name or path."""
         self._rsigma_bin = rsigma_bin
 
     def load_rules(self, rules_path: Path) -> list[dict[str, Any]]:

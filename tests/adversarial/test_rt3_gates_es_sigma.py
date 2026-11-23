@@ -581,6 +581,33 @@ def test_rt3_high4_g6_broadened_captures_and_thompson_prefixed_redos(
     )
     assert any("DATA:cisco.asa.reason->source.ip" in b for b in broad3)
 
+    # 3b. Proposal inserts ONLY `rename tmp_raw -> source.ip` onto an EXISTING broad capture
+    existing_broad_pipe = {
+        "description": "existing broad capture",
+        "processors": [
+            {"grok": {"field": "message", "patterns": [r"%{DATA:tmp_raw}"]}},
+            {"rename": {"field": "tmp_raw", "target_field": "source.ip"}},
+        ],
+    }
+    prop_rename_only = _make_proposal(
+        bundle,
+        [
+            {
+                "op": "insert",
+                "pipeline": bundle.base_pipeline,
+                "pointer": "/processors/1",
+                "processor": {"rename": {"field": "tmp_raw", "target_field": "source.ip"}},
+            },
+        ],
+    )
+    _, broad3b = check_g6_static(
+        proposal=prop_rename_only,
+        candidate_pipeline=existing_broad_pipe,
+        shown_failing=bundle.shown_failing,
+        critical_fields=crit,
+    )
+    assert any("DATA:tmp_raw->source.ip" in b for b in broad3b)
+
     # 4. C5 statically rejects `>= 8` consecutive overlapping optional atoms (Thompson bomb)
     prefixed_thompson = "^XY" + ("z?" * 28) + ("z" * 28) + "Q$"
     raw_bomb = _patch_bytes(

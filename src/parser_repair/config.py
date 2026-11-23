@@ -36,6 +36,7 @@ def clear_commit_sha_cache() -> None:
 
 
 def _default_project_root() -> Path:
+    """Discover repository root containing `docs/specs` from package path or CWD."""
     candidate = Path(__file__).resolve().parents[2]
     if (candidate / "docs" / "specs").is_dir():
         return candidate
@@ -43,6 +44,19 @@ def _default_project_root() -> Path:
     if (cwd_candidate / "docs" / "specs").is_dir():
         return cwd_candidate
     return candidate
+
+
+def _default_stream_fixtures() -> dict[str, dict[str, str]]:
+    """Return default per-pipeline fixture filenames under `configs/fixtures/`."""
+    return {
+        "logs-cisco_asa.log-default": {
+            "stream": "cisco-asa",
+            "base_pipeline": "asa_base_pipeline.json",
+            "index_mapping": "asa_index_mapping.json",
+            "old_events": "asa_events_old.jsonl",
+            "sigma_rules": "sigma_rules_asa.yml",
+        }
+    }
 
 
 def validate_loopback_url(
@@ -69,6 +83,7 @@ def validate_loopback_url(
 
 
 def _is_finite_number(value: object) -> bool:
+    """Return True iff `value` is a non-bool finite int or float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     if isinstance(value, float):
@@ -77,6 +92,7 @@ def _is_finite_number(value: object) -> bool:
 
 
 def _parse_bool_env(name: str, *, default: bool = False) -> bool:
+    """Parse a boolean environment variable with strict fail-closed validation."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -97,6 +113,7 @@ class WorkbenchConfig:
     configs_dir: Path = _UNSET_PATH
     var_dir: Path = _UNSET_PATH
     adapter_mode: Literal["live", "mock"] = "mock"
+    use_http_mock_llm: bool = False
     bind_host: str = "127.0.0.1"
     bind_port: int = 8000
     api_token_file: Path = _UNSET_PATH
@@ -114,8 +131,12 @@ class WorkbenchConfig:
     c4_timeout_s: float = 240.0
     t2_median_tok_s: float = 22.0
     rsigma_bin: str = "rsigma"
+    default_stream_fixtures: dict[str, dict[str, str]] = field(
+        default_factory=_default_stream_fixtures
+    )
 
     def __post_init__(self) -> None:
+        """Normalize paths and enforce loopback, TLS, boolean, and finite numeric invariants."""
         root = Path(self.project_root)
         object.__setattr__(self, "project_root", root)
 
@@ -142,6 +163,8 @@ class WorkbenchConfig:
 
         if self.adapter_mode not in ("live", "mock"):
             raise ValueError(f"Unsupported adapter_mode: {self.adapter_mode!r}")
+        if not isinstance(self.use_http_mock_llm, bool):
+            raise ValueError(f"use_http_mock_llm must be bool: {self.use_http_mock_llm!r}")
         if self.bind_host not in _LOOPBACK_HOSTS:
             raise ValueError(
                 f"Non-loopback bind_host is forbidden (ADR-018/ADR-030): {self.bind_host!r}"
@@ -173,77 +196,106 @@ class WorkbenchConfig:
             raise ValueError(f"c4_timeout_s must be finite and > 0: {self.c4_timeout_s}")
         if not _is_finite_number(self.t2_median_tok_s) or self.t2_median_tok_s <= 0:
             raise ValueError(f"t2_median_tok_s must be finite and > 0: {self.t2_median_tok_s}")
+        if not isinstance(self.default_stream_fixtures, dict) or not all(
+            isinstance(k, str)
+            and isinstance(v, dict)
+            and all(isinstance(fk, str) and isinstance(fv, str) for fk, fv in v.items())
+            for k, v in self.default_stream_fixtures.items()
+        ):
+            raise ValueError("default_stream_fixtures must map str -> dict[str, str]")
+        normalized_fixtures = {
+            k: dict(v) for k, v in self.default_stream_fixtures.items()
+        }
+        object.__setattr__(self, "default_stream_fixtures", normalized_fixtures)
 
     @property
     def db_path(self) -> Path:
+        """Return path to the authoritative SQLite database (`var/jobs.sqlite`)."""
         return self.var_dir / "jobs.sqlite"
 
     @property
     def cas_dir(self) -> Path:
+        """Return path to the read-only CAS object store directory (`var/cas`)."""
         return self.var_dir / "cas"
 
     @property
     def cases_dir(self) -> Path:
+        """Return path to materialized CaseBundle storage (`var/cases`)."""
         return self.var_dir / "cases"
 
     @property
     def records_path(self) -> Path:
+        """Return path to the hash-chained outbox ledger (`var/records/run_records.jsonl`)."""
         return self.var_dir / "records" / "run_records.jsonl"
 
     @property
     def reports_dir(self) -> Path:
+        """Return path to rendered C8 HTML review reports (`var/reports`)."""
         return self.var_dir / "reports"
 
     @property
     def locks_dir(self) -> Path:
+        """Return path to cross-platform lockfiles (`var/locks`)."""
         return self.var_dir / "locks"
 
     @property
     def secrets_dir(self) -> Path:
+        """Return path to runtime secret files (`var/secrets`)."""
         return self.var_dir / "secrets"
 
     @property
     def backups_dir(self) -> Path:
+        """Return path to state backup archives (`var/backups`)."""
         return self.var_dir / "backups"
 
     @property
     def exports_dir(self) -> Path:
+        """Return path to exported evidence archives (`var/exports`)."""
         return self.var_dir / "exports"
 
     @property
     def worker_lock_path(self) -> Path:
+        """Return path to the exclusive worker lockfile."""
         return self.locks_dir / "worker.lock"
 
     @property
     def activation_lock_path(self) -> Path:
+        """Return path to the exclusive C9 activation/restore lockfile."""
         return self.locks_dir / "activation.lock"
 
     @property
     def outbox_lock_path(self) -> Path:
+        """Return path to the exclusive outbox flush lockfile."""
         return self.locks_dir / "outbox.lock"
 
     @property
     def schema_sql_path(self) -> Path:
+        """Return path to the immutable SQLite DDL contract (`docs/specs/schema.sql`)."""
         return self.specs_dir / "schema.sql"
 
     @property
     def allowlist_path(self) -> Path:
+        """Return path to the immutable processor allowlist (`docs/specs/allowlist-1.0.0.json`)."""
         return self.specs_dir / "allowlist-1.0.0.json"
 
     @property
     def schemas_dir(self) -> Path:
+        """Return path to the 14 immutable Draft 2020-12 JSON schemas directory."""
         return self.specs_dir / "schemas"
 
     @property
     def model_lock_path(self) -> Path:
+        """Return path to the model profile lockfile (`configs/model.lock.json`)."""
         return self.configs_dir / "model.lock.json"
 
     @property
     def env_lock_path(self) -> Path:
+        """Return path to the environment pin lockfile (`configs/env.lock.json`)."""
         return self.configs_dir / "env.lock.json"
 
     @property
     def prompt_path(self) -> Path:
+        """Return path to the C4 system prompt file (`configs/c4_system_prompt.txt`)."""
         return self.configs_dir / "c4_system_prompt.txt"
 
     @classmethod
@@ -274,6 +326,7 @@ class WorkbenchConfig:
         if raw_mode not in ("live", "mock"):
             raise ValueError(f"Unsupported WORKBENCH_ADAPTER_MODE: {raw_mode!r}")
         adapter_mode = cast(Literal["live", "mock"], raw_mode)
+        use_http_mock_llm = _parse_bool_env("WORKBENCH_USE_HTTP_MOCK_LLM", default=False)
 
         bind_host = os.getenv("WORKBENCH_BIND_HOST", "127.0.0.1").strip()
         bind_port = int(os.getenv("WORKBENCH_BIND_PORT", "8000"))
@@ -324,6 +377,7 @@ class WorkbenchConfig:
             configs_dir=root / "configs",
             var_dir=resolved_var,
             adapter_mode=adapter_mode,
+            use_http_mock_llm=use_http_mock_llm,
             bind_host=bind_host,
             bind_port=bind_port,
             api_token_file=api_token_file,

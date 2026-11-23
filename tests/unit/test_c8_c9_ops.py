@@ -1,4 +1,4 @@
-"""Unit tests for C8 report/approval/revocation, C9 activation/T12b/monotonic restore, backup & export."""
+"""Unit tests for C8 review/approval, C9 activation/T12b/restore, backup, export & worker ops."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ def _seed_awaiting_review_job(
     adapter_is_mock: bool = True,
     rsigma_is_mock: bool = True,
 ) -> tuple[str, str, str]:
-    """Create a job in `awaiting_review` with valid CAS proposal, gate report, receipt, and C8 HTML."""
+    """Create an `awaiting_review` job with valid CAS proposal, gate report, receipt, & C8 HTML."""
     base_sha = cas.put_json(strip_es_pipeline_timestamps(base_pipeline))
     cand_sha = cas.put_json(strip_es_pipeline_timestamps(candidate_pipeline))
     proposal_doc = {
@@ -456,7 +456,8 @@ def test_c9_t12b_readback_mismatch_reinstall_order(
     # seq=3: reinstall P0 (ok=1, reason_code=None)
     with db.read_conn() as rconn:
         acts = rconn.execute(
-            "SELECT seq, action, ok, reason_code, parser_sha256 FROM activations WHERE stream = ? ORDER BY seq ASC",
+            "SELECT seq, action, ok, reason_code, parser_sha256 "
+            "FROM activations WHERE stream = ? ORDER BY seq ASC",
             (_STREAM,),
         ).fetchall()
     assert len(acts) == 3
@@ -629,7 +630,7 @@ def test_c9_monotonic_outcome_alarm_restore_p2_p1_p0_manual_recovery(
     assert rst2.ok and rst2.parser_sha256 == p0_sha
     assert db.is_approval_revoked(p1_app_sha) is True
 
-    # 3rd outcome_alarm restore: past P0 -> manual recovery required (409 REFUSE_RUN), 0 rows deleted!
+    # 3rd outcome_alarm restore: past P0 -> manual recovery (409 REFUSE_RUN), 0 rows deleted!
     with pytest.raises(WorkbenchError) as exc_exhausted:
         c9_release.restore_stream(
             stream=_STREAM,
@@ -714,7 +715,9 @@ def test_c9_recover_interrupted_activations_all_branches(
         config=workbench_config,
         streams_to_pipelines={_STREAM: _PIPE_ID},
     )
-    assert len(resolved2) == 1 and resolved2[0].ok == 0 and resolved2[0].reason_code == "interrupted"
+    assert (
+        len(resolved2) == 1 and resolved2[0].ok == 0 and resolved2[0].reason_code == "interrupted"
+    )
 
     # Branch 3: unknown digest -> ok=0 interrupted AND raises refuse_run!
     es_adapter.oob_mutate_pipeline(_PIPE_ID, p_rogue)
@@ -952,7 +955,7 @@ def test_c9_superseded_branches_es_down_and_ack_refusals(
         config=workbench_config,
     )
 
-    # 1. Revoking an approved job's approval BEFORE activate -> approved -> superseded(approval_revoked)
+    # 1. Revoking approved job's approval BEFORE activate -> superseded(approval_revoked)
     _, _, r1 = _seed_awaiting_review_job(
         job_id="job-rev-before-act",
         base_pipeline=p0,
@@ -1005,7 +1008,11 @@ def test_c9_superseded_branches_es_down_and_ack_refusals(
         )
     assert exc_rev.value.reason_code == ReasonCode.APPROVAL_REVOKED
     j_rev = db.get_job("job-rev-before-act")
-    assert j_rev is not None and j_rev.state == "superseded" and j_rev.reason_code == "approval_revoked"
+    assert (
+        j_rev is not None
+        and j_rev.state == "superseded"
+        and j_rev.reason_code == "approval_revoked"
+    )
 
     # 2. Stale lock at activation time -> approved -> superseded(receipt_stale)
     _, _, r2 = _seed_awaiting_review_job(
@@ -1417,7 +1424,7 @@ def test_m6_startup_check_es_unreachable_orphan_jobs_and_lock_errors(
     assert len(alarm_recs) == 1
     assert alarm_recs[0]["metrics"]["refuse_run"] is True
 
-    # 2. In-flight activation when ES is UP and live matches previous (P0) -> interrupted without alarm
+    # 2. In-flight activation when ES is UP and live matches P0 -> interrupted without alarm
     es_adapter.set_stopped("sandbox-es", False)
     db.claim_activation(
         stream=_STREAM,
@@ -1614,7 +1621,7 @@ def test_c9_error_branches_c7_alarm_and_double_readback_reinstall_failure(
     monkeypatch.setattr(db, "get_latest_receipt_for_job", orig_get_latest)
     assert e_void.value.reason_code == ReasonCode.RECEIPT_CHANGED
 
-    # 4. Activate P1 with mismatching expected_old_events -> C7 post-release replay raises outcome_alarm!
+    # 4. Activate P1 with mismatching expected_old_events -> C7 replay raises outcome_alarm!
     _, p1_sha, r_p1 = _seed_awaiting_review_job(
         job_id="job-c7-alarm",
         base_pipeline=p0,
@@ -1679,7 +1686,7 @@ def test_c9_error_branches_c7_alarm_and_double_readback_reinstall_failure(
         config=workbench_config,
     )
 
-    # 5. Live base drift (job approved against P0 while P1 is now active) -> superseded(receipt_changed)
+    # 5. Live base drift (approved against P0 while P1 is active) -> superseded(receipt_changed)
     _, _, r_stale_base = _seed_awaiting_review_job(
         job_id="job-base-drift-c9",
         base_pipeline=p0,
@@ -1720,7 +1727,7 @@ def test_c9_error_branches_c7_alarm_and_double_readback_reinstall_failure(
         )
     assert e_bd.value.reason_code == ReasonCode.RECEIPT_CHANGED
 
-    # 6. Double readback mismatch (activate AND reinstall both fail readback!) -> raises refuse_run alarm!
+    # 6. Double readback mismatch (activate AND reinstall fail readback) -> raises refuse_run!
     _, _, r_p2 = _seed_awaiting_review_job(
         job_id="job-double-rb-fail",
         base_pipeline=p1,
@@ -1851,7 +1858,11 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
     assert e_off.value.reason_code == ReasonCode.ILLEGAL_TRANSITION
 
     case01_path = (
-        project_root / "configs" / "fixtures" / "benchmark_cases" / "case_01_asa_302013_ftd_prefix.json"
+        project_root
+        / "configs"
+        / "fixtures"
+        / "benchmark_cases"
+        / "case_01_asa_302013_ftd_prefix.json"
     )
     case01 = json.loads(case01_path.read_text(encoding="utf-8"))
     es = MockESAdapter(
@@ -1898,7 +1909,7 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
         base_worker.re_attempt("job-nonexistent")
     assert e_re404.value.http_status == 404
 
-    # 3. H4: Attempt 1 fails search_pass (bad grok) -> feedback carries `gate_g2_failed` to Attempt 2 -> passes!
+    # 3. H4: Attempt 1 fails search_pass -> feedback carries `gate_g2_failed` to Attempt 2 -> ok!
     bad_grok_patch = json.dumps(
         {
             "schema_version": "1.0.0",
@@ -1972,7 +1983,7 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
     attempt2_user_msg = llm_retry.seen_requests[1]["messages"][1]["content"]
     assert "gate_g1_failed" in attempt2_user_msg or "gate_g2_failed" in attempt2_user_msg
 
-    # 4. H4: search_pass passes on attempt 1, held_out FAILS -> ZERO retries (only 1 attempt charged!)
+    # 4. H4: search_pass passes attempt 1, held_out FAILS -> ZERO retries (1 attempt charged!)
     ho_fail_oracle = json.loads(json.dumps(bundle.oracle))
     ho_fail_lines = []
     for h in bundle.heldout_lines:
@@ -2003,9 +2014,11 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
     ho_fail_done = base_worker.run_job_by_id("job-h4-ho-no-retry")
     assert ho_fail_done.state == "gates_failed"
     assert ho_fail_done.reason_code is None
-    assert db.count_job_attempts("job-h4-ho-no-retry") == 1  # Strictly NO retry on held_out failure!
+    assert (
+        db.count_job_attempts("job-h4-ho-no-retry") == 1
+    )  # Strictly NO retry on held_out failure!
 
-    # 5. L2: 3 exhausted search_pass attempts preserve c4_prefill_ms, c4_decode_ms, tokens & cas_digests!
+    # 5. L2: 3 exhausted attempts preserve c4_prefill_ms, c4_decode_ms, tokens & cas_digests!
     w_redos = RepairWorker(
         config=workbench_config,
         db=db,
@@ -2028,7 +2041,9 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
     assert l2_done.state == "gates_failed"
     assert db.count_job_attempts("job-l2-exhaust") == 3
     final_l2_rec = [
-        r for r in outbox.iter_records() if r.get("job_id") == "job-l2-exhaust" and r.get("step") == "gates_failed"
+        r
+        for r in outbox.iter_records()
+        if r.get("job_id") == "job-l2-exhaust" and r.get("step") == "gates_failed"
     ][-1]
     assert final_l2_rec["timings_ms"]["c4_prefill_ms"] is not None
     assert final_l2_rec["timings_ms"]["c4_decode_ms"] is not None
@@ -2052,7 +2067,10 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
         method="manual",
         mode="workflow",
     )
-    assert base_worker.run_job_by_id("job-man-bad", manual_patch_bytes=b"NOT JSON").state == "gates_failed"
+    assert (
+        base_worker.run_job_by_id("job-man-bad", manual_patch_bytes=b"NOT JSON").state
+        == "gates_failed"
+    )
 
     man_abs = json.dumps(
         {
@@ -2068,7 +2086,10 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
         method="manual",
         mode="workflow",
     )
-    assert base_worker.run_job_by_id("job-man-abstain", manual_patch_bytes=man_abs).state == "abstained"
+    assert (
+        base_worker.run_job_by_id("job-man-abstain", manual_patch_bytes=man_abs).state
+        == "abstained"
+    )
 
     # Inconclusive held-out (< 3 distinct heldout lines) -> failed(inconclusive)
     inc_bundle = c2_store.CaseBundle.from_dict(
@@ -2138,12 +2159,12 @@ def test_worker_h4_search_vs_heldout_l2_metrics_and_error_branches(
     )
     assert base_worker.run_job_by_id("job-b1-abs").state == "abstained"
 
-    # 7. re_attempt wrong state (409), attempt cap 3/3 (409), C3/C6 ES-down errors, and refuse_run block
+    # 7. re_attempt wrong state (409), attempt cap 3/3 (409), C3/C6 ES-down, & refuse_run block
     with pytest.raises(WorkbenchError) as e_re_state:
         base_worker.re_attempt("job-b1-abs")
     assert e_re_state.value.http_status == 409
 
-    # Exhaust re_attempt on job-h4-search-retry (already at 2/3 -> 3/3 succeeds, then 4th fails 409!)
+    # Exhaust re_attempt on job-h4-search-retry (at 2/3 -> 3/3 succeeds, then 4th fails 409!)
     re3 = base_worker.re_attempt("job-h4-search-retry")
     assert re3.state == "awaiting_review" and db.count_job_attempts("job-h4-search-retry") == 3
     with pytest.raises(WorkbenchError) as e_re_cap:
@@ -2253,7 +2274,9 @@ def test_l4_env_lock_docker_cacert_and_config_mock_llm_host(
 
     # DockerESAdapter passes --cacert instead of -k when ca_cert_path is configured
     captured: list[list[str]] = []
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(
+        "shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None
+    )
 
     def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         captured.append(list(cmd))
@@ -2270,7 +2293,7 @@ def test_l4_env_lock_docker_cacert_and_config_mock_llm_host(
     assert "/usr/share/elasticsearch/config/certs/http_ca.crt" in captured[-1]
     assert "-k" not in captured[-1]
 
-    # Config: mock-llm allowed ONLY in mock mode; rejected in live mode; external hosts always rejected
+    # Config: mock-llm allowed ONLY in mock mode; rejected in live mode; external rejected
     cfg_mock = WorkbenchConfig(
         project_root=project_root,
         var_dir=tmp_path / "var_m",
@@ -2335,7 +2358,11 @@ def test_worker_and_evidence_export_error_branches_coverage(
     assert "ingest pipeline" in prompt_txt and prompt_sha.startswith("sha256:")
 
     case01_path = (
-        project_root / "configs" / "fixtures" / "benchmark_cases" / "case_01_asa_302013_ftd_prefix.json"
+        project_root
+        / "configs"
+        / "fixtures"
+        / "benchmark_cases"
+        / "case_01_asa_302013_ftd_prefix.json"
     )
     case01 = json.loads(case01_path.read_text(encoding="utf-8"))
     es = MockESAdapter(
@@ -2372,8 +2399,12 @@ def test_worker_and_evidence_export_error_branches_coverage(
         rsigma=rsigma,
     )
 
-    # 2. Bundle with base_pipeline_body=None & missing from CAS -> fetches from eval-es (and fails when ES down!)
-    no_body_dict = {**bundle.to_dict(), "case_id": "case-cccc111122223333", "base_sha256": "sha256:" + "d" * 64}
+    # 2. Bundle with base_pipeline_body=None & missing from CAS -> fetches from eval-es
+    no_body_dict = {
+        **bundle.to_dict(),
+        "case_id": "case-cccc111122223333",
+        "base_sha256": "sha256:" + "d" * 64,
+    }
     no_body_dict.pop("base_pipeline_body", None)
     (workbench_config.cases_dir / "case-cccc111122223333.json").write_text(
         json.dumps(no_body_dict),
@@ -2399,7 +2430,13 @@ def test_worker_and_evidence_export_error_branches_coverage(
         return orig_eval(**kw)
 
     monkeypatch.setattr(c6_c7_gates, "evaluate_candidate", _boom_search)
-    db.enqueue_job(job_id="job-c6-srch-err", stream=bundle.stream, case_id=bundle.case_id, method="c4", mode="benchmark")
+    db.enqueue_job(
+        job_id="job-c6-srch-err",
+        stream=bundle.stream,
+        case_id=bundle.case_id,
+        method="c4",
+        mode="benchmark",
+    )
     assert worker.run_job_by_id("job-c6-srch-err").reason_code == "dependency_error"
 
     def _boom_held(**kw: Any) -> Any:
@@ -2408,7 +2445,13 @@ def test_worker_and_evidence_export_error_branches_coverage(
         return orig_eval(**kw)
 
     monkeypatch.setattr(c6_c7_gates, "evaluate_candidate", _boom_held)
-    db.enqueue_job(job_id="job-c6-held-err", stream=bundle.stream, case_id=bundle.case_id, method="c4", mode="benchmark")
+    db.enqueue_job(
+        job_id="job-c6-held-err",
+        stream=bundle.stream,
+        case_id=bundle.case_id,
+        method="c4",
+        mode="benchmark",
+    )
     assert worker.run_job_by_id("job-c6-held-err").reason_code == "dependency_error"
 
     # Manual single-eval C6 error, manual gates_failed, and manual inconclusive
@@ -2427,20 +2470,53 @@ def test_worker_and_evidence_export_error_branches_coverage(
             "explanation": "Manual non-matching grok",
         }
     ).encode("utf-8")
-    db.enqueue_job(job_id="job-man-c6-err", stream=bundle.stream, case_id=bundle.case_id, method="manual", mode="workflow")
-    assert worker.run_job_by_id("job-man-c6-err", manual_patch_bytes=valid_manual_patch).reason_code == "dependency_error"
+    db.enqueue_job(
+        job_id="job-man-c6-err",
+        stream=bundle.stream,
+        case_id=bundle.case_id,
+        method="manual",
+        mode="workflow",
+    )
+    assert (
+        worker.run_job_by_id("job-man-c6-err", manual_patch_bytes=valid_manual_patch).reason_code
+        == "dependency_error"
+    )
 
     monkeypatch.setattr(c6_c7_gates, "evaluate_candidate", orig_eval)
-    db.enqueue_job(job_id="job-man-gfail", stream=bundle.stream, case_id=bundle.case_id, method="manual", mode="workflow")
-    assert worker.run_job_by_id("job-man-gfail", manual_patch_bytes=valid_manual_patch).state == "gates_failed"
+    db.enqueue_job(
+        job_id="job-man-gfail",
+        stream=bundle.stream,
+        case_id=bundle.case_id,
+        method="manual",
+        mode="workflow",
+    )
+    assert (
+        worker.run_job_by_id("job-man-gfail", manual_patch_bytes=valid_manual_patch).state
+        == "gates_failed"
+    )
 
     # Manual inconclusive (< 3 distinct heldout lines)
-    inc_dict = {**bundle.to_dict(), "case_id": "case-dddd111122223333", "heldout_lines": bundle.heldout_lines[:1]}
-    (workbench_config.cases_dir / "case-dddd111122223333.json").write_text(json.dumps(inc_dict), encoding="utf-8")
-    db.enqueue_job(job_id="job-man-inc", stream=bundle.stream, case_id="case-dddd111122223333", method="manual", mode="workflow")
-    assert worker.run_job_by_id("job-man-inc", manual_patch_bytes=valid_manual_patch).reason_code == "inconclusive"
+    inc_dict = {
+        **bundle.to_dict(),
+        "case_id": "case-dddd111122223333",
+        "heldout_lines": bundle.heldout_lines[:1],
+    }
+    (workbench_config.cases_dir / "case-dddd111122223333.json").write_text(
+        json.dumps(inc_dict), encoding="utf-8"
+    )
+    db.enqueue_job(
+        job_id="job-man-inc",
+        stream=bundle.stream,
+        case_id="case-dddd111122223333",
+        method="manual",
+        mode="workflow",
+    )
+    assert (
+        worker.run_job_by_id("job-man-inc", manual_patch_bytes=valid_manual_patch).reason_code
+        == "inconclusive"
+    )
 
-    # 4. evidence_export negative branches: bad zip, missing manifest, digest mismatch, delete_expired validation
+    # 4. evidence_export negative branches: bad zip, missing manifest, digest mismatch, delete
     corrupt_zip = tmp_path / "corrupt.zip"
     corrupt_zip.write_bytes(b"not-a-zip-file")
     ok_cor, errs_cor = evidence_export.verify_evidence_zip(corrupt_zip)
@@ -2459,7 +2535,7 @@ def test_worker_and_evidence_export_error_branches_coverage(
     ok_bh, errs_bh = evidence_export.verify_evidence_zip(bad_hash_zip)
     assert ok_bh is False and len(errs_bh) >= 2
 
-    # delete_expired_artifacts validation branches (empty items, missing relpath, escape, sha mismatch, absent)
+    # delete_expired_artifacts validation (empty items, missing relpath, escape, sha, absent)
     for bad_items in (
         [],
         [{"artifact_class": "processed_cas", "relative_path": ""}],
@@ -2488,7 +2564,13 @@ def test_worker_and_evidence_export_error_branches_coverage(
             operator="alice",
             retention_policy="30d",
             reason="bad sha test",
-            target_items=[{"artifact_class": "processed_cas", "relative_path": live_rel, "sha256": "sha256:" + "0" * 64}],
+            target_items=[
+                {
+                    "artifact_class": "processed_cas",
+                    "relative_path": live_rel,
+                    "sha256": "sha256:" + "0" * 64,
+                }
+            ],
             db=db,
             cas=cas,
             outbox=outbox,
@@ -2501,7 +2583,13 @@ def test_worker_and_evidence_export_error_branches_coverage(
         operator="alice",
         retention_policy="30d",
         reason="retroactive tombstone",
-        target_items=[{"artifact_class": "processed_cas", "relative_path": "cas/aa/" + "a" * 64 + ".bin", "sha256": "sha256:" + "a" * 64}],
+        target_items=[
+            {
+                "artifact_class": "processed_cas",
+                "relative_path": "cas/aa/" + "a" * 64 + ".bin",
+                "sha256": "sha256:" + "a" * 64,
+            }
+        ],
         db=db,
         cas=cas,
         outbox=outbox,
@@ -2693,7 +2781,7 @@ def test_c9_restore_stream_missing_or_corrupt_cas_leaves_zero_inflight_rows(
     outbox: OutboxWriter,
     schemas: SchemaRegistry,
 ) -> None:
-    """Missing/corrupt CAS during restore_stream MUST raise REFUSE_RUN with 0 orphaned ok=NULL rows."""
+    """Missing/corrupt CAS on restore_stream MUST raise REFUSE_RUN with 0 orphaned ok=NULL rows."""
     p0 = _make_pipeline("p0")
     p1 = _make_pipeline("p1")
     es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
@@ -2774,7 +2862,7 @@ def test_c9_restore_stream_missing_or_corrupt_cas_leaves_zero_inflight_rows(
     assert exc_miss.value.reason_code == ReasonCode.REFUSE_RUN
     assert db.get_inflight_activations() == []
 
-    # Restore P1 blob, then corrupt P0 blob for OUTCOME_ALARM restore -> REFUSE_RUN, 0 in-flight rows!
+    # Restore P1 blob, then corrupt P0 blob for OUTCOME_ALARM -> REFUSE_RUN, 0 in-flight rows!
     cas.put_bytes(p1_orig_bytes)
     p0_blob = cas.object_path(p0_sha)
     p0_orig_bytes = p0_blob.read_bytes()
@@ -2829,7 +2917,7 @@ def test_c9_post_release_c7_error_still_runs_backup_and_returns_activated(
     schemas: SchemaRegistry,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Post-release C7 WorkbenchError after commit MUST alarm, STILL run backup, and return ok=True."""
+    """Post-release C7 WorkbenchError after commit MUST alarm, still run backup, return ok=True."""
     import json
 
     from parser_repair.core import c6_c7_gates
@@ -2986,12 +3074,12 @@ def test_c8_kill_m014_stale_voided_receipt_rejected_without_superseding_job(
     outbox: OutboxWriter,
     schemas: SchemaRegistry,
 ) -> None:
-    """Kill mutant M014 (`c8_report.py:456`): stale voided receipt raises RECEIPT_CHANGED without superseding."""
+    """Kill mutant M014 (`c8_report.py:456`): stale voided receipt raises RECEIPT_CHANGED."""
     p0 = _make_pipeline("p0")
     p1 = _make_pipeline("p1")
     p2 = _make_pipeline("p2")
 
-    # Seed Attempt 1 receipt r1 on job-m014, then void r1 and record newer valid Attempt 2 receipt r2.
+    # Seed Attempt 1 receipt r1 on job-m014, void r1, and record newer Attempt 2 receipt r2.
     base_sha, _, r1 = _seed_awaiting_review_job(
         job_id="job-m014",
         base_pipeline=p0,
@@ -3076,7 +3164,7 @@ def test_c8_kill_m014_stale_voided_receipt_rejected_without_superseding_job(
         reports_dir=workbench_config.reports_dir,
     )
 
-    # 1. Submitting stale voided r1 while newer valid r2 exists -> RECEIPT_CHANGED AND job stays awaiting_review!
+    # 1. Submitting stale voided r1 while r2 exists -> RECEIPT_CHANGED; stays awaiting_review!
     with pytest.raises(WorkbenchError) as exc_stale_voided:
         c8_report.approve_receipt(
             job_id="job-m014",
@@ -3163,7 +3251,7 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise hardened lock-file schemas, template hashes, active locks, corrupt cases, & DB/CAS error paths."""
+    """Exercise lock-file schemas, template hashes, active locks, corrupt cases, & DB/CAS paths."""
     import json
     import sqlite3
 
@@ -3245,7 +3333,10 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
         {"default_profile": "missing", "profiles": {}},
         {"default_profile": "p1", "profiles": {"": {"model_id": "x"}}},
         {"default_profile": "p1", "profiles": {"p1": "not-a-dict"}},
-        {"default_profile": "p1", "profiles": {"p1": {"model_id": "", "model_sha256": "sha256:" + "a" * 64}}},
+        {
+            "default_profile": "p1",
+            "profiles": {"p1": {"model_id": "", "model_sha256": "sha256:" + "a" * 64}},
+        },
         {"default_profile": "p1", "profiles": {"p1": {"model_id": "m", "model_sha256": "bad-sha"}}},
         {
             "default_profile": "p1",
@@ -3441,21 +3532,32 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
         mp.setattr(
             outbox,
             "recover_and_verify",
-            lambda: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "db boom", http_status=503)),
+            lambda: (_ for _ in ()).throw(
+                WorkbenchError(ReasonCode.REFUSE_RUN, "db boom", http_status=503)
+            ),
         )
         st_ob_err = startup_check.run_startup_check(
             db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config
         )
-        assert st_ob_err.refuse_run is True and any("db_error:db boom" in e for e in st_ob_err.errors)
+        assert st_ob_err.refuse_run is True and any(
+            "db_error:db boom" in e for e in st_ob_err.errors
+        )
 
     with monkeypatch.context() as mp:
         mp.setattr(
             outbox,
             "get_tombstone_digests",
-            lambda _cas: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "tomb boom", http_status=503)),
+            lambda _cas: (_ for _ in ()).throw(
+                WorkbenchError(ReasonCode.REFUSE_RUN, "tomb boom", http_status=503)
+            ),
         )
         st_tb = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=False,
         )
         assert any("tombstone_verify_error:tomb boom" in e for e in st_tb.errors)
 
@@ -3466,7 +3568,12 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
             lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("req locked")),
         )
         st_req = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=False,
         )
         assert any("db_error:req locked" in e for e in st_req.errors)
 
@@ -3482,7 +3589,12 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
             lambda **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("alarm write fail")),
         )
         st_cas_err = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=False,
         )
         assert any("cas:cas_verify_error:cas io fail" in e for e in st_cas_err.errors)
         assert any("startup_alarm_error:alarm write fail" in e for e in st_cas_err.errors)
@@ -3491,10 +3603,17 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
         mp.setattr(
             db,
             "list_jobs",
-            lambda **_kw: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "job err", http_status=503)),
+            lambda **_kw: (_ for _ in ()).throw(
+                WorkbenchError(ReasonCode.REFUSE_RUN, "job err", http_status=503)
+            ),
         )
         st_oj_wb = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=True,
         )
         assert any("orphan_job_recovery_error:job err" in e for e in st_oj_wb.errors)
 
@@ -3505,7 +3624,12 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
             lambda **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("job sql fail")),
         )
         st_oj_sql = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=True,
         )
         assert any("orphan_job_recovery_error:job sql fail" in e for e in st_oj_sql.errors)
 
@@ -3513,10 +3637,17 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
         mp.setattr(
             db,
             "get_inflight_activations",
-            lambda **_kw: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "act err", http_status=503)),
+            lambda **_kw: (_ for _ in ()).throw(
+                WorkbenchError(ReasonCode.REFUSE_RUN, "act err", http_status=503)
+            ),
         )
         st_oa_wb = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=True,
         )
         assert any("orphan_activation_recovery_error:act err" in e for e in st_oa_wb.errors)
 
@@ -3527,7 +3658,12 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
             lambda **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("act sql fail")),
         )
         st_oa_sql = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=True,
         )
         assert any("orphan_activation_recovery_error:act sql fail" in e for e in st_oa_sql.errors)
 
@@ -3538,7 +3674,12 @@ def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_e
             lambda **_kw: (_ for _ in ()).throw(sqlite3.DatabaseError("alarm state fail")),
         )
         st_as_err = startup_check.run_startup_check(
-            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            recover_orphans=False,
         )
         assert any("alarm_state_error:alarm state fail" in e for e in st_as_err.errors)
         assert st_as_err.refuse_run is True
@@ -3553,7 +3694,7 @@ def test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise c9_release ES PUT failures, reinstall ES failures, post-write revocation, & orphan recovery."""
+    """Exercise c9_release ES PUT/reinstall failures, post-write revocation, & orphan recovery."""
     from parser_repair.core import reconcile
     from parser_repair.core.outbox import AlarmState
 
@@ -3830,7 +3971,7 @@ def test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards(
     assert j_pr is not None and j_pr.state == "activation_failed"
     assert exc_post_rev.value.context["reinstalled_prior_sha256"] == p0_sha
 
-    # 7. recover_interrupted_activations with job_id set on ALL 3 branches + ES unreachable/unmapped!
+    # 7. recover_interrupted_activations with job_id on ALL 3 branches + ES down/unmapped!
     for jid, es_mode, map_streams, expected_state, expected_ok in (
         ("job-rec-ok", "match_cand", True, "activated", 1),
         ("job-rec-prev", "match_prev", True, "activation_failed", 0),
@@ -3907,7 +4048,23 @@ def test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards(
     es_adapter.set_stopped("sandbox-es", False)
     es_adapter.oob_mutate_pipeline(_PIPE_ID, p0)
 
-    # 8. ack_alarms defense-in-depth guards: active_approval_revoked_streams & tampered outbox!
+    # 8. ack_alarms defense-in-depth guards: blank operator/reason, active_approval_revoked_streams & tampered outbox!
+    for bad_op, bad_reason in (("", "valid reason"), ("alice", "   ")):
+        with pytest.raises(WorkbenchError) as exc_blank_ack:
+            c9_release.ack_alarms(
+                stream=_STREAM,
+                pipeline_id=_PIPE_ID,
+                reason=bad_reason,
+                operator=bad_op,
+                es_read=es_read,
+                db=db,
+                cas=cas,
+                outbox=outbox,
+                config=workbench_config,
+            )
+        assert exc_blank_ack.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+        assert exc_blank_ack.value.http_status == 422
+
     with monkeypatch.context() as mp:
         mp.setattr(
             reconcile,
@@ -3964,3 +4121,149 @@ def test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards(
     assert exc_outbox_bad.value.reason_code == ReasonCode.REFUSE_RUN
     assert exc_outbox_bad.value.http_status == 409
 
+
+def test_worker_async_memory_watchdog_breach_mid_call_and_zero_thread_leak(
+    project_root: Path,
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    """NFR-3 async memory watchdog catches transient mid-call RAM spike with zero thread leaks."""
+    import json
+    import threading
+    import time
+
+    from parser_repair.adapters.llm_mock import MockLLMAdapter
+    from parser_repair.core import c2_store
+    from parser_repair.core.platform_io import MemorySample
+    from parser_repair.core.rsigma_runner import RSigmaRunner
+    from parser_repair.core.worker import RepairWorker, _MemoryWatchdog
+
+    ceiling = workbench_config.memory_ceiling_bytes
+    normal_mem = ceiling // 4
+    spike_mem = ceiling + 64 * 1024 * 1024
+
+    # 1. Direct _MemoryWatchdog unit check: transient spike latched by background daemon thread
+    spike_active = threading.Event()
+    spike_observed = threading.Event()
+
+    def _direct_sampler() -> MemorySample:
+        if spike_active.is_set():
+            spike_observed.set()
+            return MemorySample(used_bytes=spike_mem, total_bytes=spike_mem * 2, swap_used_bytes=0)
+        return MemorySample(used_bytes=normal_mem, total_bytes=spike_mem * 2, swap_used_bytes=0)
+
+    with _MemoryWatchdog(
+        sampler=_direct_sampler,
+        ceiling_bytes=ceiling,
+        poll_interval_s=0.02,
+        job_id="direct-wd",
+    ) as wd:
+        wd.check()  # Normal before spike
+        spike_active.set()
+        assert spike_observed.wait(timeout=1.5)
+        # Wait briefly for watchdog loop to latch breach after observing spike
+        deadline = time.monotonic() + 1.5
+        while not wd.breached and time.monotonic() < deadline:
+            time.sleep(0.01)
+        spike_active.clear()  # Memory returns to normal BEFORE check()!
+        assert wd.breached is True
+        assert wd.peak_bytes == spike_mem
+        with pytest.raises(WorkbenchError) as exc_wd:
+            wd.check()
+        assert exc_wd.value.reason_code == ReasonCode.MEMORY_CEILING
+
+    assert all(t.name != "mem-watchdog-direct-wd" for t in threading.enumerate())
+
+    # 2. Full RepairWorker run: slow LLM call triggers transient spike ONLY while blocking!
+    case01_path = (
+        project_root
+        / "configs"
+        / "fixtures"
+        / "benchmark_cases"
+        / "case_01_asa_302013_ftd_prefix.json"
+    )
+    case01 = json.loads(case01_path.read_text(encoding="utf-8"))
+    es = MockESAdapter(
+        initial_pipelines={case01["base_pipeline"]: case01["base_pipeline_body"]},
+        index_mappings={case01["index_name"]: case01["index_mapping"]},
+    )
+    es_read = ESReadClient(es)
+    bundle = c2_store.create_case_bundle(
+        case_id=case01["case_id"],
+        stream=case01["stream"],
+        base_pipeline=case01["base_pipeline"],
+        base_pipeline_body=case01["base_pipeline_body"],
+        incident_sha256=case01["incident_sha256"],
+        failing_events=case01["shown_failing"] + case01["heldout_lines"],
+        passing_events=case01["old_events"],
+        old_events=case01["old_events"],
+        oracle=case01["oracle"],
+        index_mapping=case01["index_mapping"],
+        sigma_rules_path=case01["sigma_rules_path"],
+        config=workbench_config,
+        cas=cas,
+    )
+
+    llm_in_flight = threading.Event()
+    async_spike_seen = threading.Event()
+
+    class _SlowSpikingLLM(MockLLMAdapter):
+        """Mock LLM that stays in-flight long enough for the 50ms async watchdog to fire."""
+
+        def chat_completions(
+            self,
+            request_payload: dict[str, Any],
+            *,
+            timeout_s: float,
+            max_read_bytes: int = 65536,
+        ) -> Any:
+            llm_in_flight.set()
+            try:
+                # Hold until the background daemon watchdog observes the transient spike.
+                async_spike_seen.wait(timeout=1.5)
+                time.sleep(0.06)
+                return super().chat_completions(
+                    request_payload,
+                    timeout_s=timeout_s,
+                    max_read_bytes=max_read_bytes,
+                )
+            finally:
+                # Memory drops back to normal BEFORE chat_completions returns!
+                llm_in_flight.clear()
+
+    def _worker_sampler() -> MemorySample:
+        if llm_in_flight.is_set():
+            async_spike_seen.set()
+            return MemorySample(used_bytes=spike_mem, total_bytes=spike_mem * 2, swap_used_bytes=0)
+        return MemorySample(used_bytes=normal_mem, total_bytes=spike_mem * 2, swap_used_bytes=0)
+
+    worker = RepairWorker(
+        config=workbench_config,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        es_adapter=es,
+        es_read=es_read,
+        llm=_SlowSpikingLLM(scenario="valid_asa_patch"),
+        rsigma=RSigmaRunner(),
+        memory_sampler=_worker_sampler,
+        memory_poll_interval_s=0.05,
+    )
+    db.enqueue_job(
+        job_id="job-async-mem-spike",
+        stream=bundle.stream,
+        case_id=bundle.case_id,
+        method="c4",
+        mode="workflow",
+    )
+    done = worker.run_job_by_id("job-async-mem-spike")
+    assert async_spike_seen.is_set() is True
+    assert done.state == "failed"
+    assert done.reason_code == ReasonCode.MEMORY_CEILING.value
+    assert all(
+        not t.name.startswith("mem-watchdog-job-async-mem-spike") for t in threading.enumerate()
+    )

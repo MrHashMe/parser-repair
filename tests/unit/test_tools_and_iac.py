@@ -25,8 +25,9 @@ from parser_repair.core.schemas import SchemaRegistry
 from scripts.make_figures import MOCK_WATERMARK, generate_all_figures_and_tables
 from tools.ast_check import check_architecture
 from tools.lints import check_mermaid_html_tokens, run_all_lints
-from tools.mutate_check import apply_single_mutation, run_mutation_check
+from tools.mutate_check import apply_single_mutation, run_mutation_check, select_curated_mutants
 from tools.sbom_and_audit import (
+    format_transitive_lockfile,
     generate_cyclonedx_sbom,
     resolve_transitive_closure,
     run_dependency_audit,
@@ -375,9 +376,13 @@ def test_sbom_and_audit_offline(project_root: Path) -> None:
     audit = run_dependency_audit(project_root, sbom)
     assert audit["ok"] is True, f"Audit errors: {audit['errors']}"
     assert audit["warnings"] == [], f"Unexpected audit warnings: {audit['warnings']}"
+    assert audit["audit_mode"] == "offline_policy_audit_only"
     assert audit["network_calls_made"] is False
     assert audit["sbom_scope"] == "transitive_closure"
     assert audit["banned_packages_found"] == []
+    assert audit["transitive_lockfile_present"] is True
+    assert audit["transitive_lockfile_pins_checked"] == len(sbom["components"])
+    assert audit["transitive_lockfile_mismatches"] == []
 
 
 def test_sbom_transitive_closure_excludes_unrelated_host_packages(tmp_path: Path) -> None:
@@ -421,6 +426,11 @@ def test_mutate_check_does_not_edit_src_in_place_and_kills_db_mutants(project_ro
     # Verify single mutation helper transforms comparison operator cleanly
     mutated = apply_single_mutation("def f(x):\n    if x == 1:\n        return True\n    return False\n", "cmp:0")
     assert "x != 1" in mutated
+
+    # Verify default curated mutant suite covers all 34 functional modules with >= 80 mutants
+    curated = select_curated_mutants(project_root)
+    assert len(curated) == 85
+    assert len({m.rel_module for m in curated}) == 34
 
     # Run a tiny fast slice (3 mutants on db.py) to prove subprocess isolation & killing work
     report = run_mutation_check(
@@ -1535,3 +1545,84 @@ def test_env_template_documents_all_live_config_env_vars(project_root: Path) -> 
         "WORKBENCH_T2_MEDIAN_TOK_S",
     ):
         assert var_name in env_txt, f"Missing {var_name} in .env.template"
+
+
+def test_transitive_lockfile_parity_and_drift_detection(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify requirements-transitive.lock matches exact CycloneDX 1.5 SBOM closure and detects drift."""
+    sbom = generate_cyclonedx_sbom(project_root)
+    trans_lock_path = project_root / "requirements-transitive.lock"
+    assert trans_lock_path.is_file()
+
+    # Exact deterministic formatting + alphabetical PEP 503 order matching CycloneDX SBOM
+    live_text = trans_lock_path.read_text(encoding="utf-8")
+    assert live_text == format_transitive_lockfile(sbom)
+    pin_lines = [
+        ln.strip()
+        for ln in live_text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    assert len(pin_lines) == len(sbom["components"])
+    norm_names = [re.sub(r"[-_.]+", "-", ln.split("==", 1)[0]).lower() for ln in pin_lines]
+    assert norm_names == sorted(norm_names)
+
+    # Positive live audit
+    audit = run_dependency_audit(project_root, sbom)
+    assert audit["ok"] is True, f"Live transitive audit failed: {audit['errors']}"
+    assert audit["audit_mode"] == "offline_policy_audit_only"
+    assert audit["network_calls_made"] is False
+    assert audit["transitive_lockfile_present"] is True
+    assert audit["transitive_lockfile_pins_checked"] == len(sbom["components"])
+    assert audit["transitive_lockfile_mismatches"] == []
+
+    # Negative drift checks: missing transitive dep, version mismatch, and extra non-SBOM pin
+    fake_repo = tmp_path / "repo_trans_drift"
+    fake_repo.mkdir()
+    for fname in ("pyproject.toml", "requirements.lock", "requirements-api.lock"):
+        shutil.copy2(project_root / fname, fake_repo / fname)
+
+    mutated_lines = [ln for ln in pin_lines if not ln.lower().startswith("anyio==")]
+    mutated_lines = [
+        "attrs==0.0.1" if ln.lower().startswith("attrs==") else ln for ln in mutated_lines
+    ]
+    mutated_lines.append("ghost-unlisted-pkg==9.9.9")
+    (fake_repo / "requirements-transitive.lock").write_text(
+        "\n".join(mutated_lines) + "\n",
+        encoding="utf-8",
+    )
+
+    drift_audit = run_dependency_audit(fake_repo, sbom)
+    assert drift_audit["ok"] is False
+    reasons_by_pkg = {
+        m["package"]: m["reason"] for m in drift_audit["transitive_lockfile_mismatches"]
+    }
+    assert reasons_by_pkg["anyio"] == "missing_from_transitive_lockfile"
+    assert reasons_by_pkg["attrs"] == "version_mismatch"
+    assert reasons_by_pkg["ghost-unlisted-pkg"] == "not_in_sbom_closure"
+
+
+def test_validate_iac_handles_use_http_mock_llm_in_compose(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """audit_compose accepts valid WORKBENCH_USE_HTTP_MOCK_LLM flags and rejects malformed values."""
+    base_data = yaml.safe_load((project_root / "compose.yaml").read_text(encoding="utf-8"))
+
+    for valid_val in ("1", "${WORKBENCH_USE_HTTP_MOCK_LLM:-1}", "0", "true"):
+        cfg = json.loads(json.dumps(base_data))
+        cfg["services"]["workbench-api"]["environment"]["WORKBENCH_USE_HTTP_MOCK_LLM"] = valid_val
+        p = tmp_path / f"compose_valid_{abs(hash(valid_val))}.yaml"
+        p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        ok, errs, meta = audit_compose(p)
+        assert ok is True, f"Valid WORKBENCH_USE_HTTP_MOCK_LLM={valid_val!r} failed: {errs}"
+        assert meta["use_http_mock_llm_configured"] is True
+
+    bad_cfg = json.loads(json.dumps(base_data))
+    bad_cfg["services"]["workbench-api"]["environment"]["WORKBENCH_USE_HTTP_MOCK_LLM"] = "maybe"
+    p_bad = tmp_path / "compose_bad_http_mock.yaml"
+    p_bad.write_text(yaml.safe_dump(bad_cfg), encoding="utf-8")
+    ok_bad, errs_bad, _ = audit_compose(p_bad)
+    assert ok_bad is False
+    assert any("WORKBENCH_USE_HTTP_MOCK_LLM" in e for e in errs_bad)

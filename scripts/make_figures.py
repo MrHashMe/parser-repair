@@ -900,7 +900,7 @@ def _render_fig4_pareto_frontier(
         pass_rate = float(sub["passed_bool"].mean())
         raw_pts.append((meth, p95_s, pass_rate, 1.0 - pass_rate))
 
-    max_x = max([p[1] for p in raw_pts] + [0.1]) * 1.28
+    max_x = max([p[1] for p in raw_pts] + [0.1]) * 1.40
 
     pts: list[_ParetoPoint] = []
     for meth, p95_s, pass_rate, non_pass in raw_pts:
@@ -1120,6 +1120,8 @@ def _render_fig4_pareto_frontier(
 
         candidates: list[tuple[float, float, float]] = [
             (pt.xx + pad_r, pt.yy - lbl_h / 2.0, 0.0),                        # right
+            (pt.xx + pad_r, pt.yy - lbl_h / 2.0 + 3.0, 0.08),                 # right-up
+            (pt.xx + pad_r, pt.yy - lbl_h / 2.0 - 3.0, 0.10),                 # right-down
             (pt.xx - pad_r - tw, pt.yy - lbl_h / 2.0, 0.15),                  # left
             (pt.xx - tw / 2.0, pt.yy - pad_r - lbl_h, 0.25),                  # below
             (pt.xx - tw / 2.0, pt.yy + pad_r, 0.35),                          # above
@@ -1127,6 +1129,7 @@ def _render_fig4_pareto_frontier(
             (pt.xx - pad_r * 0.7 - tw, pt.yy - pad_r - lbl_h, 0.65),          # below-left
             (pt.xx + pad_r * 0.7, pt.yy + pad_r, 0.75),                       # above-right
             (pt.xx - pad_r * 0.7 - tw, pt.yy + pad_r, 0.85),                  # above-left
+            (pt.xx - pad_r - tw - 18.0, pt.yy - lbl_h / 2.0, 0.95),           # far-left (clears frontier)
             (pt.xx - tw / 2.0, pt.yy - pad_r - lbl_h - 10.0, 1.4),            # lower below
             (pt.xx - tw / 2.0, pt.yy + pad_r + 10.0, 1.5),                    # higher above
         ]
@@ -1144,8 +1147,8 @@ def _render_fig4_pareto_frontier(
                 if _box_overlaps_circle(box, other.xx, other.yy, other.radius + 3.5):
                     score += 1000.0
             for seg in frontier_segments:
-                if _box_overlaps_segment(box, seg, pad=3.5):
-                    score += 500.0
+                if _box_overlaps_segment(box, seg, pad=5.5):
+                    score += 1500.0
             for prev_box in placed_boxes:
                 if _boxes_overlap(box, prev_box, pad=4.0):
                     score += 1000.0

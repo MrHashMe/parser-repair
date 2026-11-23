@@ -46,19 +46,39 @@ class _CaseBundleLike(Protocol):
     """Structural read-only protocol for CaseBundle avoiding L2 -> L2 imports (ADR-020)."""
 
     @property
-    def case_id(self) -> str: ...
+    def case_id(self) -> str:
+        """Return unique case identifier."""
+        ...
+
     @property
-    def stream(self) -> str: ...
+    def stream(self) -> str:
+        """Return target log stream name."""
+        ...
+
     @property
-    def base_pipeline(self) -> str: ...
+    def base_pipeline(self) -> str:
+        """Return base ingest pipeline identifier."""
+        ...
+
     @property
-    def base_sha256(self) -> str: ...
+    def base_sha256(self) -> str:
+        """Return base pipeline canonical SHA-256 digest."""
+        ...
+
     @property
-    def shown_failing(self) -> list[dict[str, Any]]: ...
+    def shown_failing(self) -> list[dict[str, Any]]:
+        """Return visible failing events."""
+        ...
+
     @property
-    def shown_passing(self) -> list[dict[str, Any]]: ...
+    def shown_passing(self) -> list[dict[str, Any]]:
+        """Return visible passing events."""
+        ...
+
     @property
-    def heldout_lines(self) -> list[dict[str, Any]]: ...
+    def heldout_lines(self) -> list[dict[str, Any]]:
+        """Return quarantined held-out events."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -101,7 +121,7 @@ def strip_processor_metadata(
 
 
 def _escape_data_json(obj: Any) -> str:
-    """Serialize compact canonical UTF-8 JSON escaping `<`, `>`, `&`, `U+2028`/`U+2029`, and Bidi controls."""
+    """Serialize canonical JSON escaping XML, line-separator, and Bidi control chars."""
     return escape_data_json(obj)
 
 
@@ -111,6 +131,7 @@ def _render_user_prompt(
     attempt_no: int,
     prior_feedback: list[tuple[str, str]] | None = None,
 ) -> str:
+    """Render escaped `<data>` user prompt for a repair attempt."""
     return render_user_prompt(
         repair_case,
         attempt_no=attempt_no,
@@ -130,6 +151,7 @@ def _project_visible_line(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _parse_pointer_index(pointer: str) -> int | None:
+    """Parse integer processor index from a `/processors/<N>` JSON pointer."""
     if not isinstance(pointer, str) or not pointer.startswith("/processors/"):
         return None
     suffix = pointer[len("/processors/") :]

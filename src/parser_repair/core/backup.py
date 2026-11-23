@@ -8,10 +8,8 @@ directly outside `core/db.py`, honoring ADR-020 AST Rule 7), writes POSIX-path
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import re
 import shutil
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
@@ -21,6 +19,7 @@ from pathlib import Path
 from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.db import Database
+from parser_repair.core.grok_mapping import load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import (
     FileLock,
@@ -34,23 +33,6 @@ from parser_repair.core.schemas import sha256_hex, sha256_prefixed
 from parser_repair.errors import ReasonCode
 
 logger = logging.getLogger(__name__)
-_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
-
-
-def _load_env_sha256(config: WorkbenchConfig) -> str:
-    if config.env_lock_path.is_file():
-        try:
-            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                val = data.get("environment_sha256")
-                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
-                    return val
-        except (OSError, ValueError) as exc:
-            logger.debug(
-                "Could not read env.lock.json (%s); falling back to zero digest",
-                exc.__class__.__name__,
-            )
-    return ZERO_SHA256_PREFIXED
 
 
 @dataclass(frozen=True)
@@ -74,9 +56,10 @@ def _record_backup_event(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    """Append and flush a `backup_ok` or `backup_failed` system RunRecord."""
     if reason_code is not None:
         logger.error("Recording backup failure step=%s reason=%s", step, reason_code.value)
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
     with db.write_tx() as conn:
         outbox.append_in_tx(
             conn,
@@ -105,6 +88,7 @@ def _record_backup_event(
 
 
 def _copy_tree_files(src_dir: Path, dst_dir: Path) -> None:
+    """Copy non-temporary regular files recursively from `src_dir` to `dst_dir`."""
     if not src_dir.is_dir():
         return
     for src_file in sorted(p for p in src_dir.rglob("*") if p.is_file()):

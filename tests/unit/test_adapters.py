@@ -656,6 +656,236 @@ def test_docker_es_adapter_tls_fails_closed_without_ca_cert(
     assert "--cacert" not in captured_cmds[-1]
 
 
+def test_docker_es_adapter_error_paths_and_mapping_variants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Constructor validation: invalid container names and non-positive/non-finite timeout
+    for bad_name in ("", "../evil", "bad container"):
+        with pytest.raises(ValueError):
+            DockerESAdapter(eval_container=bad_name)
+        with pytest.raises(ValueError):
+            DockerESAdapter(sandbox_container=bad_name)
+    for bad_to in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            DockerESAdapter(timeout_s=bad_to)
+
+    adapter = DockerESAdapter(
+        "eval-es",
+        "sandbox-es",
+        timeout_s=5.0,
+        ca_cert_path="/etc/es/ca.crt",
+    )
+
+    # 2. Local RBAC & input validation fail-closed before touching subprocess
+    with pytest.raises(WorkbenchError) as e_bad_role:
+        adapter.get_pipeline("eval-es", "rogue-role", "asa-pipe")
+    assert e_bad_role.value.http_status == 403
+
+    with pytest.raises(WorkbenchError) as e_sim_rbac:
+        adapter.simulate_pipeline("eval-es", "l15-c9", {"processors": []}, [])
+    assert e_sim_rbac.value.http_status == 403
+
+    with pytest.raises(WorkbenchError) as e_g5_rbac:
+        adapter.simulate_ingest_index("eval-es", "l15-read", "idx", {"processors": []}, [])
+    assert e_g5_rbac.value.http_status == 403
+
+    with pytest.raises(WorkbenchError) as e_g5_idx:
+        adapter.simulate_ingest_index("eval-es", "l15-g5-sim", "../bad", {"processors": []}, [])
+    assert e_g5_idx.value.http_status == 400
+
+    with pytest.raises(WorkbenchError) as e_cnt_rbac:
+        adapter.count_index_docs("eval-es", "l15-read", "idx")
+    assert e_cnt_rbac.value.http_status == 403
+
+    with pytest.raises(WorkbenchError) as e_put_pid:
+        adapter.put_pipeline("sandbox-es", "l15-c9", "../bad", {"processors": []})
+    assert e_put_pid.value.http_status == 400
+
+    # 3. Subprocess OSError, non-zero exit, malformed HTTP status, 401/403/400, empty/non-JSON bodies
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+
+    def _raise_oserror(cmd: list[str], **_kw: Any) -> Any:
+        raise OSError("docker socket gone")
+
+    monkeypatch.setattr("subprocess.run", _raise_oserror)
+    with pytest.raises(WorkbenchError) as e_os:
+        adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert e_os.value.reason_code == ReasonCode.DEPENDENCY_ERROR and e_os.value.http_status == 503
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, b"", b"container stopped"),
+    )
+    with pytest.raises(WorkbenchError) as e_rc:
+        adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert e_rc.value.reason_code == ReasonCode.DEPENDENCY_ERROR and e_rc.value.http_status == 503
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, b'{"ok":true}\nGARBAGE\n', b""),
+    )
+    with pytest.raises(WorkbenchError) as e_status:
+        adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert e_status.value.reason_code == ReasonCode.ES_ERROR
+
+    for code in (401, 403):
+        monkeypatch.setattr(
+            "subprocess.run",
+            lambda cmd, _c=code, **_kw: subprocess.CompletedProcess(
+                cmd, 0, f'{{"error":"auth"}}\n{_c}\n'.encode(), b""
+            ),
+        )
+        with pytest.raises(WorkbenchError) as e_auth:
+            adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+        assert e_auth.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+        assert e_auth.value.http_status == code
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, b'{"error":"bad_req"}\n400\n', b""),
+    )
+    with pytest.raises(WorkbenchError) as e_400:
+        adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert e_400.value.reason_code == ReasonCode.ES_ERROR and e_400.value.http_status == 503
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, b"<html>not-json</html>\n200\n", b""),
+    )
+    with pytest.raises(WorkbenchError) as e_nonjson:
+        adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert e_nonjson.value.reason_code == ReasonCode.ES_ERROR
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, b"[1,2,3]\n200\n", b""),
+    )
+    with pytest.raises(WorkbenchError) as e_nonobj:
+        adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert e_nonobj.value.reason_code == ReasonCode.ES_ERROR
+
+    # Empty HTTP 200 body returns empty dict; get_pipeline without outer wrapper returns raw body
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, b"\n200\n", b""),
+    )
+    assert adapter.get_pipeline("eval-es", "l15-read", "asa-pipe") == {}
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 0, b'{"description":"raw","processors":[]}\n200\n', b""
+        ),
+    )
+    assert adapter.get_pipeline("eval-es", "l15-read", "asa-pipe") == {
+        "description": "raw",
+        "processors": [],
+    }
+
+    # 4. get_index_mapping alias/direct/fallback unwrapping + count_index_docs invalid count
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            b'{"concrete-0001":{"mappings":{"dynamic":"strict","properties":{}}}}\n200\n',
+            b"",
+        ),
+    )
+    assert adapter.get_index_mapping("eval-es", "l15-read", "alias-idx") == {
+        "dynamic": "strict",
+        "properties": {},
+    }
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            b'{"mappings":{"properties":{"a":{"type":"keyword"}}}}\n200\n',
+            b"",
+        ),
+    )
+    assert adapter.get_index_mapping("eval-es", "l15-read", "alias-idx") == {
+        "properties": {"a": {"type": "keyword"}},
+    }
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            b'{"properties":{"b":{"type":"ip"}}}\n200\n',
+            b"",
+        ),
+    )
+    assert adapter.get_index_mapping("eval-es", "l15-read", "alias-idx") == {
+        "properties": {"b": {"type": "ip"}},
+    }
+
+    for bad_count_body in (b'{"count":-1}\n200\n', b'{"count":true}\n200\n', b'{"count":"0"}\n200\n'):
+        monkeypatch.setattr(
+            "subprocess.run",
+            lambda cmd, _b=bad_count_body, **_kw: subprocess.CompletedProcess(cmd, 0, _b, b""),
+        )
+        with pytest.raises(WorkbenchError) as e_cnt:
+            adapter.count_index_docs("eval-es", "l15-g5-sim", "idx")
+        assert e_cnt.value.reason_code == ReasonCode.ES_ERROR
+
+
+def test_http_llm_adapter_declare_mock_honest_meta_and_compose_host(tmp_path: Path) -> None:
+    missing_key = tmp_path / "llm.key"
+    # Live mode rejects Compose DNS `mock-llm` host
+    with pytest.raises(ValueError):
+        HttpLLMAdapter("http://mock-llm:8080", missing_key, declare_mock=False)
+
+    # Mock mode allows Compose internal `mock-llm` host and stamps honest mock AdapterMeta
+    compose_mock = HttpLLMAdapter("http://mock-llm:8080", missing_key, declare_mock=True)
+    assert compose_mock.meta.mode == "mock"
+    assert compose_mock.meta.is_mock is True
+    assert compose_mock.meta.label == "mock-llm-http"
+
+    # Mock mode STILL rejects non-loopback external hosts
+    with pytest.raises(ValueError):
+        HttpLLMAdapter("https://api.openai.com", missing_key, declare_mock=True)
+
+    # Mock mode talks over real loopback HTTP even without llm.key file
+    class _MockComposeHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            body = b'{"status":"ok","mode":"mock"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body = b'{"count":7}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockComposeHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        mock_http = HttpLLMAdapter(f"http://127.0.0.1:{port}", missing_key, declare_mock=True)
+        assert mock_http.meta.is_mock is True
+        assert mock_http.health() is True
+        assert mock_http.tokenize("hello world") == 7
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # ---------------------------------------------------------------------------
 # MockLLMAdapter: all scenarios + /tokenize + all 16 benchmark cases
 # ---------------------------------------------------------------------------

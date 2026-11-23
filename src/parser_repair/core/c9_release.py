@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -27,8 +26,9 @@ from parser_repair.config import WorkbenchConfig
 from parser_repair.core import backup, reconcile
 from parser_repair.core.c8_report import record_revocation_in_tx
 from parser_repair.core.cas import CASStore
-from parser_repair.core.db import ActivationRow, Database
+from parser_repair.core.db import ActivationRow, Database, JobRow
 from parser_repair.core.es_access import ROLE_C9, ESReadClient, write_pipeline_c9_only
+from parser_repair.core.grok_mapping import load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import FileLock
 from parser_repair.core.schemas import (
@@ -41,30 +41,18 @@ from parser_repair.core.schemas import (
 from parser_repair.errors import RESTORE_TRIGGER_CODES, ReasonCode, WorkbenchError
 
 logger = logging.getLogger(__name__)
-_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
-
-def _load_env_sha256(config: WorkbenchConfig) -> str:
-    if config.env_lock_path.is_file():
-        try:
-            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                val = data.get("environment_sha256")
-                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
-                    return val
-        except (OSError, ValueError) as exc:
-            logger.debug(
-                "Could not read env.lock.json (%s); falling back to zero digest",
-                exc.__class__.__name__,
-            )
-    return ZERO_SHA256_PREFIXED
+# Backward-compatible test alias pointing directly to canonical Layer-0 helper.
+_load_env_sha256 = load_env_sha256
 
 
 def _canonical_pipeline_sha256(pipeline: dict[str, Any]) -> str:
+    """Compute canonical SHA-256 digest of a timestamp-stripped ES pipeline dict."""
     return sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(pipeline)))
 
 
 def _load_case_old_events(config: WorkbenchConfig, case_id: str) -> list[dict[str, Any]]:
+    """Load `old_events` list from `var/cases/<case_id>.json`, or return empty list."""
     case_path = config.cases_dir / f"{case_id}.json"
     if not case_path.is_file():
         return []
@@ -111,6 +99,7 @@ def _build_release_manifest(
     cas: CASStore,
     event_id_count: int = 0,
 ) -> tuple[dict[str, Any], str]:
+    """Validate and persist a `ReleaseManifest v1` object into CAS."""
     manifest: dict[str, Any] = {
         "schema": "ReleaseManifest v1",
         "job_id": job_id,
@@ -146,6 +135,7 @@ def _supersede_approved_job(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    """Transition an `approved` job to `superseded` and flush an outbox record."""
     logger.warning(
         "Superseding approved job=%s reason=%s",
         job_id,
@@ -176,6 +166,718 @@ def _supersede_approved_job(
     outbox.flush_pending()
 
 
+@dataclass(frozen=True)
+class _ActivationContext:
+    """Validated pre-claim context for a C9 job activation."""
+
+    job: JobRow
+    approval_sha256: str
+    receipt_sha256: str
+    receipt_doc: dict[str, Any]
+    candidate_sha256: str
+    candidate_pipeline: dict[str, Any]
+    commit_sha: str
+
+
+def _validate_activation_preconditions(
+    *,
+    job_id: str,
+    pipeline_id: str,
+    es_read: ESReadClient,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+    current_oracle_sha256: str,
+    current_env_sha256: str,
+    current_bundle_sha256: str,
+) -> _ActivationContext:
+    """Validate system alarm state, approval, receipt locks, and pre-activation reconcile."""
+    alarm_state = outbox.get_system_alarm_state()
+    if alarm_state.refuse_run:
+        logger.warning("Activation refused for job=%s: refuse_run is active", job_id)
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN,
+            "Activation refused: active system alarm, backup failure, or revoked approval",
+            http_status=503,
+        )
+
+    job = db.get_job(job_id)
+    if job is None:
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job not found: {job_id}",
+            http_status=404,
+        )
+    if job.state != "approved":
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job {job_id} must be in 'approved' state to activate, got {job.state!r}",
+            http_status=409,
+        )
+
+    approval = db.get_approval_for_job(job_id)
+    if approval is None or approval.get("receipt_sha256") is None:
+        _supersede_approved_job(
+            job_id=job_id,
+            method=job.method,
+            mode=job.mode,
+            reason_code=ReasonCode.APPROVAL_REVOKED,
+            bundle_sha256=current_bundle_sha256,
+            env_sha256=current_env_sha256,
+            cas_digests=[],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+        raise WorkbenchError(
+            ReasonCode.APPROVAL_REVOKED,
+            f"No receipt approval found for job {job_id}",
+            http_status=409,
+        )
+
+    approval_sha256 = str(approval["approval_sha256"])
+    receipt_sha256 = str(approval["receipt_sha256"])
+
+    # Check revocation BEFORE hitting ES so revoked approvals supersede cleanly (0 writes).
+    if db.is_approval_revoked(approval_sha256):
+        _supersede_approved_job(
+            job_id=job_id,
+            method=job.method,
+            mode=job.mode,
+            reason_code=ReasonCode.APPROVAL_REVOKED,
+            bundle_sha256=current_bundle_sha256,
+            env_sha256=current_env_sha256,
+            cas_digests=[approval_sha256],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+        raise WorkbenchError(
+            ReasonCode.APPROVAL_REVOKED,
+            f"Approval {approval_sha256} for job {job_id} has been revoked",
+            http_status=409,
+        )
+
+    latest_receipt = db.get_latest_receipt_for_job(job_id)
+    if (
+        latest_receipt is None
+        or latest_receipt["voided_at"] is not None
+        or latest_receipt["receipt_sha256"] != receipt_sha256
+    ):
+        _supersede_approved_job(
+            job_id=job_id,
+            method=job.method,
+            mode=job.mode,
+            reason_code=ReasonCode.RECEIPT_CHANGED,
+            bundle_sha256=current_bundle_sha256,
+            env_sha256=current_env_sha256,
+            cas_digests=[receipt_sha256],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+        raise WorkbenchError(
+            ReasonCode.RECEIPT_CHANGED,
+            f"Receipt for job {job_id} was voided or superseded",
+            http_status=409,
+        )
+
+    receipt_doc = cas.get_json(receipt_sha256)
+    schemas.validate("EvidenceReceipt v1", receipt_doc)
+
+    if (
+        receipt_doc["oracle_sha256"] != current_oracle_sha256
+        or receipt_doc["environment_sha256"] != current_env_sha256
+        or receipt_doc["bundle_sha256"] != current_bundle_sha256
+    ):
+        _supersede_approved_job(
+            job_id=job_id,
+            method=job.method,
+            mode=job.mode,
+            reason_code=ReasonCode.RECEIPT_STALE,
+            bundle_sha256=receipt_doc["bundle_sha256"],
+            env_sha256=current_env_sha256,
+            cas_digests=[receipt_sha256, approval_sha256],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+        raise WorkbenchError(
+            ReasonCode.RECEIPT_STALE,
+            "Receipt locks (oracle/environment/bundle) are stale at activation claim time",
+            http_status=409,
+        )
+
+    rec_res = reconcile.check_stream(
+        stream=job.stream,
+        pipeline_id=pipeline_id,
+        es_read=es_read,
+        db=db,
+        outbox=outbox,
+        config=config,
+        raise_alarm_on_mismatch=True,
+        acquire_lock=False,
+    )
+    if not rec_res.ok:
+        err_code = rec_res.reason_code or ReasonCode.UNAPPROVED_WRITE
+        logger.warning(
+            "Pre-activation reconcile failed for job=%s stream=%s reason=%s",
+            job_id,
+            job.stream,
+            err_code.value,
+        )
+        raise WorkbenchError(
+            err_code,
+            f"Pre-activation reconcile failed: {rec_res.detail}",
+            http_status=409,
+        )
+
+    if rec_res.live_sha256 != receipt_doc["base_sha256"]:
+        _supersede_approved_job(
+            job_id=job_id,
+            method=job.method,
+            mode=job.mode,
+            reason_code=ReasonCode.RECEIPT_CHANGED,
+            bundle_sha256=receipt_doc["bundle_sha256"],
+            env_sha256=current_env_sha256,
+            cas_digests=[receipt_sha256, approval_sha256],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+        raise WorkbenchError(
+            ReasonCode.RECEIPT_CHANGED,
+            "Active sandbox-es digest differs from receipt base_sha256",
+            http_status=409,
+        )
+
+    candidate_sha256 = str(receipt_doc["candidate_sha256"])
+    candidate_pipeline = cas.get_json(candidate_sha256)
+    return _ActivationContext(
+        job=job,
+        approval_sha256=approval_sha256,
+        receipt_sha256=receipt_sha256,
+        receipt_doc=receipt_doc,
+        candidate_sha256=candidate_sha256,
+        candidate_pipeline=candidate_pipeline,
+        commit_sha=config.resolve_commit_sha(),
+    )
+
+
+def _claim_activation_slot(
+    *,
+    ctx: _ActivationContext,
+    current_env_sha256: str,
+    es_read: ESReadClient,
+    db: Database,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+) -> tuple[ActivationRow | None, ActivationRow]:
+    """Claim an in-flight `activations(action='activate', ok=NULL)` row in `BEGIN IMMEDIATE`."""
+    job = ctx.job
+    revoked_in_tx = False
+    prior_act: ActivationRow | None = None
+    claimed: ActivationRow | None = None
+    with db.write_tx() as conn:
+        fresh_job = db.get_job(job.job_id, conn=conn)
+        if fresh_job is None or fresh_job.state != "approved":
+            raise WorkbenchError(
+                ReasonCode.ILLEGAL_TRANSITION,
+                f"Job {job.job_id} is no longer in 'approved' state",
+                http_status=409,
+            )
+        if db.is_approval_revoked(ctx.approval_sha256, conn=conn):
+            db.transition_job(
+                job.job_id,
+                "approved",
+                "superseded",
+                ReasonCode.APPROVAL_REVOKED.value,
+                conn=conn,
+            )
+            outbox.append_in_tx(
+                conn,
+                {
+                    "job_id": job.job_id,
+                    "producer": "C9 Activate/restore",
+                    "step": "activation_superseded",
+                    "commit_sha": ctx.commit_sha,
+                    "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                    "environment_sha256": current_env_sha256,
+                    "method": job.method,
+                    "mode": job.mode,
+                    "seed": config.global_seed,
+                    "outcome": "superseded",
+                    "raised_by": "C9 Activate/restore",
+                    "reason_code": ReasonCode.APPROVAL_REVOKED.value,
+                    "cas_digests": [ctx.approval_sha256],
+                    "timings_ms": empty_timings_ms(),
+                    "metrics": {},
+                },
+            )
+            revoked_in_tx = True
+        else:
+            prior_act = db.get_latest_active_activation(
+                job.stream,
+                require_unrevoked=True,
+                conn=conn,
+            )
+            claimed = db.claim_activation(
+                stream=job.stream,
+                job_id=job.job_id,
+                approval_sha256=ctx.approval_sha256,
+                parser_sha256=ctx.candidate_sha256,
+                action="activate",
+                reason_code=None,
+                conn=conn,
+            )
+            outbox.append_in_tx(
+                conn,
+                {
+                    "job_id": job.job_id,
+                    "producer": "C9 Activate/restore",
+                    "step": "activation_claimed",
+                    "commit_sha": ctx.commit_sha,
+                    "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                    "environment_sha256": current_env_sha256,
+                    "model_sha256": ctx.receipt_doc.get("model_sha256"),
+                    "method": job.method,
+                    "mode": job.mode,
+                    "seed": config.global_seed,
+                    "outcome": "in_flight",
+                    "reason_code": None,
+                    "cas_digests": [ctx.approval_sha256, ctx.candidate_sha256],
+                    "timings_ms": empty_timings_ms(),
+                    "metrics": {"adapter_is_mock": es_read.meta.is_mock},
+                },
+            )
+    outbox.flush_pending()
+
+    if revoked_in_tx or claimed is None:
+        raise WorkbenchError(
+            ReasonCode.APPROVAL_REVOKED,
+            "Approval revoked before activation claim",
+            http_status=409,
+        )
+    return (prior_act, claimed)
+
+
+def _push_and_verify_readback(
+    *,
+    es_adapter: ESAdapter,
+    es_read: ESReadClient,
+    pipeline_id: str,
+    pipeline_body: dict[str, Any],
+    expected_sha256: str,
+    log_label: str,
+) -> tuple[bool, ReasonCode | None, float]:
+    """Push pipeline via sole C9 write chokepoint and verify canonical GET read-back."""
+    t0 = time.perf_counter()
+    matched = False
+    fail_code: ReasonCode | None = None
+    try:
+        write_pipeline_c9_only(es_adapter, pipeline_id, pipeline_body, role=ROLE_C9)
+        readback_body = es_read.get_pipeline("sandbox-es", pipeline_id)
+        readback_sha = _canonical_pipeline_sha256(readback_body)
+        if readback_sha == expected_sha256:
+            matched = True
+        else:
+            logger.error(
+                "%s readback mismatch expected=%s actual=%s",
+                log_label,
+                expected_sha256,
+                readback_sha,
+            )
+            fail_code = ReasonCode.READBACK_MISMATCH
+    except WorkbenchError as exc:
+        logger.error("%s ES write/readback error reason=%s", log_label, exc.reason_code.value)
+        fail_code = ReasonCode.DEPENDENCY_ERROR
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    return (matched, fail_code, elapsed_ms)
+
+
+def _run_post_release_c7_smoke(
+    *,
+    ctx: _ActivationContext,
+    pipeline_id: str,
+    manifest_sha: str,
+    current_env_sha256: str,
+    expected_old_events: list[dict[str, Any]] | None,
+    es_read: ESReadClient,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> None:
+    """Run post-release C7 smoke replay on `sandbox-es`, raising alarms on error/mismatch."""
+    job = ctx.job
+    old_events = (
+        expected_old_events
+        if expected_old_events is not None
+        else _load_case_old_events(config, job.case_id)
+    )
+    if not old_events:
+        return
+
+    try:
+        from parser_repair.core import c6_c7_gates  # Layer 3 -> Layer 2
+
+        replay_ok, _, replay_sha = c6_c7_gates.run_post_release_replay(
+            stream=job.stream,
+            pipeline_id=pipeline_id,
+            expected_old_events=old_events,
+            es_read=es_read,
+            schemas=schemas,
+            cas=cas,
+            job_id=job.job_id,
+        )
+    except ImportError:
+        logger.warning(
+            "Post-release C7 replay unavailable (ImportError) for job=%s stream=%s",
+            job.job_id,
+            job.stream,
+        )
+        return
+    except WorkbenchError as exc:
+        logger.warning(
+            "Post-release C7 replay error after commit job=%s stream=%s reason=%s",
+            job.job_id,
+            job.stream,
+            exc.reason_code.value,
+        )
+        with db.write_tx() as conn:
+            outbox.append_in_tx(
+                conn,
+                {
+                    "job_id": job.job_id,
+                    "producer": "C9 Activate/restore",
+                    "step": "alarm_raised",
+                    "commit_sha": ctx.commit_sha,
+                    "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                    "environment_sha256": current_env_sha256,
+                    "method": job.method,
+                    "mode": job.mode,
+                    "seed": config.global_seed,
+                    "outcome": "alarm",
+                    "raised_by": "C7 post-release replay",
+                    "reason_code": ReasonCode.OUTCOME_ALARM.value,
+                    "cas_digests": [manifest_sha],
+                    "timings_ms": empty_timings_ms(),
+                    "metrics": {
+                        "adapter_is_mock": es_read.meta.is_mock,
+                        "post_release_c7_error": True,
+                        "refuse_run": True,
+                    },
+                },
+            )
+        outbox.flush_pending()
+        return
+
+    if not replay_ok:
+        logger.warning(
+            "Post-release C7 replay mismatch job=%s stream=%s; raising outcome_alarm",
+            job.job_id,
+            job.stream,
+        )
+        with db.write_tx() as conn:
+            outbox.append_in_tx(
+                conn,
+                {
+                    "job_id": job.job_id,
+                    "producer": "C9 Activate/restore",
+                    "step": "alarm_raised",
+                    "commit_sha": ctx.commit_sha,
+                    "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                    "environment_sha256": current_env_sha256,
+                    "method": job.method,
+                    "mode": job.mode,
+                    "seed": config.global_seed,
+                    "outcome": "alarm",
+                    "raised_by": "C7 post-release replay",
+                    "reason_code": ReasonCode.OUTCOME_ALARM.value,
+                    "cas_digests": [replay_sha, manifest_sha],
+                    "timings_ms": empty_timings_ms(),
+                    "metrics": {
+                        "adapter_is_mock": es_read.meta.is_mock,
+                        "refuse_run": True,
+                    },
+                },
+            )
+        outbox.flush_pending()
+
+
+def _finalize_activation_success(
+    *,
+    ctx: _ActivationContext,
+    claimed: ActivationRow,
+    manifest: dict[str, Any],
+    manifest_sha: str,
+    pipeline_id: str,
+    current_env_sha256: str,
+    expected_old_events: list[dict[str, Any]] | None,
+    run_backup: bool,
+    es_read: ESReadClient,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> ActivationOutcome:
+    """Flush outbox, run post-release C7 smoke + optional backup, and return success outcome."""
+    outbox.flush_pending()
+    _run_post_release_c7_smoke(
+        ctx=ctx,
+        pipeline_id=pipeline_id,
+        manifest_sha=manifest_sha,
+        current_env_sha256=current_env_sha256,
+        expected_old_events=expected_old_events,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=config,
+    )
+    if run_backup:
+        backup.create_snapshot(
+            db=db,
+            outbox=outbox,
+            config=config,
+            acquire_lock=False,
+        )
+    return ActivationOutcome(
+        ok=True,
+        stream=ctx.job.stream,
+        seq=claimed.seq,
+        parser_sha256=ctx.candidate_sha256,
+        manifest=manifest,
+        manifest_sha256=manifest_sha,
+        reason_code=None,
+        reinstalled_prior_sha256=None,
+    )
+
+
+def _reinstall_after_readback_mismatch(
+    *,
+    ctx: _ActivationContext,
+    claimed: ActivationRow,
+    prior_act: ActivationRow | None,
+    pipeline_id: str,
+    resolved_fail_code: ReasonCode,
+    es_readback_matched: bool,
+    c9_ms: float,
+    current_env_sha256: str,
+    es_adapter: ESAdapter,
+    es_read: ESReadClient,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> None:
+    """Execute exact T12b order: resolve failed activate FIRST, then claim & reinstall prior."""
+    job = ctx.job
+    # Immutable schema.sql CHECK restricts activations(ok=0).reason_code to
+    # ('readback_mismatch', 'dependency_error', 'interrupted'); exact
+    # ReasonCode.APPROVAL_REVOKED is recorded in ReleaseManifest v1, outbox, and error.
+    db_fail_code = (
+        ReasonCode.INTERRUPTED
+        if resolved_fail_code == ReasonCode.APPROVAL_REVOKED
+        else resolved_fail_code
+    )
+    _, fail_manifest_sha = _build_release_manifest(
+        job_id=job.job_id,
+        stream=job.stream,
+        seq=claimed.seq,
+        action="activate",
+        approval_sha256=ctx.approval_sha256,
+        receipt_sha256=ctx.receipt_sha256,
+        parser_sha256=ctx.candidate_sha256,
+        restore_target_sha256=None,
+        readback_matched=es_readback_matched,
+        reason_code=resolved_fail_code,
+        schemas=schemas,
+        cas=cas,
+    )
+    with db.write_tx() as conn:
+        db.resolve_activation(
+            stream=job.stream,
+            seq=claimed.seq,
+            ok=0,
+            reason_code=db_fail_code.value,
+            conn=conn,
+        )
+        db.transition_job(job.job_id, "approved", "activation_failed", None, conn=conn)
+        outbox.append_in_tx(
+            conn,
+            {
+                "job_id": job.job_id,
+                "producer": "C9 Activate/restore",
+                "step": "activate_failed",
+                "commit_sha": ctx.commit_sha,
+                "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                "environment_sha256": current_env_sha256,
+                "model_sha256": ctx.receipt_doc.get("model_sha256"),
+                "method": job.method,
+                "mode": job.mode,
+                "seed": config.global_seed,
+                "outcome": "failed",
+                "raised_by": "C9 Activate/restore",
+                "reason_code": resolved_fail_code.value,
+                "cas_digests": [fail_manifest_sha, ctx.candidate_sha256],
+                "timings_ms": empty_timings_ms(total_ms=c9_ms, c9_ms=c9_ms),
+                "metrics": {
+                    "adapter_is_mock": es_read.meta.is_mock,
+                    "readback_matched": es_readback_matched,
+                },
+            },
+        )
+    outbox.flush_pending()
+
+    # STEP 2: Claim a NEW activations(action='reinstall', ok=NULL) row and reinstall prior.
+    reinstalled_sha: str | None = None
+    if prior_act is not None:
+        prior_pipeline = cas.get_json(prior_act.parser_sha256)
+        prior_approval_row = db.get_approval_by_sha(prior_act.approval_sha256)
+        prior_receipt_sha = (
+            str(prior_approval_row["receipt_sha256"])
+            if prior_approval_row and prior_approval_row.get("receipt_sha256")
+            else None
+        )
+        with db.write_tx() as conn:
+            reinstall_claimed = db.claim_activation(
+                stream=job.stream,
+                job_id=job.job_id,
+                approval_sha256=prior_act.approval_sha256,
+                parser_sha256=prior_act.parser_sha256,
+                action="reinstall",
+                reason_code=None,
+                conn=conn,
+            )
+
+        reinstall_ok, reinstall_err, _ = _push_and_verify_readback(
+            es_adapter=es_adapter,
+            es_read=es_read,
+            pipeline_id=pipeline_id,
+            pipeline_body=prior_pipeline,
+            expected_sha256=prior_act.parser_sha256,
+            log_label=f"T12b reinstall job={job.job_id} stream={job.stream}",
+        )
+
+        if reinstall_ok:
+            reinstalled_sha = prior_act.parser_sha256
+            _, reinstall_manifest_sha = _build_release_manifest(
+                job_id=job.job_id,
+                stream=job.stream,
+                seq=reinstall_claimed.seq,
+                action="reinstall",
+                approval_sha256=prior_act.approval_sha256,
+                receipt_sha256=prior_receipt_sha,
+                parser_sha256=prior_act.parser_sha256,
+                restore_target_sha256=prior_act.parser_sha256,
+                readback_matched=True,
+                reason_code=None,
+                schemas=schemas,
+                cas=cas,
+            )
+            with db.write_tx() as conn:
+                db.resolve_activation(
+                    stream=job.stream,
+                    seq=reinstall_claimed.seq,
+                    ok=1,
+                    reason_code=None,
+                    conn=conn,
+                )
+                outbox.append_in_tx(
+                    conn,
+                    {
+                        "job_id": job.job_id,
+                        "producer": "C9 Activate/restore",
+                        "step": "reinstall",
+                        "commit_sha": ctx.commit_sha,
+                        "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                        "environment_sha256": current_env_sha256,
+                        "method": job.method,
+                        "mode": job.mode,
+                        "seed": config.global_seed,
+                        "outcome": "ok",
+                        "reason_code": None,
+                        "cas_digests": [reinstall_manifest_sha, prior_act.parser_sha256],
+                        "timings_ms": empty_timings_ms(),
+                        "metrics": {
+                            "adapter_is_mock": es_read.meta.is_mock,
+                            "readback_matched": True,
+                        },
+                    },
+                )
+            outbox.flush_pending()
+        else:
+            err_final = reinstall_err or ReasonCode.READBACK_MISMATCH
+            _, reinstall_fail_sha = _build_release_manifest(
+                job_id=job.job_id,
+                stream=job.stream,
+                seq=reinstall_claimed.seq,
+                action="reinstall",
+                approval_sha256=prior_act.approval_sha256,
+                receipt_sha256=prior_receipt_sha,
+                parser_sha256=prior_act.parser_sha256,
+                restore_target_sha256=prior_act.parser_sha256,
+                readback_matched=False,
+                reason_code=err_final,
+                schemas=schemas,
+                cas=cas,
+            )
+            with db.write_tx() as conn:
+                db.resolve_activation(
+                    stream=job.stream,
+                    seq=reinstall_claimed.seq,
+                    ok=0,
+                    reason_code=err_final.value,
+                    conn=conn,
+                )
+                outbox.append_in_tx(
+                    conn,
+                    {
+                        "job_id": job.job_id,
+                        "producer": "C9 Activate/restore",
+                        "step": "alarm_raised",
+                        "commit_sha": ctx.commit_sha,
+                        "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
+                        "environment_sha256": current_env_sha256,
+                        "method": job.method,
+                        "mode": job.mode,
+                        "seed": config.global_seed,
+                        "outcome": "alarm",
+                        "raised_by": "C9 Activate/restore",
+                        "reason_code": err_final.value,
+                        "cas_digests": [reinstall_fail_sha],
+                        "timings_ms": empty_timings_ms(),
+                        "metrics": {
+                            "adapter_is_mock": es_read.meta.is_mock,
+                            "refuse_run": True,
+                        },
+                    },
+                )
+            outbox.flush_pending()
+
+    raise WorkbenchError(
+        resolved_fail_code,
+        (
+            f"Activation failed with {resolved_fail_code.value}; "
+            f"prior digest reinstalled={reinstalled_sha}"
+        ),
+        http_status=409 if resolved_fail_code == ReasonCode.APPROVAL_REVOKED else 503,
+        context={
+            "stream": job.stream,
+            "seq": claimed.seq,
+            "manifest_sha256": fail_manifest_sha,
+            "reinstalled_prior_sha256": reinstalled_sha,
+        },
+    )
+
+
 def activate_job(
     *,
     job_id: str,
@@ -195,298 +897,49 @@ def activate_job(
 ) -> ActivationOutcome:
     """Atomically activate an approved job onto `sandbox-es` with read-back & T12b reinstall."""
     with FileLock(config.activation_lock_path, blocking=False):
-        alarm_state = outbox.get_system_alarm_state()
-        if alarm_state.refuse_run:
-            logger.warning("Activation refused for job=%s: refuse_run is active", job_id)
-            raise WorkbenchError(
-                ReasonCode.REFUSE_RUN,
-                "Activation refused: active system alarm, backup failure, or revoked approval",
-                http_status=503,
-            )
-
-        job = db.get_job(job_id)
-        if job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {job_id}",
-                http_status=404,
-            )
-        if job.state != "approved":
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job {job_id} must be in 'approved' state to activate, got {job.state!r}",
-                http_status=409,
-            )
-
-        approval = db.get_approval_for_job(job_id)
-        if approval is None or approval.get("receipt_sha256") is None:
-            _supersede_approved_job(
-                job_id=job_id,
-                method=job.method,
-                mode=job.mode,
-                reason_code=ReasonCode.APPROVAL_REVOKED,
-                bundle_sha256=current_bundle_sha256,
-                env_sha256=current_env_sha256,
-                cas_digests=[],
-                db=db,
-                outbox=outbox,
-                config=config,
-            )
-            raise WorkbenchError(
-                ReasonCode.APPROVAL_REVOKED,
-                f"No receipt approval found for job {job_id}",
-                http_status=409,
-            )
-
-        approval_sha256 = str(approval["approval_sha256"])
-        receipt_sha256 = str(approval["receipt_sha256"])
-
-        # Check revocation BEFORE hitting ES so revoked approvals always supersede cleanly (0 writes).
-        if db.is_approval_revoked(approval_sha256):
-            _supersede_approved_job(
-                job_id=job_id,
-                method=job.method,
-                mode=job.mode,
-                reason_code=ReasonCode.APPROVAL_REVOKED,
-                bundle_sha256=current_bundle_sha256,
-                env_sha256=current_env_sha256,
-                cas_digests=[approval_sha256],
-                db=db,
-                outbox=outbox,
-                config=config,
-            )
-            raise WorkbenchError(
-                ReasonCode.APPROVAL_REVOKED,
-                f"Approval {approval_sha256} for job {job_id} has been revoked",
-                http_status=409,
-            )
-
-        # Check receipt non-voided and load from CAS.
-        latest_receipt = db.get_latest_receipt_for_job(job_id)
-        if (
-            latest_receipt is None
-            or latest_receipt["voided_at"] is not None
-            or latest_receipt["receipt_sha256"] != receipt_sha256
-        ):
-            _supersede_approved_job(
-                job_id=job_id,
-                method=job.method,
-                mode=job.mode,
-                reason_code=ReasonCode.RECEIPT_CHANGED,
-                bundle_sha256=current_bundle_sha256,
-                env_sha256=current_env_sha256,
-                cas_digests=[receipt_sha256],
-                db=db,
-                outbox=outbox,
-                config=config,
-            )
-            raise WorkbenchError(
-                ReasonCode.RECEIPT_CHANGED,
-                f"Receipt for job {job_id} was voided or superseded",
-                http_status=409,
-            )
-
-        receipt_doc = cas.get_json(receipt_sha256)
-        schemas.validate("EvidenceReceipt v1", receipt_doc)
-
-        # Lock staleness check -> superseded (receipt_stale), 0 ES writes.
-        if (
-            receipt_doc["oracle_sha256"] != current_oracle_sha256
-            or receipt_doc["environment_sha256"] != current_env_sha256
-            or receipt_doc["bundle_sha256"] != current_bundle_sha256
-        ):
-            _supersede_approved_job(
-                job_id=job_id,
-                method=job.method,
-                mode=job.mode,
-                reason_code=ReasonCode.RECEIPT_STALE,
-                bundle_sha256=receipt_doc["bundle_sha256"],
-                env_sha256=current_env_sha256,
-                cas_digests=[receipt_sha256, approval_sha256],
-                db=db,
-                outbox=outbox,
-                config=config,
-            )
-            raise WorkbenchError(
-                ReasonCode.RECEIPT_STALE,
-                "Receipt locks (oracle/environment/bundle) are stale at activation claim time",
-                http_status=409,
-            )
-
-        # Run reconciliation check against sandbox-es before claiming activation.
-        rec_res = reconcile.check_stream(
-            stream=job.stream,
+        ctx = _validate_activation_preconditions(
+            job_id=job_id,
             pipeline_id=pipeline_id,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=config,
+            current_oracle_sha256=current_oracle_sha256,
+            current_env_sha256=current_env_sha256,
+            current_bundle_sha256=current_bundle_sha256,
+        )
+        prior_act, claimed = _claim_activation_slot(
+            ctx=ctx,
+            current_env_sha256=current_env_sha256,
             es_read=es_read,
             db=db,
             outbox=outbox,
             config=config,
-            raise_alarm_on_mismatch=True,
-            acquire_lock=False,
         )
-        if not rec_res.ok:
-            err_code = rec_res.reason_code or ReasonCode.UNAPPROVED_WRITE
-            logger.warning(
-                "Pre-activation reconcile failed for job=%s stream=%s reason=%s",
-                job_id,
-                job.stream,
-                err_code.value,
-            )
-            raise WorkbenchError(
-                err_code,
-                f"Pre-activation reconcile failed: {rec_res.detail}",
-                http_status=409,
-            )
 
-        live_sha = rec_res.live_sha256
-        if live_sha != receipt_doc["base_sha256"]:
-            _supersede_approved_job(
-                job_id=job_id,
-                method=job.method,
-                mode=job.mode,
-                reason_code=ReasonCode.RECEIPT_CHANGED,
-                bundle_sha256=receipt_doc["bundle_sha256"],
-                env_sha256=current_env_sha256,
-                cas_digests=[receipt_sha256, approval_sha256],
-                db=db,
-                outbox=outbox,
-                config=config,
-            )
-            raise WorkbenchError(
-                ReasonCode.RECEIPT_CHANGED,
-                "Active sandbox-es digest differs from receipt base_sha256",
-                http_status=409,
-            )
-
-        candidate_sha256 = str(receipt_doc["candidate_sha256"])
-        candidate_pipeline = cas.get_json(candidate_sha256)
-        commit_sha = config.resolve_commit_sha()
-
-        # Atomically claim activations(action='activate', ok=NULL) inside BEGIN IMMEDIATE.
-        revoked_in_tx = False
-        prior_act: ActivationRow | None = None
-        claimed: ActivationRow | None = None
-        with db.write_tx() as conn:
-            fresh_job = db.get_job(job_id, conn=conn)
-            if fresh_job is None or fresh_job.state != "approved":
-                raise WorkbenchError(
-                    ReasonCode.ILLEGAL_TRANSITION,
-                    f"Job {job_id} is no longer in 'approved' state",
-                    http_status=409,
-                )
-            if db.is_approval_revoked(approval_sha256, conn=conn):
-                db.transition_job(
-                    job_id,
-                    "approved",
-                    "superseded",
-                    ReasonCode.APPROVAL_REVOKED.value,
-                    conn=conn,
-                )
-                outbox.append_in_tx(
-                    conn,
-                    {
-                        "job_id": job_id,
-                        "producer": "C9 Activate/restore",
-                        "step": "activation_superseded",
-                        "commit_sha": commit_sha,
-                        "bundle_sha256": receipt_doc["bundle_sha256"],
-                        "environment_sha256": current_env_sha256,
-                        "method": job.method,
-                        "mode": job.mode,
-                        "seed": config.global_seed,
-                        "outcome": "superseded",
-                        "raised_by": "C9 Activate/restore",
-                        "reason_code": ReasonCode.APPROVAL_REVOKED.value,
-                        "cas_digests": [approval_sha256],
-                        "timings_ms": empty_timings_ms(),
-                        "metrics": {},
-                    },
-                )
-                revoked_in_tx = True
-            else:
-                prior_act = db.get_latest_active_activation(
-                    job.stream,
-                    require_unrevoked=True,
-                    conn=conn,
-                )
-                claimed = db.claim_activation(
-                    stream=job.stream,
-                    job_id=job_id,
-                    approval_sha256=approval_sha256,
-                    parser_sha256=candidate_sha256,
-                    action="activate",
-                    reason_code=None,
-                    conn=conn,
-                )
-                outbox.append_in_tx(
-                    conn,
-                    {
-                        "job_id": job_id,
-                        "producer": "C9 Activate/restore",
-                        "step": "activation_claimed",
-                        "commit_sha": commit_sha,
-                        "bundle_sha256": receipt_doc["bundle_sha256"],
-                        "environment_sha256": current_env_sha256,
-                        "model_sha256": receipt_doc.get("model_sha256"),
-                        "method": job.method,
-                        "mode": job.mode,
-                        "seed": config.global_seed,
-                        "outcome": "in_flight",
-                        "reason_code": None,
-                        "cas_digests": [approval_sha256, candidate_sha256],
-                        "timings_ms": empty_timings_ms(),
-                        "metrics": {"adapter_is_mock": es_read.meta.is_mock},
-                    },
-                )
-        outbox.flush_pending()
-
-        if revoked_in_tx or claimed is None:
-            raise WorkbenchError(
-                ReasonCode.APPROVAL_REVOKED,
-                "Approval revoked before activation claim",
-                http_status=409,
-            )
-
-        # Execute PUT + GET read-back on sandbox-es via sole C9 chokepoint.
-        t0 = time.perf_counter()
-        matched = False
-        fail_code: ReasonCode | None = None
-        try:
-            write_pipeline_c9_only(es_adapter, pipeline_id, candidate_pipeline, role=ROLE_C9)
-            readback_body = es_read.get_pipeline("sandbox-es", pipeline_id)
-            readback_sha = _canonical_pipeline_sha256(readback_body)
-            if readback_sha == candidate_sha256:
-                matched = True
-            else:
-                logger.error(
-                    "Activation readback mismatch for job=%s stream=%s expected=%s actual=%s",
-                    job_id,
-                    job.stream,
-                    candidate_sha256,
-                    readback_sha,
-                )
-                fail_code = ReasonCode.READBACK_MISMATCH
-        except WorkbenchError as exc:
-            logger.error(
-                "Activation ES write/readback error for job=%s stream=%s reason=%s",
-                job_id,
-                job.stream,
-                exc.reason_code.value,
-            )
-            fail_code = ReasonCode.DEPENDENCY_ERROR
-        c9_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-
+        matched, fail_code, c9_ms = _push_and_verify_readback(
+            es_adapter=es_adapter,
+            es_read=es_read,
+            pipeline_id=pipeline_id,
+            pipeline_body=ctx.candidate_pipeline,
+            expected_sha256=ctx.candidate_sha256,
+            log_label=f"Activation job={job_id} stream={ctx.job.stream}",
+        )
         es_readback_matched = matched
+        approval_sha256 = ctx.approval_sha256
+
         if matched:
             revoked_after_es = False
             manifest, manifest_sha = _build_release_manifest(
                 job_id=job_id,
-                stream=job.stream,
+                stream=ctx.job.stream,
                 seq=claimed.seq,
                 action="activate",
                 approval_sha256=approval_sha256,
-                receipt_sha256=receipt_sha256,
-                parser_sha256=candidate_sha256,
+                receipt_sha256=ctx.receipt_sha256,
+                parser_sha256=ctx.candidate_sha256,
                 restore_target_sha256=None,
                 readback_matched=True,
                 reason_code=None,
@@ -498,7 +951,7 @@ def activate_job(
                     revoked_after_es = True
                 else:
                     db.resolve_activation(
-                        stream=job.stream,
+                        stream=ctx.job.stream,
                         seq=claimed.seq,
                         ok=1,
                         reason_code=None,
@@ -511,351 +964,153 @@ def activate_job(
                             "job_id": job_id,
                             "producer": "C9 Activate/restore",
                             "step": "activate",
-                            "commit_sha": commit_sha,
-                            "bundle_sha256": receipt_doc["bundle_sha256"],
+                            "commit_sha": ctx.commit_sha,
+                            "bundle_sha256": ctx.receipt_doc["bundle_sha256"],
                             "environment_sha256": current_env_sha256,
-                            "model_sha256": receipt_doc.get("model_sha256"),
-                            "method": job.method,
-                            "mode": job.mode,
+                            "model_sha256": ctx.receipt_doc.get("model_sha256"),
+                            "method": ctx.job.method,
+                            "mode": ctx.job.mode,
                             "seed": config.global_seed,
                             "outcome": "ok",
                             "reason_code": None,
-                            "cas_digests": [manifest_sha, candidate_sha256, approval_sha256],
+                            "cas_digests": [manifest_sha, ctx.candidate_sha256, approval_sha256],
                             "timings_ms": empty_timings_ms(total_ms=c9_ms, c9_ms=c9_ms),
-                            "metrics": {"adapter_is_mock": es_read.meta.is_mock, "readback_matched": True},
-                        },
-                    )
-            if revoked_after_es:
-                logger.warning(
-                    "Approval revoked after ES write for job=%s stream=%s; triggering T12b reinstall",
-                    job_id,
-                    job.stream,
-                )
-                fail_code = ReasonCode.APPROVAL_REVOKED
-            else:
-                outbox.flush_pending()
-
-                # Post-release C7 smoke replay on sandbox-es if old_events available.
-                # Activation is already committed on sandbox-es & SQLite, so any post-release
-                # C7 exception MUST be caught and alarmed without skipping backup or throwing.
-                old_events = (
-                    expected_old_events
-                    if expected_old_events is not None
-                    else _load_case_old_events(config, job.case_id)
-                )
-                if old_events:
-                    try:
-                        from parser_repair.core import c6_c7_gates  # Layer 3 -> Layer 2
-
-                        replay_ok, _, replay_sha = c6_c7_gates.run_post_release_replay(
-                            stream=job.stream,
-                            pipeline_id=pipeline_id,
-                            expected_old_events=old_events,
-                            es_read=es_read,
-                            schemas=schemas,
-                            cas=cas,
-                            job_id=job_id,
-                        )
-                    except ImportError:
-                        logger.warning(
-                            "Post-release C7 replay unavailable (ImportError) for job=%s stream=%s",
-                            job_id,
-                            job.stream,
-                        )
-                    except WorkbenchError as exc:
-                        logger.warning(
-                            "Post-release C7 replay error after activation commit for job=%s stream=%s reason=%s",
-                            job_id,
-                            job.stream,
-                            exc.reason_code.value,
-                        )
-                        with db.write_tx() as conn:
-                            outbox.append_in_tx(
-                                conn,
-                                {
-                                    "job_id": job_id,
-                                    "producer": "C9 Activate/restore",
-                                    "step": "alarm_raised",
-                                    "commit_sha": commit_sha,
-                                    "bundle_sha256": receipt_doc["bundle_sha256"],
-                                    "environment_sha256": current_env_sha256,
-                                    "method": job.method,
-                                    "mode": job.mode,
-                                    "seed": config.global_seed,
-                                    "outcome": "alarm",
-                                    "raised_by": "C7 post-release replay",
-                                    "reason_code": ReasonCode.OUTCOME_ALARM.value,
-                                    "cas_digests": [manifest_sha],
-                                    "timings_ms": empty_timings_ms(),
-                                    "metrics": {
-                                        "adapter_is_mock": es_read.meta.is_mock,
-                                        "post_release_c7_error": True,
-                                        "refuse_run": True,
-                                    },
-                                },
-                            )
-                        outbox.flush_pending()
-                    else:
-                        if not replay_ok:
-                            logger.warning(
-                                "Post-release C7 replay mismatch for job=%s stream=%s; raising outcome_alarm",
-                                job_id,
-                                job.stream,
-                            )
-                            with db.write_tx() as conn:
-                                outbox.append_in_tx(
-                                    conn,
-                                    {
-                                        "job_id": job_id,
-                                        "producer": "C9 Activate/restore",
-                                        "step": "alarm_raised",
-                                        "commit_sha": commit_sha,
-                                        "bundle_sha256": receipt_doc["bundle_sha256"],
-                                        "environment_sha256": current_env_sha256,
-                                        "method": job.method,
-                                        "mode": job.mode,
-                                        "seed": config.global_seed,
-                                        "outcome": "alarm",
-                                        "raised_by": "C7 post-release replay",
-                                        "reason_code": ReasonCode.OUTCOME_ALARM.value,
-                                        "cas_digests": [replay_sha, manifest_sha],
-                                        "timings_ms": empty_timings_ms(),
-                                        "metrics": {
-                                            "adapter_is_mock": es_read.meta.is_mock,
-                                            "refuse_run": True,
-                                        },
-                                    },
-                                )
-                            outbox.flush_pending()
-
-                if run_backup:
-                    backup.create_snapshot(
-                        db=db,
-                        outbox=outbox,
-                        config=config,
-                        acquire_lock=False,
-                    )
-
-                return ActivationOutcome(
-                    ok=True,
-                    stream=job.stream,
-                    seq=claimed.seq,
-                    parser_sha256=candidate_sha256,
-                    manifest=manifest,
-                    manifest_sha256=manifest_sha,
-                    reason_code=None,
-                    reinstalled_prior_sha256=None,
-                )
-
-        # T12b EXACT REINSTALL ORDER:
-        # STEP 1: FIRST resolve the failed activate row (ok=0, reason_code=db_fail_code)
-        #         and transition job approved -> activation_failed (jobs.reason_code=None)!
-        resolved_fail_code = fail_code or ReasonCode.READBACK_MISMATCH
-        # Immutable schema.sql CHECK restricts activations(ok=0).reason_code to
-        # ('readback_mismatch', 'dependency_error', 'interrupted'); exact
-        # ReasonCode.APPROVAL_REVOKED is recorded in ReleaseManifest v1, outbox, and error.
-        db_fail_code = (
-            ReasonCode.INTERRUPTED
-            if resolved_fail_code == ReasonCode.APPROVAL_REVOKED
-            else resolved_fail_code
-        )
-        fail_manifest, fail_manifest_sha = _build_release_manifest(
-            job_id=job_id,
-            stream=job.stream,
-            seq=claimed.seq,
-            action="activate",
-            approval_sha256=approval_sha256,
-            receipt_sha256=receipt_sha256,
-            parser_sha256=candidate_sha256,
-            restore_target_sha256=None,
-            readback_matched=es_readback_matched,
-            reason_code=resolved_fail_code,
-            schemas=schemas,
-            cas=cas,
-        )
-        with db.write_tx() as conn:
-            db.resolve_activation(
-                stream=job.stream,
-                seq=claimed.seq,
-                ok=0,
-                reason_code=db_fail_code.value,
-                conn=conn,
-            )
-            db.transition_job(job_id, "approved", "activation_failed", None, conn=conn)
-            outbox.append_in_tx(
-                conn,
-                {
-                    "job_id": job_id,
-                    "producer": "C9 Activate/restore",
-                    "step": "activate_failed",
-                    "commit_sha": commit_sha,
-                    "bundle_sha256": receipt_doc["bundle_sha256"],
-                    "environment_sha256": current_env_sha256,
-                    "model_sha256": receipt_doc.get("model_sha256"),
-                    "method": job.method,
-                    "mode": job.mode,
-                    "seed": config.global_seed,
-                    "outcome": "failed",
-                    "raised_by": "C9 Activate/restore",
-                    "reason_code": resolved_fail_code.value,
-                    "cas_digests": [fail_manifest_sha, candidate_sha256],
-                    "timings_ms": empty_timings_ms(total_ms=c9_ms, c9_ms=c9_ms),
-                    "metrics": {
-                        "adapter_is_mock": es_read.meta.is_mock,
-                        "readback_matched": es_readback_matched,
-                    },
-                },
-            )
-        outbox.flush_pending()
-
-        # STEP 2: THEN claim a NEW activations(action='reinstall', ok=NULL) row and reinstall prior!
-        reinstalled_sha: str | None = None
-        if prior_act is not None:
-            prior_pipeline = cas.get_json(prior_act.parser_sha256)
-            prior_approval_row = db.get_approval_by_sha(prior_act.approval_sha256)
-            prior_receipt_sha = (
-                str(prior_approval_row["receipt_sha256"])
-                if prior_approval_row and prior_approval_row.get("receipt_sha256")
-                else None
-            )
-            with db.write_tx() as conn:
-                reinstall_claimed = db.claim_activation(
-                    stream=job.stream,
-                    job_id=job_id,
-                    approval_sha256=prior_act.approval_sha256,
-                    parser_sha256=prior_act.parser_sha256,
-                    action="reinstall",
-                    reason_code=None,
-                    conn=conn,
-                )
-
-            reinstall_ok = False
-            reinstall_err: ReasonCode | None = None
-            try:
-                write_pipeline_c9_only(es_adapter, pipeline_id, prior_pipeline, role=ROLE_C9)
-                reinstall_readback = es_read.get_pipeline("sandbox-es", pipeline_id)
-                if _canonical_pipeline_sha256(reinstall_readback) == prior_act.parser_sha256:
-                    reinstall_ok = True
-                else:
-                    logger.error(
-                        "T12b reinstall readback mismatch for job=%s stream=%s",
-                        job_id,
-                        job.stream,
-                    )
-                    reinstall_err = ReasonCode.READBACK_MISMATCH
-            except WorkbenchError as exc:
-                logger.error(
-                    "T12b reinstall ES error for job=%s stream=%s reason=%s",
-                    job_id,
-                    job.stream,
-                    exc.reason_code.value,
-                )
-                reinstall_err = ReasonCode.DEPENDENCY_ERROR
-
-            if reinstall_ok:
-                reinstalled_sha = prior_act.parser_sha256
-                _, reinstall_manifest_sha = _build_release_manifest(
-                    job_id=job_id,
-                    stream=job.stream,
-                    seq=reinstall_claimed.seq,
-                    action="reinstall",
-                    approval_sha256=prior_act.approval_sha256,
-                    receipt_sha256=prior_receipt_sha,
-                    parser_sha256=prior_act.parser_sha256,
-                    restore_target_sha256=prior_act.parser_sha256,
-                    readback_matched=True,
-                    reason_code=None,
-                    schemas=schemas,
-                    cas=cas,
-                )
-                with db.write_tx() as conn:
-                    db.resolve_activation(
-                        stream=job.stream,
-                        seq=reinstall_claimed.seq,
-                        ok=1,
-                        reason_code=None,
-                        conn=conn,
-                    )
-                    outbox.append_in_tx(
-                        conn,
-                        {
-                            "job_id": job_id,
-                            "producer": "C9 Activate/restore",
-                            "step": "reinstall",
-                            "commit_sha": commit_sha,
-                            "bundle_sha256": receipt_doc["bundle_sha256"],
-                            "environment_sha256": current_env_sha256,
-                            "method": job.method,
-                            "mode": job.mode,
-                            "seed": config.global_seed,
-                            "outcome": "ok",
-                            "reason_code": None,
-                            "cas_digests": [reinstall_manifest_sha, prior_act.parser_sha256],
-                            "timings_ms": empty_timings_ms(),
                             "metrics": {
                                 "adapter_is_mock": es_read.meta.is_mock,
                                 "readback_matched": True,
                             },
                         },
                     )
-                outbox.flush_pending()
-            else:
-                err_final = reinstall_err or ReasonCode.READBACK_MISMATCH
-                _, reinstall_fail_sha = _build_release_manifest(
-                    job_id=job_id,
-                    stream=job.stream,
-                    seq=reinstall_claimed.seq,
-                    action="reinstall",
-                    approval_sha256=prior_act.approval_sha256,
-                    receipt_sha256=prior_receipt_sha,
-                    parser_sha256=prior_act.parser_sha256,
-                    restore_target_sha256=prior_act.parser_sha256,
-                    readback_matched=False,
-                    reason_code=err_final,
-                    schemas=schemas,
-                    cas=cas,
+            if revoked_after_es:
+                logger.warning(
+                    "Approval revoked after ES write job=%s stream=%s; triggering T12b reinstall",
+                    job_id,
+                    ctx.job.stream,
                 )
-                with db.write_tx() as conn:
-                    db.resolve_activation(
-                        stream=job.stream,
-                        seq=reinstall_claimed.seq,
-                        ok=0,
-                        reason_code=err_final.value,
-                        conn=conn,
-                    )
-                    outbox.append_in_tx(
-                        conn,
-                        {
-                            "job_id": job_id,
-                            "producer": "C9 Activate/restore",
-                            "step": "alarm_raised",
-                            "commit_sha": commit_sha,
-                            "bundle_sha256": receipt_doc["bundle_sha256"],
-                            "environment_sha256": current_env_sha256,
-                            "method": job.method,
-                            "mode": job.mode,
-                            "seed": config.global_seed,
-                            "outcome": "alarm",
-                            "raised_by": "C9 Activate/restore",
-                            "reason_code": err_final.value,
-                            "cas_digests": [reinstall_fail_sha],
-                            "timings_ms": empty_timings_ms(),
-                            "metrics": {"adapter_is_mock": es_read.meta.is_mock, "refuse_run": True},
-                        },
-                    )
-                outbox.flush_pending()
+                fail_code = ReasonCode.APPROVAL_REVOKED
+            else:
+                return _finalize_activation_success(
+                    ctx=ctx,
+                    claimed=claimed,
+                    manifest=manifest,
+                    manifest_sha=manifest_sha,
+                    pipeline_id=pipeline_id,
+                    current_env_sha256=current_env_sha256,
+                    expected_old_events=expected_old_events,
+                    run_backup=run_backup,
+                    es_read=es_read,
+                    db=db,
+                    cas=cas,
+                    outbox=outbox,
+                    schemas=schemas,
+                    config=config,
+                )
 
-        raise WorkbenchError(
-            resolved_fail_code,
-            f"Activation failed with {resolved_fail_code.value}; prior digest reinstalled={reinstalled_sha}",
-            http_status=409 if resolved_fail_code == ReasonCode.APPROVAL_REVOKED else 503,
-            context={
-                "stream": job.stream,
-                "seq": claimed.seq,
-                "manifest_sha256": fail_manifest_sha,
-                "reinstalled_prior_sha256": reinstalled_sha,
-            },
+        _reinstall_after_readback_mismatch(
+            ctx=ctx,
+            claimed=claimed,
+            prior_act=prior_act,
+            pipeline_id=pipeline_id,
+            resolved_fail_code=fail_code or ReasonCode.READBACK_MISMATCH,
+            es_readback_matched=es_readback_matched,
+            c9_ms=c9_ms,
+            current_env_sha256=current_env_sha256,
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=config,
         )
+        raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _select_restore_target(
+    *,
+    stream: str,
+    reason_code: ReasonCode,
+    operator: str,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> tuple[str, str, str | None]:
+    """Select monotonic restore target `(parser_sha, approval_sha, receipt_sha)` atomically."""
+    exhausted = False
+    target_parser_sha = ""
+    target_approval_sha = ""
+    target_receipt_sha: str | None = None
+
+    with db.write_tx() as conn:
+        if reason_code == ReasonCode.UNAPPROVED_WRITE:
+            latest_clean = db.get_latest_active_activation(
+                stream,
+                require_unrevoked=True,
+                conn=conn,
+            )
+            if latest_clean is None:
+                exhausted = True
+            else:
+                target_parser_sha = latest_clean.parser_sha256
+                target_approval_sha = latest_clean.approval_sha256
+        else:
+            # outcome_alarm or approval_revoked: auto-revoke bad active approval + monotonic CTE
+            bad_act = db.get_latest_active_activation(
+                stream,
+                require_unrevoked=False,
+                conn=conn,
+            )
+            if bad_act is None:
+                exhausted = True
+            else:
+                if not db.is_approval_revoked(bad_act.approval_sha256, conn=conn):
+                    record_revocation_in_tx(
+                        conn,
+                        approval_sha256=bad_act.approval_sha256,
+                        revoked_by=operator,
+                        reason=(
+                            f"Automatic revocation during {reason_code.value} "
+                            f"restore on {stream}"
+                        ),
+                        db=db,
+                        cas=cas,
+                        outbox=outbox,
+                        schemas=schemas,
+                        config=config,
+                        stream=stream,
+                        force_refuse_run=True,
+                    )
+                target = db.select_monotonic_restore_target(
+                    stream,
+                    bad_act.parser_sha256,
+                    conn=conn,
+                )
+                if target is None:
+                    exhausted = True
+                else:
+                    target_parser_sha = target.parser_sha256
+                    target_approval_sha = target.approval_sha256
+
+        if not exhausted:
+            target_approval_row = db.get_approval_by_sha(target_approval_sha, conn=conn)
+            if target_approval_row and target_approval_row.get("receipt_sha256"):
+                target_receipt_sha = str(target_approval_row["receipt_sha256"])
+
+    outbox.flush_pending()
+
+    if exhausted:
+        logger.error("Restore exhausted for stream=%s reason=%s", stream, reason_code.value)
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN,
+            (
+                f"No earlier clean unrevoked parser available for stream '{stream}'; "
+                "manual recovery required"
+            ),
+            http_status=409,
+        )
+    return (target_parser_sha, target_approval_sha, target_receipt_sha)
 
 
 def restore_stream(
@@ -886,88 +1141,27 @@ def restore_stream(
             http_status=422,
         )
 
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
     commit_sha = config.resolve_commit_sha()
 
     with FileLock(config.activation_lock_path, blocking=False):
-        exhausted = False
-        target_parser_sha = ""
-        target_approval_sha = ""
-        target_receipt_sha: str | None = None
+        target_parser_sha, target_approval_sha, target_receipt_sha = _select_restore_target(
+            stream=stream,
+            reason_code=reason_code,
+            operator=operator,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=config,
+        )
 
-        with db.write_tx() as conn:
-            if reason_code == ReasonCode.UNAPPROVED_WRITE:
-                latest_clean = db.get_latest_active_activation(
-                    stream,
-                    require_unrevoked=True,
-                    conn=conn,
-                )
-                if latest_clean is None:
-                    exhausted = True
-                else:
-                    target_parser_sha = latest_clean.parser_sha256
-                    target_approval_sha = latest_clean.approval_sha256
-            else:
-                # outcome_alarm or approval_revoked: auto-revoke bad active approval + monotonic CTE!
-                bad_act = db.get_latest_active_activation(
-                    stream,
-                    require_unrevoked=False,
-                    conn=conn,
-                )
-                if bad_act is None:
-                    exhausted = True
-                else:
-                    if not db.is_approval_revoked(bad_act.approval_sha256, conn=conn):
-                        record_revocation_in_tx(
-                            conn,
-                            approval_sha256=bad_act.approval_sha256,
-                            revoked_by=operator,
-                            reason=f"Automatic revocation during {reason_code.value} restore on {stream}",
-                            db=db,
-                            cas=cas,
-                            outbox=outbox,
-                            schemas=schemas,
-                            config=config,
-                            stream=stream,
-                            force_refuse_run=True,
-                        )
-                    target = db.select_monotonic_restore_target(
-                        stream,
-                        bad_act.parser_sha256,
-                        conn=conn,
-                    )
-                    if target is None:
-                        exhausted = True
-                    else:
-                        target_parser_sha = target.parser_sha256
-                        target_approval_sha = target.approval_sha256
-
-            if not exhausted:
-                target_approval_row = db.get_approval_by_sha(target_approval_sha, conn=conn)
-                if target_approval_row and target_approval_row.get("receipt_sha256"):
-                    target_receipt_sha = str(target_approval_row["receipt_sha256"])
-
-        outbox.flush_pending()
-
-        if exhausted:
-            logger.error(
-                "Restore exhausted for stream=%s reason=%s",
-                stream,
-                reason_code.value,
-            )
-            raise WorkbenchError(
-                ReasonCode.REFUSE_RUN,
-                f"No earlier clean unrevoked parser available for stream '{stream}'; manual recovery required",
-                http_status=409,
-            )
-
-        # Load and cryptographically verify the target CAS blob BEFORE claiming an
-        # in-flight activation slot so corrupt/missing CAS never leaves an orphaned ok=NULL row.
+        # Load and cryptographically verify target CAS blob BEFORE claiming ok=NULL slot.
         try:
             target_pipeline = cas.get_json(target_parser_sha)
         except WorkbenchError as exc:
             logger.error(
-                "Restore aborted before activation claim: target CAS unavailable stream=%s parser=%s reason=%s",
+                "Restore aborted before claim: CAS unavailable stream=%s parser=%s reason=%s",
                 stream,
                 target_parser_sha,
                 exc.reason_code.value,
@@ -1006,26 +1200,14 @@ def restore_stream(
             )
         outbox.flush_pending()
 
-        t0 = time.perf_counter()
-        matched = False
-        fail_code: ReasonCode | None = None
-        try:
-            write_pipeline_c9_only(es_adapter, pipeline_id, target_pipeline, role=ROLE_C9)
-            readback_body = es_read.get_pipeline("sandbox-es", pipeline_id)
-            if _canonical_pipeline_sha256(readback_body) == target_parser_sha:
-                matched = True
-            else:
-                logger.error("Restore readback mismatch for stream=%s seq=%s", stream, claimed.seq)
-                fail_code = ReasonCode.READBACK_MISMATCH
-        except WorkbenchError as exc:
-            logger.error(
-                "Restore ES write/readback error for stream=%s seq=%s reason=%s",
-                stream,
-                claimed.seq,
-                exc.reason_code.value,
-            )
-            fail_code = ReasonCode.DEPENDENCY_ERROR
-        c9_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        matched, fail_code, c9_ms = _push_and_verify_readback(
+            es_adapter=es_adapter,
+            es_read=es_read,
+            pipeline_id=pipeline_id,
+            pipeline_body=target_pipeline,
+            expected_sha256=target_parser_sha,
+            log_label=f"Restore stream={stream} seq={claimed.seq}",
+        )
 
         if matched:
             manifest, manifest_sha = _build_release_manifest(
@@ -1067,7 +1249,10 @@ def restore_stream(
                         "reason_code": reason_code.value,
                         "cas_digests": [manifest_sha, target_parser_sha, target_approval_sha],
                         "timings_ms": empty_timings_ms(total_ms=c9_ms, c9_ms=c9_ms),
-                        "metrics": {"adapter_is_mock": es_read.meta.is_mock, "readback_matched": True},
+                        "metrics": {
+                            "adapter_is_mock": es_read.meta.is_mock,
+                            "readback_matched": True,
+                        },
                     },
                 )
             outbox.flush_pending()
@@ -1145,10 +1330,10 @@ def recover_interrupted_activations(
 
     - Live digest == candidate -> resolve `ok=1` (and transition job `approved -> activated`).
     - Live digest == previous `ok=1` digest -> resolve `ok=0, reason_code='interrupted'`.
-    - Anything else -> resolve `ok=0, reason_code='interrupted'` AND raise `unapproved_write` alarm (`refuse_run`).
+    - Otherwise -> resolve `ok=0, reason_code='interrupted'` and raise `unapproved_write` alarm.
     """
     mapping = streams_to_pipelines or {}
-    env_sha = _load_env_sha256(config)
+    env_sha = load_env_sha256(config)
     commit_sha = config.resolve_commit_sha()
     resolved: list[ActivationRow] = []
 
@@ -1165,7 +1350,7 @@ def recover_interrupted_activations(
                     es_reachable = True
                 except WorkbenchError as exc:
                     logger.warning(
-                        "Interrupted activation recovery could not query sandbox-es stream=%s seq=%s reason=%s",
+                        "Interrupted recovery failed querying ES stream=%s seq=%s reason=%s",
                         row.stream,
                         row.seq,
                         exc.reason_code.value,
@@ -1352,7 +1537,7 @@ def ack_alarms(
     config: WorkbenchConfig,
     streams_to_pipelines: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Clear `refuse_run` ONLY after verifying outbox, CAS, ALL active streams, approvals, and backups."""
+    """Clear `refuse_run` only after verifying outbox, CAS, active streams, approvals, & backups."""
     if not operator.strip() or not reason.strip():
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
@@ -1372,7 +1557,7 @@ def ack_alarms(
             if not map_stream.strip() or not map_pipeline.strip():
                 raise WorkbenchError(
                     ReasonCode.SCHEMA_VIOLATION,
-                    "streams_to_pipelines must map non-empty stream names to non-empty pipeline IDs",
+                    "streams_to_pipelines must map non-empty streams to non-empty pipeline IDs",
                     http_status=422,
                 )
             stream_map[map_stream] = map_pipeline
@@ -1430,7 +1615,10 @@ def ack_alarms(
             )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
-                f"Cannot ack alarms: unmapped active streams require reconciliation ({unmapped_streams})",
+                (
+                    "Cannot ack alarms: unmapped active streams require reconciliation "
+                    f"({unmapped_streams})"
+                ),
                 http_status=409,
             )
 
@@ -1456,7 +1644,10 @@ def ack_alarms(
                 )
                 raise WorkbenchError(
                     ReasonCode.REFUSE_RUN,
-                    f"Cannot ack alarms: reconciliation error on stream '{target_stream}' ({exc.reason_code.value})",
+                    (
+                        f"Cannot ack alarms: reconciliation error on stream '{target_stream}' "
+                        f"({exc.reason_code.value})"
+                    ),
                     http_status=409,
                 ) from exc
             if not rec_res.ok:
@@ -1479,7 +1670,10 @@ def ack_alarms(
             )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
-                f"Cannot ack alarms: active approval still revoked on {alarm_state.active_approval_revoked_streams}",
+                (
+                    "Cannot ack alarms: active approval still revoked on "
+                    f"{alarm_state.active_approval_revoked_streams}"
+                ),
                 http_status=409,
             )
         if alarm_state.backup_failed_open:
@@ -1490,7 +1684,7 @@ def ack_alarms(
                 http_status=409,
             )
 
-        env_sha = _load_env_sha256(config)
+        env_sha = load_env_sha256(config)
         with db.write_tx() as conn:
             seq, _ = outbox.append_in_tx(
                 conn,

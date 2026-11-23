@@ -103,6 +103,7 @@ class FileLock:
     """
 
     def __init__(self, lock_path: Path, *, blocking: bool = False) -> None:
+        """Initialize a file lock bound to `lock_path`."""
         self.lock_path: Path = Path(lock_path)
         self.blocking: bool = blocking
         self._fd: int | None = None
@@ -154,6 +155,7 @@ class FileLock:
             os.close(fd)
 
     def __enter__(self) -> FileLock:
+        """Acquire the lock upon entering a `with` context."""
         self.acquire()
         return self
 
@@ -163,6 +165,7 @@ class FileLock:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
+        """Release the lock upon exiting a `with` context."""
         self.release()
 
 
@@ -177,10 +180,12 @@ def durable_fsync(fd: int) -> None:
 
 
 def _is_posix_host() -> bool:
+    """Return True iff the current interpreter runs on a POSIX OS."""
     return os.name == "posix"
 
 
 def _get_file_mode(path: Path) -> int:
+    """Return raw `st_mode` bitmask for `path`."""
     return os.stat(path).st_mode
 
 
@@ -232,6 +237,7 @@ def to_posix_relpath(path: Path, root: Path) -> str:
 
 
 def _is_junction_or_symlink(path: Path) -> bool:
+    """Return True if `path` is a symlink or a Windows NTFS junction point."""
     if path.is_symlink():
         return True
     isjunction = getattr(os.path, "isjunction", None)
@@ -404,7 +410,142 @@ class _MemoryStatusEx(ctypes.Structure):
     ]
 
 
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("PageFaultCount", ctypes.c_uint32),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+_UNIT_MULTIPLIERS: dict[str, int] = {
+    "b": 1,
+    "kb": 1024,
+    "mb": 1024**2,
+    "gb": 1024**3,
+}
+
+
+def _parse_linux_vmrss_bytes(status_text: str) -> int | None:
+    """Parse current `VmRSS:` resident memory in bytes from Linux `/proc/self/status` text."""
+    for line in status_text.splitlines():
+        if not line.startswith("VmRSS:"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            return None
+        try:
+            amount = int(parts[1])
+        except ValueError:
+            return None
+        if amount < 0:
+            return None
+        unit = parts[2].lower() if len(parts) >= 3 else "kb"
+        mult = _UNIT_MULTIPLIERS.get(unit, 1024)
+        return amount * mult
+    return None
+
+
+def _sample_linux_proc_rss_bytes(status_path: Path | None = None) -> int | None:
+    """Read current process RSS in bytes from `/proc/self/status` `VmRSS:` on Linux."""
+    target = Path("/proc/self/status") if status_path is None else Path(status_path)
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return _parse_linux_vmrss_bytes(text)
+
+
+def _sample_darwin_ps_rss_bytes(pid: int | None = None) -> int | None:
+    """Read current process RSS in bytes via `ps -o rss= -p <pid>` on macOS (zero `shell=True`)."""
+    ps_bin = shutil.which("ps")
+    if ps_bin is None:
+        return None
+    target_pid = os.getpid() if pid is None else int(pid)
+    try:
+        out = subprocess.run(  # noqa: S603
+            [ps_bin, "-o", "rss=", "-p", str(target_pid)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    raw = out.stdout.strip()
+    if not raw.isdigit():
+        return None
+    return int(raw) * 1024
+
+
+def _fallback_posix_ru_maxrss_bytes() -> int:
+    """Return POSIX `resource.getrusage(RUSAGE_SELF).ru_maxrss` peak RSS in bytes as fallback."""
+    if sys.platform == "win32":
+        return 0
+    import resource
+
+    raw_rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    if raw_rss <= 0:
+        return 0
+    return raw_rss if sys.platform == "darwin" else raw_rss * 1024
+
+
+def sample_process_rss_bytes() -> int:
+    """Sample actual current process RSS in bytes across Windows, Linux, and macOS.
+
+    Avoids irreversible peak `ru_maxrss` latches:
+    - Windows: Win32 `GetProcessMemoryInfo` (`WorkingSetSize`).
+    - Linux: `/proc/self/status` `VmRSS:` (fallback `ru_maxrss`).
+    - macOS: `ps -o rss= -p <pid>` (no `shell=True`, short timeout, fallback `ru_maxrss`).
+    """
+    try:
+        if sys.platform == "win32":
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+            hproc = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                hproc,
+                ctypes.byref(counters),
+                counters.cb,
+            ):
+                return max(0, int(counters.WorkingSetSize))
+            return 0
+        if sys.platform.startswith("linux"):
+            rss = _sample_linux_proc_rss_bytes()
+            return rss if rss is not None else _fallback_posix_ru_maxrss_bytes()
+        if sys.platform == "darwin":
+            rss = _sample_darwin_ps_rss_bytes()
+            return rss if rss is not None else _fallback_posix_ru_maxrss_bytes()
+        if _is_posix_host():
+            return _fallback_posix_ru_maxrss_bytes()
+    except Exception as exc:
+        logger.debug("Process RSS sampling unavailable (%s); defaulting to 0", type(exc).__name__)
+        return 0
+    return 0
+
+
+def sample_process_memory() -> MemorySample:
+    """Sample current worker process RSS paired with host physical total RAM."""
+    host = sample_host_memory()
+    return MemorySample(
+        used_bytes=sample_process_rss_bytes(),
+        total_bytes=host.total_bytes,
+        swap_used_bytes=0,
+    )
+
+
 def _sample_linux_meminfo() -> MemorySample:
+    """Parse host RAM and swap totals from Linux `/proc/meminfo`."""
     values: dict[str, int] = {}
     for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
         parts = line.split()
@@ -426,6 +567,7 @@ def _sample_linux_meminfo() -> MemorySample:
 
 
 def _sample_darwin_memory() -> MemorySample:
+    """Sample macOS physical RAM via `sysctl` and `vm_stat`, falling back to current `ps` RSS."""
     sysctl_bin = shutil.which("sysctl")
     vm_stat_bin = shutil.which("vm_stat")
     total = 0
@@ -469,6 +611,9 @@ def _sample_darwin_memory() -> MemorySample:
                     if raw.isdigit():
                         pages_wired = int(raw)
             used = (pages_active + pages_wired) * page_size
+    if used == 0:
+        ps_rss = _sample_darwin_ps_rss_bytes()
+        used = ps_rss if ps_rss is not None else _fallback_posix_ru_maxrss_bytes()
     return MemorySample(used_bytes=used, total_bytes=total, swap_used_bytes=0)
 
 
@@ -491,7 +636,14 @@ def sample_host_memory() -> MemorySample:
                 )
             return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
         if sys.platform.startswith("linux"):
-            return _sample_linux_meminfo()
+            try:
+                return _sample_linux_meminfo()
+            except OSError:
+                return MemorySample(
+                    used_bytes=sample_process_rss_bytes(),
+                    total_bytes=0,
+                    swap_used_bytes=0,
+                )
         if sys.platform == "darwin":
             return _sample_darwin_memory()
     except Exception as exc:
@@ -509,6 +661,8 @@ __all__ = [
     "resolve_contained_dir",
     "run_regex_with_timeout",
     "sample_host_memory",
+    "sample_process_memory",
+    "sample_process_rss_bytes",
     "set_readonly_0444",
     "to_posix_relpath",
 ]

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from parser_repair import ZERO_SHA256_PREFIXED
-from parser_repair.core.db import Database
+from parser_repair.core.db import Database, project_alarm_state_from_rows
 from parser_repair.core.platform_io import FileLock, durable_fsync
 from parser_repair.core.schemas import (
     SchemaRegistry,
@@ -50,7 +50,9 @@ _TIMING_KEYS: tuple[str, ...] = (
 class _CASJsonReader(Protocol):
     """Structural protocol avoiding same-layer `core.outbox -> core.cas` import (ADR-020)."""
 
-    def get_json(self, digest: str) -> dict[str, Any]: ...
+    def get_json(self, digest: str) -> dict[str, Any]:
+        """Load and verify a JSON object stored under `digest`."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,7 @@ class OutboxWriter:
         lock_path: Path,
         schemas: SchemaRegistry,
     ) -> None:
+        """Bind `OutboxWriter` to SQLite, JSONL ledger path, lockfile, and schema registry."""
         self.db: Database = db
         self.records_path: Path = Path(records_path)
         self.lock_path: Path = Path(lock_path)
@@ -308,6 +311,7 @@ class OutboxWriter:
             durable_fsync(fh.fileno())
 
     def _flush_pending_unlocked(self) -> int:
+        """Append pending outbox rows to JSONL (fsynced LF-only) while caller holds `outbox.lock`."""
         self.records_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db.read_conn() as rconn:
             pending = rconn.execute(
@@ -352,10 +356,172 @@ class OutboxWriter:
         with FileLock(self.lock_path, blocking=True):
             return self._flush_pending_unlocked()
 
+    @staticmethod
+    def _verify_sqlite_chain(
+        head_seq: int,
+        head_sha: str,
+        rows: list[sqlite3.Row],
+    ) -> tuple[list[sqlite3.Row], list[sqlite3.Row], list[str]]:
+        """Validate SQLite `record_outbox` hash chain continuity and flush ordering."""
+        errors: list[str] = []
+        expected_prev = ZERO_SHA256_PREFIXED
+        expected_seq = 1
+        seen_unflushed = False
+        flushed_rows: list[sqlite3.Row] = []
+        unflushed_rows: list[sqlite3.Row] = []
+
+        for row in rows:
+            seq = int(row["seq"])
+            raw_json = str(row["record_json"])
+            rec_sha = str(row["record_sha256"])
+            prev_sha = str(row["prev_sha256"])
+            flushed_at = row["flushed_at"]
+
+            if seq != expected_seq:
+                errors.append(f"sqlite_seq_gap:expected={expected_seq}:actual={seq}")
+            if prev_sha != expected_prev:
+                errors.append(f"sqlite_prev_mismatch:seq={seq}")
+            if sha256_prefixed(raw_json.encode("utf-8")) != rec_sha:
+                errors.append(f"sqlite_hash_mismatch:seq={seq}")
+            try:
+                parsed = json.loads(raw_json)
+            except ValueError:
+                errors.append(f"sqlite_invalid_json:seq={seq}")
+            else:
+                if not isinstance(parsed, dict) or parsed.get("seq") != seq:
+                    errors.append(f"sqlite_payload_seq_mismatch:seq={seq}")
+                if isinstance(parsed, dict) and parsed.get("prev_sha256") != prev_sha:
+                    errors.append(f"sqlite_payload_prev_mismatch:seq={seq}")
+
+            if flushed_at is None:
+                seen_unflushed = True
+                unflushed_rows.append(row)
+            else:
+                if seen_unflushed:
+                    errors.append(f"sqlite_flushed_after_unflushed:seq={seq}")
+                flushed_rows.append(row)
+
+            expected_prev = rec_sha
+            expected_seq += 1
+
+        if len(rows) != head_seq:
+            errors.append(f"chain_head_seq_mismatch:head={head_seq}:rows={len(rows)}")
+        if expected_prev != head_sha:
+            errors.append("chain_head_sha256_mismatch")
+        return flushed_rows, unflushed_rows, errors
+
+    def _verify_and_recover_jsonl_unlocked(
+        self,
+        *,
+        head_seq: int,
+        total_rows: int,
+        flushed_rows: list[sqlite3.Row],
+        unflushed_rows: list[sqlite3.Row],
+    ) -> OutboxVerifyResult:
+        """Verify flushed JSONL prefix and recover torn unflushed EOF while holding `outbox.lock`."""
+        if not self.records_path.is_file():
+            if flushed_rows:
+                return OutboxVerifyResult(
+                    ok=False,
+                    head_seq=head_seq,
+                    flushed_count=0,
+                    truncated_bytes=0,
+                    errors=["jsonl_missing_with_flushed_rows"],
+                )
+            if unflushed_rows:
+                self._flush_pending_unlocked()
+            return OutboxVerifyResult(
+                ok=True,
+                head_seq=head_seq,
+                flushed_count=total_rows,
+                truncated_bytes=0,
+                errors=[],
+            )
+
+        raw_file = self.records_path.read_bytes()
+        complete_lines, trailing_partial = _split_complete_lf_lines(raw_file)
+
+        if len(complete_lines) < len(flushed_rows):
+            return OutboxVerifyResult(
+                ok=False,
+                head_seq=head_seq,
+                flushed_count=len(complete_lines),
+                truncated_bytes=0,
+                errors=[
+                    f"jsonl_truncated_flushed:expected={len(flushed_rows)}:found={len(complete_lines)}"
+                ],
+            )
+
+        for idx, row in enumerate(flushed_rows):
+            line_bytes, _ = complete_lines[idx]
+            expected_bytes = str(row["record_json"]).encode("utf-8")
+            expected_sha = str(row["record_sha256"])
+            if line_bytes != expected_bytes or sha256_prefixed(line_bytes) != expected_sha:
+                return OutboxVerifyResult(
+                    ok=False,
+                    head_seq=head_seq,
+                    flushed_count=idx,
+                    truncated_bytes=0,
+                    errors=[f"jsonl_flushed_tamper:seq={int(row['seq'])}"],
+                )
+
+        flushed_end_offset = complete_lines[len(flushed_rows) - 1][1] if flushed_rows else 0
+
+        # If NO unflushed rows exist, ANY extra lines or trailing bytes are tamper.
+        if not unflushed_rows:
+            if len(complete_lines) > len(flushed_rows) or trailing_partial:
+                return OutboxVerifyResult(
+                    ok=False,
+                    head_seq=head_seq,
+                    flushed_count=len(flushed_rows),
+                    truncated_bytes=0,
+                    errors=["jsonl_unexpected_trailing_data_without_unflushed_rows"],
+                )
+            return OutboxVerifyResult(
+                ok=True,
+                head_seq=head_seq,
+                flushed_count=len(flushed_rows),
+                truncated_bytes=0,
+                errors=[],
+            )
+
+        # Unflushed rows exist: keep any already-intact prefix of unflushed lines,
+        # truncate ONLY trailing partial/corrupt bytes strictly past flushed_end_offset.
+        valid_offset = flushed_end_offset
+        extra_lines = complete_lines[len(flushed_rows) :]
+        for idx, (line_bytes, line_end_offset) in enumerate(extra_lines):
+            if idx >= len(unflushed_rows):
+                break
+            expected_bytes = str(unflushed_rows[idx]["record_json"]).encode("utf-8")
+            if line_bytes == expected_bytes:
+                valid_offset = line_end_offset
+            else:
+                break
+
+        truncated_bytes = len(raw_file) - valid_offset
+        if truncated_bytes > 0:
+            logger.warning(
+                "Outbox recovery truncating %d torn trailing bytes at offset %d",
+                truncated_bytes,
+                valid_offset,
+            )
+            with self.records_path.open("r+b") as fh:
+                fh.truncate(valid_offset)
+                fh.flush()
+                durable_fsync(fh.fileno())
+
+        self._flush_pending_unlocked()
+        return OutboxVerifyResult(
+            ok=True,
+            head_seq=head_seq,
+            flushed_count=total_rows,
+            truncated_bytes=truncated_bytes,
+            errors=[],
+        )
+
     def recover_and_verify(self) -> OutboxVerifyResult:
         """Verify chain integrity across SQLite and JSONL; recover torn EOF only when unflushed."""
         with FileLock(self.lock_path, blocking=True):
-            errors: list[str] = []
             with self.db.read_conn() as rconn:
                 head_seq, head_sha = self.db.get_chain_head(conn=rconn)
                 rows = rconn.execute(
@@ -366,53 +532,9 @@ class OutboxWriter:
                     """
                 ).fetchall()
 
-            # 1. Verify SQLite internal chain continuity and hash integrity.
-            expected_prev = ZERO_SHA256_PREFIXED
-            expected_seq = 1
-            seen_unflushed = False
-            flushed_rows: list[sqlite3.Row] = []
-            unflushed_rows: list[sqlite3.Row] = []
-
-            for row in rows:
-                seq = int(row["seq"])
-                raw_json = str(row["record_json"])
-                rec_sha = str(row["record_sha256"])
-                prev_sha = str(row["prev_sha256"])
-                flushed_at = row["flushed_at"]
-
-                if seq != expected_seq:
-                    errors.append(f"sqlite_seq_gap:expected={expected_seq}:actual={seq}")
-                if prev_sha != expected_prev:
-                    errors.append(f"sqlite_prev_mismatch:seq={seq}")
-                computed = sha256_prefixed(raw_json.encode("utf-8"))
-                if computed != rec_sha:
-                    errors.append(f"sqlite_hash_mismatch:seq={seq}")
-                try:
-                    parsed = json.loads(raw_json)
-                except ValueError:
-                    errors.append(f"sqlite_invalid_json:seq={seq}")
-                else:
-                    if not isinstance(parsed, dict) or parsed.get("seq") != seq:
-                        errors.append(f"sqlite_payload_seq_mismatch:seq={seq}")
-                    if isinstance(parsed, dict) and parsed.get("prev_sha256") != prev_sha:
-                        errors.append(f"sqlite_payload_prev_mismatch:seq={seq}")
-
-                if flushed_at is None:
-                    seen_unflushed = True
-                    unflushed_rows.append(row)
-                else:
-                    if seen_unflushed:
-                        errors.append(f"sqlite_flushed_after_unflushed:seq={seq}")
-                    flushed_rows.append(row)
-
-                expected_prev = rec_sha
-                expected_seq += 1
-
-            if len(rows) != head_seq:
-                errors.append(f"chain_head_seq_mismatch:head={head_seq}:rows={len(rows)}")
-            if expected_prev != head_sha:
-                errors.append("chain_head_sha256_mismatch")
-
+            flushed_rows, unflushed_rows, errors = self._verify_sqlite_chain(
+                head_seq, head_sha, rows
+            )
             if errors:
                 logger.error("Outbox SQLite chain verification failed (%d error(s))", len(errors))
                 return OutboxVerifyResult(
@@ -423,105 +545,11 @@ class OutboxWriter:
                     errors=errors,
                 )
 
-            # 2. Verify JSONL ledger file against flushed rows and recover torn unflushed EOF.
-            if not self.records_path.is_file():
-                if flushed_rows:
-                    return OutboxVerifyResult(
-                        ok=False,
-                        head_seq=head_seq,
-                        flushed_count=0,
-                        truncated_bytes=0,
-                        errors=["jsonl_missing_with_flushed_rows"],
-                    )
-                if unflushed_rows:
-                    self._flush_pending_unlocked()
-                return OutboxVerifyResult(
-                    ok=True,
-                    head_seq=head_seq,
-                    flushed_count=len(rows),
-                    truncated_bytes=0,
-                    errors=[],
-                )
-
-            raw_file = self.records_path.read_bytes()
-            complete_lines, trailing_partial = _split_complete_lf_lines(raw_file)
-
-            if len(complete_lines) < len(flushed_rows):
-                return OutboxVerifyResult(
-                    ok=False,
-                    head_seq=head_seq,
-                    flushed_count=len(complete_lines),
-                    truncated_bytes=0,
-                    errors=[
-                        f"jsonl_truncated_flushed:expected={len(flushed_rows)}:found={len(complete_lines)}"
-                    ],
-                )
-
-            for idx, row in enumerate(flushed_rows):
-                line_bytes, _ = complete_lines[idx]
-                expected_bytes = str(row["record_json"]).encode("utf-8")
-                expected_sha = str(row["record_sha256"])
-                if line_bytes != expected_bytes or sha256_prefixed(line_bytes) != expected_sha:
-                    return OutboxVerifyResult(
-                        ok=False,
-                        head_seq=head_seq,
-                        flushed_count=idx,
-                        truncated_bytes=0,
-                        errors=[f"jsonl_flushed_tamper:seq={int(row['seq'])}"],
-                    )
-
-            flushed_end_offset = complete_lines[len(flushed_rows) - 1][1] if flushed_rows else 0
-
-            # If NO unflushed rows exist, ANY extra lines or trailing bytes are tamper.
-            if not unflushed_rows:
-                if len(complete_lines) > len(flushed_rows) or trailing_partial:
-                    return OutboxVerifyResult(
-                        ok=False,
-                        head_seq=head_seq,
-                        flushed_count=len(flushed_rows),
-                        truncated_bytes=0,
-                        errors=["jsonl_unexpected_trailing_data_without_unflushed_rows"],
-                    )
-                return OutboxVerifyResult(
-                    ok=True,
-                    head_seq=head_seq,
-                    flushed_count=len(flushed_rows),
-                    truncated_bytes=0,
-                    errors=[],
-                )
-
-            # Unflushed rows exist: keep any already-intact prefix of unflushed lines,
-            # truncate ONLY trailing partial/corrupt bytes strictly past flushed_end_offset.
-            valid_offset = flushed_end_offset
-            extra_lines = complete_lines[len(flushed_rows) :]
-            for idx, (line_bytes, line_end_offset) in enumerate(extra_lines):
-                if idx >= len(unflushed_rows):
-                    break
-                expected_bytes = str(unflushed_rows[idx]["record_json"]).encode("utf-8")
-                if line_bytes == expected_bytes:
-                    valid_offset = line_end_offset
-                else:
-                    break
-
-            truncated_bytes = len(raw_file) - valid_offset
-            if truncated_bytes > 0:
-                logger.warning(
-                    "Outbox recovery truncating %d torn trailing bytes at offset %d",
-                    truncated_bytes,
-                    valid_offset,
-                )
-                with self.records_path.open("r+b") as fh:
-                    fh.truncate(valid_offset)
-                    fh.flush()
-                    durable_fsync(fh.fileno())
-
-            self._flush_pending_unlocked()
-            return OutboxVerifyResult(
-                ok=True,
+            return self._verify_and_recover_jsonl_unlocked(
                 head_seq=head_seq,
-                flushed_count=len(rows),
-                truncated_bytes=truncated_bytes,
-                errors=[],
+                total_rows=len(rows),
+                flushed_rows=flushed_rows,
+                unflushed_rows=unflushed_rows,
             )
 
     def iter_records(self) -> list[dict[str, Any]]:
@@ -536,51 +564,17 @@ class OutboxWriter:
         """Compute deterministic `AlarmState` from immutable `record_outbox` and `revocations`."""
         with self.db.read_conn() as rconn:
             records = self.db.query_alarm_outbox_rows(conn=rconn)
-            last_ack_seq = 0
-            last_backup_failed_seq = 0
-            last_backup_ok_seq = 0
-            alarm_records: list[dict[str, Any]] = []
-
-            for rec in records:
-                seq = int(rec["seq"])
-                step = rec.get("step")
-                if step == "alarm_acked":
-                    last_ack_seq = seq
-                elif step == "alarm_raised":
-                    alarm_records.append(rec)
-                elif step == "backup_failed":
-                    last_backup_failed_seq = seq
-                elif step == "backup_ok":
-                    last_backup_ok_seq = seq
-
-            open_alarms = [rec for rec in alarm_records if int(rec["seq"]) > last_ack_seq]
-            backup_failed_open = last_backup_failed_seq > last_backup_ok_seq
-
-            target_streams = (
-                sorted(set(streams))
-                if streams is not None
-                else self.db.list_active_streams(conn=rconn)
+            revoked_active_streams = self.db.list_revoked_active_streams(
+                streams=streams,
+                conn=rconn,
             )
-            revoked_active_streams: list[str] = []
-            for stream_name in target_streams:
-                latest = self.db.get_latest_active_activation(
-                    stream_name,
-                    require_unrevoked=False,
-                    conn=rconn,
-                )
-                if latest is not None and self.db.is_approval_revoked(
-                    latest.approval_sha256,
-                    conn=rconn,
-                ):
-                    revoked_active_streams.append(stream_name)
-
-        refuse_run = bool(open_alarms) or backup_failed_open or bool(revoked_active_streams)
+        proj = project_alarm_state_from_rows(records, revoked_active_streams)
         return AlarmState(
-            refuse_run=refuse_run,
-            open_alarms=open_alarms,
-            last_ack_seq=last_ack_seq,
-            backup_failed_open=backup_failed_open,
-            active_approval_revoked_streams=revoked_active_streams,
+            refuse_run=proj.refuse_run,
+            open_alarms=proj.open_alarms,
+            last_ack_seq=proj.last_ack_seq,
+            backup_failed_open=proj.backup_failed_open,
+            active_approval_revoked_streams=proj.active_approval_revoked_streams,
         )
 
     def get_tombstone_digests(self, cas: _CASJsonReader) -> tuple[set[str], set[str]]:

@@ -1,4 +1,4 @@
-"""C2 Store / Sample: deterministic quarantine, held-out isolation & CaseBundle persistence (Layer 2).
+"""C2 Store/Sample: quarantine, held-out isolation, and CaseBundle persistence (Layer 2).
 
 Assigns raw 64-hex deterministic `event_id`s, strictly reserves `>= 3` distinct
 failing lines into `heldout_lines` FIRST before filling `<= 5` `shown_failing`
@@ -202,7 +202,7 @@ class CaseBundle:
 
 
 def compute_event_id(source_file_sha256: str, line_number: int) -> str:
-    """Compute canonical raw 64-hex `event_id = sha256_hex(f'{source_file_sha256}:{line_number}')`."""
+    """Compute canonical 64-hex `event_id` from source SHA-256 and line number."""
     if line_number < 0:
         raise ValueError(f"line_number must be non-negative: {line_number}")
     return sha256_hex(f"{source_file_sha256}:{line_number}".encode())
@@ -212,6 +212,7 @@ def _normalize_event_record(
     event: dict[str, Any],
     expected_by_id: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
+    """Normalize an incoming event dict with deterministic 64-hex `event_id` and expected map."""
     raw_msg = str(event.get("message", ""))
     raw_eid = str(event.get("event_id", ""))
     event_id = (
@@ -236,6 +237,7 @@ def _normalize_event_record(
 
 
 def _dedupe_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate normalized events by both `event_id` and raw `message`."""
     seen_ids: set[str] = set()
     seen_msgs: set[str] = set()
     unique: list[dict[str, Any]] = []
@@ -256,7 +258,7 @@ def _select_device_stratified(
     *,
     from_tail: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Select up to `count` events round-robin across distinct devices, returning `(picked, remaining)`."""
+    """Select up to `count` events round-robin across devices, returning `(picked, remaining)`."""
     if count <= 0 or not events:
         return ([], list(events))
 
@@ -414,7 +416,7 @@ def generate_seeded_variants(
     target_count: int = 3,
     global_seed: int = 42,
 ) -> list[dict[str, Any]]:
-    """Generate deterministic held-out variants by substituting ONLY timestamps, ephemeral ports, and RFC 5737 IPs."""
+    """Generate deterministic held-out variants substituting timestamps, ports, and RFC 5737 IPs."""
     if target_count <= 0 or not seed_lines:
         return []
 
@@ -431,7 +433,8 @@ def generate_seeded_variants(
         attempt_idx += 1
 
         orig_msg = str(base.get("message", ""))
-        orig_exp = copy.deepcopy(base.get("expected", {})) if isinstance(base.get("expected"), dict) else {}
+        raw_base_exp = base.get("expected")
+        orig_exp = copy.deepcopy(raw_base_exp) if isinstance(raw_base_exp, dict) else {}
         orig_dev = str(base.get("device") or "variant-device")
 
         str_map: dict[str, str] = {}
@@ -469,11 +472,13 @@ def generate_seeded_variants(
 
         # Apply IP and port substitutions deterministically to message
         def _replace_ip(m: re.Match[str], mapping: dict[str, str] = str_map) -> str:
+            """Substitute a matched IPv4 literal using `mapping`."""
             return mapping.get(m.group(0), m.group(0))
 
         new_msg = _IPV4_RE.sub(_replace_ip, new_msg)
 
         def _replace_port(m: re.Match[str], mapping: dict[str, str] = port_str_map) -> str:
+            """Substitute a matched ephemeral port while preserving its prefix."""
             raw_p = m.group("port")
             return f"{m.group('prefix')}{mapping.get(raw_p, raw_p)}"
 
@@ -707,6 +712,7 @@ def update_case_oracle(
     )
 
     def _refresh_list(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Clone event records and overlay updated expected dicts from the oracle."""
         refreshed: list[dict[str, Any]] = []
         for item in items:
             cloned = copy.deepcopy(item)

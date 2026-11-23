@@ -412,7 +412,7 @@ def test_run_paired_benchmark_16_cases_end_to_end(
     assert summary.c4_rate.point == pytest.approx(15 / 16, abs=1e-5)
     assert summary.b1_rate.point == pytest.approx(11 / 16, abs=1e-5)
     assert summary.paired_gain.point == pytest.approx(4 / 16, abs=1e-5)
-    # Formal ADR-033 verdict MUST be Inconclusive when n=16 < 30; directional smoke tracks harness signal!
+    # Formal ADR-033 verdict MUST be Inconclusive when n=16 < 30; directional smoke tracks signal!
     assert summary.verdict == "Inconclusive"
     assert summary.verdict_reason == "below_min_cases_n30"
     assert summary.directional_smoke_verdict == "Positive"
@@ -435,7 +435,7 @@ def test_run_paired_benchmark_16_cases_end_to_end(
     assert summary.ablation_summary["b1_v1"]["passed_count"] == 11
     assert summary.ablation_summary["c4_no_c3"]["passed_count"] == 4
 
-    # Verify runs.csv projection, honest mock labeling, and C3 timing consistency (total_ms >= sum(phases))
+    # Verify runs.csv projection, honest mock labeling, and timing consistency (total >= phases)
     assert out_csv.is_file()
     with out_csv.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -456,7 +456,9 @@ def test_run_paired_benchmark_16_cases_end_to_end(
         )
         phase_sum = sum(float(r[c]) for c in phase_cols if r[c] != "")
         total_ms = float(r["total_ms"])
-        assert total_ms + 1e-2 >= phase_sum, f"Timing contradiction on {r['job_id']}: {total_ms} < {phase_sum}"
+        assert total_ms + 1e-2 >= phase_sum, (
+            f"Timing contradiction on {r['job_id']}: {total_ms} < {phase_sum}"
+        )
     # Verify L1 sub-ms Windows timing precision on localized C4 rows
     c4_c3_ms = [float(r["c3_ms"]) for r in rows if r["arm"] == "c4"]
     assert all(val > 0.0 for val in c4_c3_ms)
@@ -477,9 +479,7 @@ def test_run_paired_benchmark_16_cases_end_to_end(
         "c4_no_c3",
         "c4_no_retry",
     }
-    assert all(
-        v["n_reps"] == 10000 for v in loaded_summary["arm_bootstrap_cis"].values()
-    )
+    assert all(v["n_reps"] == 10000 for v in loaded_summary["arm_bootstrap_cis"].values())
     assert loaded_summary["g6_rejected"] == 0
     assert loaded_summary["human_audit_rejected"] is None
     assert loaded_summary["human_audit_pending"] is True
@@ -514,7 +514,7 @@ def test_b1_dissect_skip_tokens_and_evaluator_retry_redos_and_down_branches(
     assert "%{source.ip}" in inferred and "%{source.nat.ip}" in inferred
     assert _infer_dissect_pattern("no_keys_here", "abc", {}) is None
 
-    # Copy single case_01 into isolated dir to test retry_then_valid, dynamic_redos & down arms fast!
+    # Copy single case_01 into isolated dir to test retry_then_valid, dynamic_redos & down fast!
     single_dir = tmp_path / "single_case"
     single_dir.mkdir()
     src_case = (
@@ -597,7 +597,7 @@ def test_run_benchmark_nfr12_dirty_tree_guard_and_mock_recording(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """NFR-12: --mode live refuses dirty tracked trees unless --allow-dirty; --mode mock records git_dirty."""
+    """NFR-12: --mode live refuses dirty trees unless --allow-dirty; --mode mock records dirty."""
     import scripts.run_benchmark as rb_mod
 
     single_dir = tmp_path / "single_nfr12"
@@ -656,7 +656,7 @@ def test_run_benchmark_nfr12_dirty_tree_guard_and_mock_recording(
     saved = json.loads(mock_summary.read_text(encoding="utf-8"))
     assert saved["git_dirty"] is True
 
-    # 3. Clean tree + --allow-dirty dev override passes guard (stops cleanly if live adapter fails/stubbed)
+    # 3. Clean tree + --allow-dirty dev override passes guard (stops cleanly on stubbed adapter)
     called_live = False
 
     def _stub_run_paired(**kwargs: Any) -> Any:
@@ -679,7 +679,7 @@ def test_run_benchmark_nfr12_dirty_tree_guard_and_mock_recording(
 
 
 def test_make_figures_uses_10k_summary_cis_and_honest_tier1_framing(tmp_path: Path) -> None:
-    """Verify Fig 1/3/4 framing, 2-decimal MDE(80%), Inconclusive n<30 verdict, and exact 10k CI table parity."""
+    """Verify Fig 1/3/4 framing, 2-decimal MDE(80%), Inconclusive n<30, and 10k CI table parity."""
     import fitz
     import pandas as pd
 
@@ -725,13 +725,55 @@ def test_make_figures_uses_10k_summary_cis_and_honest_tier1_framing(tmp_path: Pa
         "mde_80_unclamped": 0.332038,
         "mde_80_reachable": False,
         "human_audit_pending": True,
-        "c4_rate": {"point": 0.9375, "ci_lo": 0.785714, "ci_hi": 1.0, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
-        "b1_rate": {"point": 0.6875, "ci_lo": 0.384615, "ci_hi": 0.923077, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+        "c4_rate": {
+            "point": 0.9375,
+            "ci_lo": 0.785714,
+            "ci_hi": 1.0,
+            "n_clusters": 8,
+            "n_cases": 16,
+            "n_reps": 10000,
+        },
+        "b1_rate": {
+            "point": 0.6875,
+            "ci_lo": 0.384615,
+            "ci_hi": 0.923077,
+            "n_clusters": 8,
+            "n_cases": 16,
+            "n_reps": 10000,
+        },
         "arm_bootstrap_cis": {
-            "c4": {"point": 0.9375, "ci_lo": 0.785714, "ci_hi": 1.0, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
-            "b1_v1": {"point": 0.6875, "ci_lo": 0.384615, "ci_hi": 0.923077, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
-            "c4_no_c3": {"point": 0.25, "ci_lo": 0.1111, "ci_hi": 0.4444, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
-            "c4_no_retry": {"point": 0.8125, "ci_lo": 0.5555, "ci_hi": 0.9444, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+            "c4": {
+                "point": 0.9375,
+                "ci_lo": 0.785714,
+                "ci_hi": 1.0,
+                "n_clusters": 8,
+                "n_cases": 16,
+                "n_reps": 10000,
+            },
+            "b1_v1": {
+                "point": 0.6875,
+                "ci_lo": 0.384615,
+                "ci_hi": 0.923077,
+                "n_clusters": 8,
+                "n_cases": 16,
+                "n_reps": 10000,
+            },
+            "c4_no_c3": {
+                "point": 0.25,
+                "ci_lo": 0.1111,
+                "ci_hi": 0.4444,
+                "n_clusters": 8,
+                "n_cases": 16,
+                "n_reps": 10000,
+            },
+            "c4_no_retry": {
+                "point": 0.8125,
+                "ci_lo": 0.5555,
+                "ci_hi": 0.9444,
+                "n_clusters": 8,
+                "n_cases": 16,
+                "n_reps": 10000,
+            },
         },
     }
     summary_path = tmp_path / "eval_summary.json"
@@ -775,3 +817,109 @@ def test_make_figures_uses_10k_summary_cis_and_honest_tier1_framing(tmp_path: Pa
     for expected_ci in ("[78.6%, 100.0%]", "[38.5%, 92.3%]", "[11.1%, 44.4%]", "[55.5%, 94.4%]"):
         assert expected_ci in md_text
         assert expected_ci.replace("%", "\\%") in tex_text
+
+
+def test_evaluator_delegates_every_arm_through_repair_worker_and_honors_refuse_run(
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify real EVAL -> WRK delegation across all 4 arms and worker refuse_run enforcement."""
+    from parser_repair.core.db import Database
+    from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
+    from parser_repair.core.worker import RepairWorker
+    from parser_repair.errors import ReasonCode, WorkbenchError
+
+    single_dir = tmp_path / "eval_wrk_case"
+    single_dir.mkdir()
+    src_case = (
+        project_root
+        / "configs"
+        / "fixtures"
+        / "benchmark_cases"
+        / "case_01_asa_302013_ftd_prefix.json"
+    )
+    (single_dir / src_case.name).write_text(src_case.read_text(encoding="utf-8"), encoding="utf-8")
+
+    observed: list[tuple[str, bool, bool]] = []
+    orig_run_arm = RepairWorker.run_benchmark_arm_job
+
+    def _spy_run_arm(self: RepairWorker, **kwargs: Any) -> Any:
+        observed.append((str(kwargs["arm"]), self.ablation_disable_c3, self.ablation_disable_retry))
+        return orig_run_arm(self, **kwargs)
+
+    monkeypatch.setattr(RepairWorker, "run_benchmark_arm_job", _spy_run_arm)
+    cfg = WorkbenchConfig(
+        project_root=project_root,
+        var_dir=tmp_path / "var_eval_wrk",
+        adapter_mode="mock",
+    )
+    summary = run_paired_benchmark(
+        cases_dir=single_dir,
+        config=cfg,
+        es_adapter=MockESAdapter(),
+        llm=MockLLMAdapter(scenario="benchmark_solver"),
+        rsigma=RSigmaRunner(),
+        output_csv=tmp_path / "eval_wrk.csv",
+        include_ablations=True,
+    )
+    assert len(summary.per_case_rows) == 4
+    assert observed == [
+        ("c4", False, False),
+        ("b1_v1", False, False),
+        ("c4_no_c3", True, False),
+        ("c4_no_retry", False, True),
+    ]
+    monkeypatch.undo()
+
+    # Active refuse_run alarm MUST now block run_paired_benchmark via RepairWorker!
+    cfg_alarm = WorkbenchConfig(
+        project_root=project_root,
+        var_dir=tmp_path / "var_eval_refuse",
+        adapter_mode="mock",
+    )
+    cfg_alarm.ensure_var_dirs()
+    schemas_a = SchemaRegistry(cfg_alarm.specs_dir)
+    db_a = Database(cfg_alarm.db_path, cfg_alarm.schema_sql_path)
+    db_a.init_schema()
+    outbox_a = OutboxWriter(
+        db=db_a,
+        records_path=cfg_alarm.records_path,
+        lock_path=cfg_alarm.outbox_lock_path,
+        schemas=schemas_a,
+    )
+    with db_a.write_tx() as conn:
+        outbox_a.append_in_tx(
+            conn,
+            {
+                "job_id": None,
+                "producer": "Reconcile",
+                "step": "alarm_raised",
+                "commit_sha": "abcdef1",
+                "bundle_sha256": "sha256:" + "0" * 64,
+                "environment_sha256": "sha256:" + "0" * 64,
+                "method": "manual",
+                "mode": "workflow",
+                "seed": 42,
+                "outcome": "alarm",
+                "raised_by": "Reconcile",
+                "reason_code": ReasonCode.UNAPPROVED_WRITE.value,
+                "cas_digests": [],
+                "timings_ms": empty_timings_ms(),
+                "metrics": {"refuse_run": True},
+            },
+        )
+    outbox_a.flush_pending()
+
+    with pytest.raises(WorkbenchError) as exc_refuse:
+        run_paired_benchmark(
+            cases_dir=single_dir,
+            config=cfg_alarm,
+            es_adapter=MockESAdapter(),
+            llm=MockLLMAdapter(scenario="benchmark_solver"),
+            rsigma=RSigmaRunner(),
+            output_csv=tmp_path / "eval_refuse.csv",
+            include_ablations=False,
+        )
+    assert exc_refuse.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_refuse.value.http_status == 503
