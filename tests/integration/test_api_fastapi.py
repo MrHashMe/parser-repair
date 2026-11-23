@@ -813,8 +813,7 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
     assert man_out["method"] == "manual"
     assert man_out["state"] == "gates_failed"
 
-    # export-evidence --out-dir in API mode writes zip inside custom out_dir!
-    custom_export_dir = tmp_path / "custom_exports"
+    # export-evidence --out-dir in API mode writes zip strictly inside var/exports/<relative_subdir>!
     rc_exp = cli_mod.main(
         [
             "--var-dir",
@@ -823,12 +822,13 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
             "export-evidence",
             man_out["job_id"],
             "--out-dir",
-            str(custom_export_dir),
+            "custom_exports",
         ]
     )
     assert rc_exp == 0
     exp_out = json.loads(capsys.readouterr().out)
-    assert Path(exp_out["zip_path"]).parent.resolve() == custom_export_dir.resolve()
+    expected_export_dir = workbench_config.exports_dir / "custom_exports"
+    assert Path(exp_out["zip_path"]).parent.resolve() == expected_export_dir.resolve()
     assert Path(exp_out["zip_path"]).is_file()
 
     # Direct CLI re-attempt coverage (unset WORKBENCH_API_URL)

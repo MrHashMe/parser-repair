@@ -793,7 +793,8 @@ def test_json_value_equal_grok_expand_and_g6_edge_cases(
     )
     assert exp_ok is not None and "(?P<__g0>" in exp_ok
     assert _expand_grok_to_regex(r"%{A}", {"A": r"%{B}", "B": r"%{A}"}) is None
-    assert _expand_grok_to_regex(r"%{NO_SUCH_MACRO:x}", None) is None
+    exp_unknown = _expand_grok_to_regex(r"%{NO_SUCH_MACRO:x}", None)
+    assert exp_unknown is not None and r"\S+" in exp_unknown
 
     # check_g6_static with proposal=None, dissect/set literal copies, custom broad macro, raw (?<field>.*)
     suspicious_pipeline = {

@@ -598,11 +598,13 @@ def test_c5_check9_safe_patterns_and_dynamic_probe_boundary(
     schemas: SchemaRegistry,
     cas: CASStore,
 ) -> None:
-    # Depth 7 passes; disjoint adjacent quantifiers pass; single char class separator passes
+    from parser_repair.adapters.llm_mock import _DYNAMIC_REDOS_PATTERN
+
+    # Depth 7 passes; disjoint adjacent quantifiers pass; unrolled dynamic ReDoS boundary passes C5 (caught by C6)
     for proc in (
         {"gsub": {"field": "message", "pattern": "(((((((a)))))))", "replacement": ""}},
         {"gsub": {"field": "message", "pattern": r"[0-9]+[a-z]+", "replacement": ""}},
-        {"gsub": {"field": "message", "pattern": r"([a-z]{1,400}){15,200}Q$", "replacement": ""}},
+        {"gsub": {"field": "message", "pattern": _DYNAMIC_REDOS_PATTERN, "replacement": ""}},
         {"kv": {"field": "message", "field_split": "[ ;]", "value_split": "="}},
         {"split": {"field": "message", "separator": ","}},
     ):
@@ -610,6 +612,22 @@ def test_c5_check9_safe_patterns_and_dynamic_probe_boundary(
             [{"op": "replace", "pipeline": _PIPELINE_ID, "pointer": "/processors/0", "processor": proc}]
         )
         assert _lint(raw, schemas=schemas, cas=cas).ok is True
+
+    # Bounded high-repeat nested quantifiers are now statically rejected by C5!
+    bounded_nested = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": _PIPELINE_ID,
+                "pointer": "/processors/0",
+                "processor": {
+                    "gsub": {"field": "message", "pattern": r"([a-z]{1,400}){15,200}Q$", "replacement": ""}
+                },
+            }
+        ]
+    )
+    res_bn = _lint(bounded_nested, schemas=schemas, cas=cas)
+    assert res_bn.ok is False and res_bn.rejection["reason_code"] == "redos_risk"
 
 
 def test_c5_check10_bad_pointer_and_descending_multiop_rule(
