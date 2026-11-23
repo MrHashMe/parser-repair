@@ -500,6 +500,32 @@ def _fallback_posix_ru_maxrss_bytes() -> int:
     return raw_rss if sys.platform == "darwin" else raw_rss * 1024
 
 
+def _sample_windows_process_rss_bytes() -> int:
+    """Read current process working-set RSS in bytes via Win32 `GetProcessMemoryInfo`."""
+    if sys.platform != "win32":
+        return 0
+    from ctypes import wintypes
+
+    counters = _ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+    kernel32 = ctypes.windll.kernel32
+    get_current_process = kernel32.GetCurrentProcess
+    get_current_process.argtypes = []
+    get_current_process.restype = wintypes.HANDLE
+    psapi = ctypes.windll.psapi
+    get_proc_mem_info = psapi.GetProcessMemoryInfo
+    get_proc_mem_info.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ProcessMemoryCounters),
+        wintypes.DWORD,
+    ]
+    get_proc_mem_info.restype = wintypes.BOOL
+    hproc = get_current_process()
+    if get_proc_mem_info(hproc, ctypes.byref(counters), counters.cb):
+        return max(0, int(counters.WorkingSetSize))
+    return 0
+
+
 def sample_process_rss_bytes() -> int:
     """Sample actual current process RSS in bytes across Windows, Linux, and macOS.
 
@@ -510,16 +536,7 @@ def sample_process_rss_bytes() -> int:
     """
     try:
         if sys.platform == "win32":
-            counters = _ProcessMemoryCounters()
-            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
-            hproc = ctypes.windll.kernel32.GetCurrentProcess()
-            if ctypes.windll.psapi.GetProcessMemoryInfo(
-                hproc,
-                ctypes.byref(counters),
-                counters.cb,
-            ):
-                return max(0, int(counters.WorkingSetSize))
-            return 0
+            return _sample_windows_process_rss_bytes()
         if sys.platform.startswith("linux"):
             rss = _sample_linux_proc_rss_bytes()
             return rss if rss is not None else _fallback_posix_ru_maxrss_bytes()
