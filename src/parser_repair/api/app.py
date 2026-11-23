@@ -15,13 +15,15 @@ import hmac
 import json
 import math
 import shutil
+import urllib.parse
 import uuid
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from parser_repair import PACKAGE_VERSION
 from parser_repair.adapters.base import ESAdapter, LLMAdapter
@@ -30,6 +32,7 @@ from parser_repair.adapters.es_mock import MockESAdapter
 from parser_repair.adapters.llm_http import HttpLLMAdapter
 from parser_repair.adapters.llm_mock import MockLLMAdapter
 from parser_repair.api.models import (
+    MAX_MANUAL_PATCH_BYTES,
     AckRequest,
     AckResponse,
     ActivateRequest,
@@ -89,6 +92,381 @@ from parser_repair.core.worker import RepairWorker
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_HOST_HEADER_NAMES: frozenset[str] = frozenset(
+    {"127.0.0.1", "localhost", "[::1]", "testserver"}
+)
+MAX_HTTP_BODY_BYTES: int = 1_048_576  # 1 MiB
+MAX_API_JSON_DEPTH: int = 64
+_REPORT_SECURITY_HEADERS: dict[str, str] = {
+    "Content-Security-Policy": c8_report.CSP_HEADER,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def _is_allowed_loopback_host_header(raw_host: bytes) -> bool:
+    """Validate that HTTP `Host` header strictly targets loopback (or TestClient `testserver`)."""
+    try:
+        host_text = raw_host.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    if not host_text or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in host_text):
+        return False
+    low = host_text.lower()
+    if low.startswith("["):
+        end_bracket = low.find("]")
+        if end_bracket == -1:
+            return False
+        host_part = low[: end_bracket + 1]
+        rest = low[end_bracket + 1 :]
+        if host_part != "[::1]":
+            return False
+        if not rest:
+            return True
+        return bool(rest.startswith(":") and rest[1:].isdigit())
+    if ":" in low:
+        host_part, port_part = low.split(":", 1)
+        if not port_part.isdigit():
+            return False
+    else:
+        host_part = low
+    return host_part in _ALLOWED_HOST_HEADER_NAMES
+
+
+def _exceeds_api_json_depth(text: str, max_depth: int = MAX_API_JSON_DEPTH) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in ("}", "]"):
+            depth = max(0, depth - 1)
+    return False
+
+
+def _reject_non_finite_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant rejected: {token}")
+
+
+def _parse_finite_api_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError("Non-finite JSON float rejected")
+    return val
+
+
+def _contains_nul_byte(obj: Any) -> bool:
+    if isinstance(obj, str):
+        return "\x00" in obj
+    if isinstance(obj, list):
+        return any(_contains_nul_byte(item) for item in obj)
+    if isinstance(obj, dict):
+        return any(
+            (isinstance(k, str) and "\x00" in k) or _contains_nul_byte(v)
+            for k, v in obj.items()
+        )
+    return False
+
+
+def _validate_bearer_headers_raw(
+    auth_values: list[bytes],
+    token_loader: Callable[[], str],
+) -> None:
+    """Enforce strict single-header, single-space, byte-safe constant-time Bearer auth."""
+    if len(auth_values) != 1:
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "Missing or duplicate Authorization header",
+            http_status=401,
+        )
+    raw_auth = auth_values[0]
+    if not raw_auth.startswith(b"Bearer "):
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "Missing bearer token",
+            http_status=401,
+        )
+    raw_token = raw_auth[len(b"Bearer ") :]
+    if not raw_token or not raw_token.strip():
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "Missing bearer token",
+            http_status=401,
+        )
+    # Enforce exact single-space prefix and reject leading/trailing whitespace or control bytes.
+    if (
+        raw_token[0] in (0x20, 0x09)
+        or raw_token[-1] in (0x20, 0x09)
+        or any(b < 0x20 or b == 0x7F for b in raw_token)
+    ):
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "Malformed bearer token",
+            http_status=401,
+        )
+    expected = token_loader()
+    if not hmac.compare_digest(raw_token, expected.encode("utf-8")):
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "Invalid bearer token",
+            http_status=403,
+        )
+
+
+async def _send_json_error(
+    send: Send,
+    *,
+    status_code: int,
+    reason_code: str,
+    detail: str,
+) -> None:
+    payload = json.dumps(
+        {
+            "reason_code": reason_code,
+            "detail": detail,
+            "http_status": status_code,
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+                (b"x-content-type-options", b"nosniff"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": payload, "more_body": False})
+
+
+class _WorkbenchSecurityMiddleware:
+    """Pure ASGI security boundary enforcing Host, pre-body Auth, 1 MiB cap, strict JSON & 500 mask."""
+
+    def __init__(self, app: ASGIApp, *, token_loader: Callable[[], str]) -> None:
+        self.app = app
+        self._token_loader = token_loader
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers: list[tuple[bytes, bytes]] = list(scope.get("headers", []))
+
+        # 1. Loopback Host header validation (DNS-rebinding mitigation on ALL routes incl. /health).
+        host_vals = [v for k, v in raw_headers if k.lower() == b"host"]
+        if len(host_vals) != 1 or not _is_allowed_loopback_host_header(host_vals[0]):
+            await _send_json_error(
+                send,
+                status_code=400,
+                reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                detail="Invalid or non-loopback Host header",
+            )
+            return
+
+        # 2. Early strict Bearer auth on all /v1/* routes BEFORE reading or parsing any request body.
+        path = str(scope.get("path", ""))
+        if path == "/v1" or path.startswith("/v1/"):
+            auth_vals = [v for k, v in raw_headers if k.lower() == b"authorization"]
+            try:
+                _validate_bearer_headers_raw(auth_vals, self._token_loader)
+            except WorkbenchError as exc:
+                await _send_json_error(
+                    send,
+                    status_code=exc.http_status,
+                    reason_code=exc.reason_code.value,
+                    detail=exc.detail,
+                )
+                return
+
+        # 3. Reject NUL bytes in URL query string.
+        raw_qs = bytes(scope.get("query_string", b""))
+        if b"\x00" in raw_qs:
+            await _send_json_error(
+                send,
+                status_code=422,
+                reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                detail="Query string contains disallowed NUL byte",
+            )
+            return
+        if raw_qs:
+            try:
+                decoded_qs = urllib.parse.unquote(raw_qs.decode("utf-8"))
+            except UnicodeDecodeError:
+                await _send_json_error(
+                    send,
+                    status_code=422,
+                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                    detail="Invalid UTF-8 in query string",
+                )
+                return
+            if "\x00" in decoded_qs:
+                await _send_json_error(
+                    send,
+                    status_code=422,
+                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                    detail="Query string contains disallowed NUL byte",
+                )
+                return
+
+        # 4. Content-Length pre-check (1 MiB cap) before reading body.
+        cl_vals = [v for k, v in raw_headers if k.lower() == b"content-length"]
+        if len(cl_vals) > 1:
+            await _send_json_error(
+                send,
+                status_code=400,
+                reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                detail="Multiple Content-Length headers rejected",
+            )
+            return
+        if len(cl_vals) == 1:
+            try:
+                cl_int = int(cl_vals[0].decode("ascii").strip())
+            except (UnicodeDecodeError, ValueError):
+                await _send_json_error(
+                    send,
+                    status_code=400,
+                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                    detail="Invalid Content-Length header",
+                )
+                return
+            if cl_int < 0:
+                await _send_json_error(
+                    send,
+                    status_code=400,
+                    reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                    detail="Invalid Content-Length header",
+                )
+                return
+            if cl_int > MAX_HTTP_BODY_BYTES:
+                await _send_json_error(
+                    send,
+                    status_code=413,
+                    reason_code=ReasonCode.OVERSIZE.value,
+                    detail=f"Request body exceeds maximum allowed {MAX_HTTP_BODY_BYTES} bytes",
+                )
+                return
+
+        # 5. Stream-read body enforcing 1 MiB cap even for chunked transfers, plus strict JSON check.
+        method = str(scope.get("method", "GET")).upper()
+        downstream_receive = receive
+        if method in ("POST", "PUT", "PATCH") or len(cl_vals) == 1:
+            chunks: list[bytes] = []
+            total_bytes = 0
+            while True:
+                msg = await receive()
+                if msg.get("type") == "http.disconnect":
+                    return
+                chunk = bytes(msg.get("body", b""))
+                if chunk:
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_HTTP_BODY_BYTES:
+                        await _send_json_error(
+                            send,
+                            status_code=413,
+                            reason_code=ReasonCode.OVERSIZE.value,
+                            detail=f"Request body exceeds maximum allowed {MAX_HTTP_BODY_BYTES} bytes",
+                        )
+                        return
+                    chunks.append(chunk)
+                if not msg.get("more_body", False):
+                    break
+
+            body_bytes = b"".join(chunks)
+            if body_bytes:
+                try:
+                    body_text = body_bytes.decode("utf-8")
+                except UnicodeDecodeError:
+                    await _send_json_error(
+                        send,
+                        status_code=422,
+                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                        detail="Request body is not valid UTF-8",
+                    )
+                    return
+                if _exceeds_api_json_depth(body_text, MAX_API_JSON_DEPTH):
+                    await _send_json_error(
+                        send,
+                        status_code=422,
+                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                        detail="Request JSON exceeds maximum allowed nesting depth",
+                    )
+                    return
+                try:
+                    parsed_body = json.loads(
+                        body_text,
+                        parse_constant=_reject_non_finite_constant,
+                        parse_float=_parse_finite_api_float,
+                    )
+                except (ValueError, RecursionError):
+                    await _send_json_error(
+                        send,
+                        status_code=422,
+                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                        detail="Request body must be valid strict JSON without NaN or Infinity",
+                    )
+                    return
+                if _contains_nul_byte(parsed_body):
+                    await _send_json_error(
+                        send,
+                        status_code=422,
+                        reason_code=ReasonCode.SCHEMA_VIOLATION.value,
+                        detail="Request body contains disallowed NUL byte",
+                    )
+                    return
+
+            body_sent = False
+
+            async def _replay_receive() -> Message:
+                nonlocal body_sent
+                if not body_sent:
+                    body_sent = True
+                    return {"type": "http.request", "body": body_bytes, "more_body": False}
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            downstream_receive = _replay_receive
+
+        # 6. Sanitized 500 fallback catching any unexpected downstream exception without leaking traces.
+        response_started = False
+
+        async def _tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, downstream_receive, _tracked_send)
+        except Exception:  # noqa: BLE001
+            if not response_started:
+                await _send_json_error(
+                    send,
+                    status_code=500,
+                    reason_code=ReasonCode.DEPENDENCY_ERROR.value,
+                    detail="Internal server error",
+                )
+            else:
+                raise
 
 
 def _percentile(values: list[float], pct: float) -> float | None:
@@ -227,6 +605,17 @@ def create_app(
             },
         )
 
+    @app.exception_handler(Exception)
+    async def _handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "reason_code": ReasonCode.DEPENDENCY_ERROR.value,
+                "detail": "Internal server error",
+                "http_status": 500,
+            },
+        )
+
     def _adapter_mode() -> Literal["live", "mock"]:
         return "mock" if (es_read.meta.is_mock or resolved_llm.meta.is_mock) else "live"
 
@@ -235,7 +624,14 @@ def create_app(
 
     def _load_expected_token() -> str:
         check_secret_file_permissions(cfg.api_token_file)
-        token = cfg.api_token_file.read_text(encoding="utf-8").strip()
+        try:
+            token = cfg.api_token_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                "API bearer token file is invalid or unreadable",
+                http_status=503,
+            ) from exc
         if not token:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -244,28 +640,12 @@ def create_app(
             )
         return token
 
+    app.add_middleware(_WorkbenchSecurityMiddleware, token_loader=_load_expected_token)
+
     def _require_bearer_auth(request: Request) -> None:
-        auth_header = request.headers.get("authorization")
-        if not auth_header or not auth_header.startswith("Bearer "):
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                "Missing bearer token",
-                http_status=401,
-            )
-        provided = auth_header[len("Bearer ") :].strip()
-        if not provided:
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                "Missing bearer token",
-                http_status=401,
-            )
-        expected = _load_expected_token()
-        if not hmac.compare_digest(provided, expected):
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                "Invalid bearer token",
-                http_status=403,
-            )
+        raw_headers = request.scope.get("headers", [])
+        auth_vals = [bytes(v) for k, v in raw_headers if bytes(k).lower() == b"authorization"]
+        _validate_bearer_headers_raw(auth_vals, _load_expected_token)
 
     def _build_job_detail(job: JobRow) -> JobDetailResponse:
         attempts_used = db.count_job_attempts(job.job_id)
@@ -462,7 +842,14 @@ def create_app(
                     req.manual_patch_json,
                     separators=(",", ":"),
                     ensure_ascii=False,
+                    allow_nan=False,
                 ).encode("utf-8")
+            if len(manual_bytes) > MAX_MANUAL_PATCH_BYTES:
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
+                    http_status=422,
+                )
 
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         job = db.enqueue_job(
@@ -810,7 +1197,8 @@ def create_app(
             db=db,
             outbox=outbox,
             config=cfg,
-            target_root=Path(req.target_dir) if req.target_dir else None,
+            target_root=req.target_dir if req.target_dir is not None else None,
+            allowed_root=cfg.backups_dir,
             simulate_failure=req.simulate_failure,
         )
         if not res.ok:
@@ -860,7 +1248,11 @@ def create_app(
                 http_status=404,
             )
         report_path = cfg.reports_dir / f"{job_id}.html"
-        if not report_path.is_file():
+        if (
+            report_path.is_symlink()
+            or not report_path.resolve().is_relative_to(cfg.reports_dir.resolve())
+            or not report_path.is_file()
+        ):
             raise WorkbenchError(
                 ReasonCode.ILLEGAL_TRANSITION,
                 f"C8 HTML report not available for job {job_id}",
@@ -869,7 +1261,7 @@ def create_app(
         return Response(
             content=report_path.read_bytes(),
             media_type="text/html; charset=utf-8",
-            headers={"Content-Security-Policy": c8_report.CSP_HEADER},
+            headers=dict(_REPORT_SECURITY_HEADERS),
         )
 
     # 21. POST /v1/jobs/{job_id}/export-evidence
@@ -888,7 +1280,8 @@ def create_app(
             cas=cas,
             outbox=outbox,
             config=cfg,
-            output_dir=Path(out_dir) if out_dir else None,
+            output_dir=out_dir if out_dir is not None else None,
+            allowed_root=cfg.exports_dir,
         )
         return ExportEvidenceResponse(
             job_id=job_id,

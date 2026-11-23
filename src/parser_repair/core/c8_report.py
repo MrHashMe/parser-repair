@@ -13,6 +13,7 @@ import difflib
 import html
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import unicodedata
@@ -56,6 +57,40 @@ _BIDI_CODEPOINTS: frozenset[int] = frozenset(
 )
 _DISALLOWED_UNICODE_CATS: frozenset[str] = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
 _ALLOWED_CONTROL_CHARS: frozenset[str] = frozenset({"\n", "\t"})
+_SAFE_JOB_ID_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
+
+
+def _validate_safe_report_id(identifier: str, label: str = "job_id") -> None:
+    if (
+        not isinstance(identifier, str)
+        or _SAFE_JOB_ID_RE.fullmatch(identifier) is None
+        or ".." in identifier
+        or identifier in (".", "..")
+    ):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Invalid {label} format for report path",
+            http_status=422,
+        )
+
+
+def _contained_report_path(reports_dir: Path, filename: str) -> Path:
+    root_resolved = Path(reports_dir).resolve()
+    out_path = Path(reports_dir) / filename
+    if out_path.is_symlink():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Report output path must not be a symlink",
+            http_status=422,
+        )
+    resolved = out_path.resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Report output path escapes reports directory",
+            http_status=422,
+        )
+    return out_path
 
 
 def _load_env_sha256(config: WorkbenchConfig) -> str:
@@ -137,6 +172,9 @@ def render_c8_report(
     Deliberately NEVER accepts or renders `PatchProposal.explanation` or
     `abstention_reason.text` to prevent persuasive-rationale inattentional blindness.
     """
+    _validate_safe_report_id(job_id, "job_id")
+    out_path = _contained_report_path(reports_dir, f"{job_id}.html")
+
     base_lines = _format_pretty_pipeline(base_pipeline)
     cand_lines = _format_pretty_pipeline(candidate_pipeline)
     diff_lines = list(
@@ -265,7 +303,6 @@ def render_c8_report(
         "</html>\n"
     )
 
-    out_path = Path(reports_dir) / f"{job_id}.html"
     written_bytes = _atomic_write_utf8(out_path, doc_html)
     return (out_path, sha256_prefixed(written_bytes))
 
@@ -281,6 +318,8 @@ def render_baseline_report(
 ) -> tuple[Path, str]:
     """Render minimal CSP-hardened baseline HTML report hashed into baseline Approval v1."""
     short_hex = parser_sha256[7:15] if parser_sha256.startswith("sha256:") else parser_sha256[:8]
+    _validate_safe_report_id(short_hex, "parser_sha256")
+    out_path = _contained_report_path(reports_dir, f"baseline_{short_hex}.html")
     banner = (
         '<div class="banner-mock"><strong>[MOCKED]</strong> Tier 1 baseline registration.</div>'
         if adapter_is_mock
@@ -313,7 +352,6 @@ def render_baseline_report(
         "</body>\n"
         "</html>\n"
     )
-    out_path = Path(reports_dir) / f"baseline_{short_hex}.html"
     written_bytes = _atomic_write_utf8(out_path, doc_html)
     return (out_path, sha256_prefixed(written_bytes))
 

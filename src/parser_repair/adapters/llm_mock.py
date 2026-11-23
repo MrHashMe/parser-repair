@@ -34,8 +34,9 @@ _ISO8601_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-
 _GROK_FIELD_RE = re.compile(r"%\{(?P<macro>[A-Z0-9_]+):(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?\}")
 
 # Exponential backtracking on 8,192 B repeated-alpha mismatch probes (> 1.0 s)
-# while completing in < 1 ms on normal short field values and using bounded quantifiers.
-_DYNAMIC_REDOS_PATTERN = r"([a-z]{1,400}){15,200}Q$"
+# using unrolled Thompson `a?^n a^n` (zero nested/unbounded quantifiers, passes C5 static
+# checks, caught by C6 dynamic ReDoS probe bank) while completing in < 1 ms on normal logs.
+_DYNAMIC_REDOS_PATTERN = "^" + ("a?" * 28) + ("a" * 28) + "Q$"
 
 # Realistic solvable benchmark cases (case_09 date format drift, case_11 split tags drift)
 # that trigger a lintable C5 violation on attempt 1 (when prior_feedback is empty) and

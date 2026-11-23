@@ -22,6 +22,7 @@ from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import (
     FileLock,
     durable_fsync,
+    resolve_contained_dir,
     set_readonly_0444,
     to_posix_relpath,
 )
@@ -108,7 +109,8 @@ def create_snapshot(
     db: Database,
     outbox: OutboxWriter,
     config: WorkbenchConfig,
-    target_root: Path | None = None,
+    target_root: Path | str | None = None,
+    allowed_root: Path | None = None,
     simulate_failure: bool = False,
     acquire_lock: bool = True,
 ) -> BackupResult:
@@ -117,7 +119,12 @@ def create_snapshot(
     Pass `acquire_lock=False` ONLY when the caller (e.g. `c9_release.activate_job`)
     already holds `config.activation_lock_path`.
     """
-    base_dir = Path(target_root) if target_root is not None else config.backups_dir
+    base_dir = resolve_contained_dir(
+        target_root,
+        default_dir=config.backups_dir,
+        allowed_root=allowed_root,
+        label="target_dir",
+    )
     utc_stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%fZ")
     snap_dir = base_dir / f"snapshot_{utc_stamp}"
 

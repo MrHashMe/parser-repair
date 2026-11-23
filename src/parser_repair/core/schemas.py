@@ -10,19 +10,69 @@ import copy
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError, validators
 
 from parser_repair.core.platform_io import to_posix_relpath
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 _RFC3339_DATETIME_RE: re.Pattern[str] = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$"
+    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))\Z"
 )
 _ES_PIPELINE_TIMESTAMP_KEYS: tuple[str, ...] = ("created_date_millis", "modified_date_millis")
+
+
+def _ecma_dollar_to_py_end(pattern: str) -> str:
+    """Translate unescaped `$` anchors outside `[...]` to `\\Z` (ECMA-262 strict end-of-string)."""
+    out: list[str] = []
+    in_class = False
+    escaped = False
+    for idx, ch in enumerate(pattern):
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            escaped = True
+            continue
+        if in_class:
+            out.append(ch)
+            if ch == "]" and idx > 0:
+                in_class = False
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+            continue
+        if ch == "$":
+            out.append(r"\Z")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _strict_pattern_validator(
+    validator: Any,
+    patrn: Any,
+    instance: Any,
+    _schema: Any,
+) -> Iterator[ValidationError]:
+    if not validator.is_type(instance, "string") or not isinstance(patrn, str):
+        return
+    strict_pat = _ecma_dollar_to_py_end(patrn)
+    if re.search(strict_pat, instance) is None:
+        yield ValidationError(f"{instance!r} does not match {patrn!r}")
+
+
+StrictDraft202012Validator: Any = validators.extend(
+    Draft202012Validator,
+    {"pattern": _strict_pattern_validator},
+)
 
 
 def utc_now_iso() -> str:
@@ -115,13 +165,13 @@ class SchemaRegistry:
             )
 
         self._schemas: dict[str, dict[str, Any]] = {}
-        self._validators: dict[str, Draft202012Validator] = {}
+        self._validators: dict[str, Any] = {}
         self._titles: list[str] = []
 
         for schema_path in sorted(schemas_dir.glob("*.schema.json")):
             schema_doc: dict[str, Any] = json.loads(schema_path.read_text(encoding="utf-8"))
             Draft202012Validator.check_schema(schema_doc)
-            validator = Draft202012Validator(schema_doc, format_checker=self._format_checker)
+            validator = StrictDraft202012Validator(schema_doc, format_checker=self._format_checker)
 
             short_stem = schema_path.name.removesuffix(".schema.json")
             title = schema_doc.get("title")
@@ -190,6 +240,7 @@ class SchemaRegistry:
 
 __all__ = [
     "SchemaRegistry",
+    "StrictDraft202012Validator",
     "build_rfc3339_format_checker",
     "canonical_json_bytes",
     "sha256_hex",

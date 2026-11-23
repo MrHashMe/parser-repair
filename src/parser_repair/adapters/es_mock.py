@@ -325,6 +325,10 @@ def _eval_if_expr(expr: str, doc: dict[str, Any]) -> bool:
     return False
 
 
+MAX_EXPANDED_GROK_CHARS: int = 8192
+MAX_GROK_EXPANSIONS: int = 512
+
+
 def _compile_grok_pattern(
     pattern: str,
     pattern_definitions: dict[str, str] | None,
@@ -336,17 +340,30 @@ def _compile_grok_pattern(
 
     group_map: dict[str, tuple[str, str | None]] = {}
     counter = 0
+    expansion_calls = 0
+    total_work_chars = len(pattern)
 
     def _expand(expr: str, stack: tuple[str, ...]) -> str:
-        nonlocal counter
+        nonlocal counter, expansion_calls, total_work_chars
         if len(stack) > 8:
             raise _ProcessorError(
                 "illegal_argument_exception",
                 "Grok pattern definition nesting exceeded depth 8",
             )
+        if len(expr) > MAX_EXPANDED_GROK_CHARS:
+            raise _ProcessorError(
+                "illegal_argument_exception",
+                "Expanded Grok pattern exceeds maximum allowed length",
+            )
 
         def _replace_token(match: re.Match[str]) -> str:
-            nonlocal counter
+            nonlocal counter, expansion_calls, total_work_chars
+            expansion_calls += 1
+            if expansion_calls > MAX_GROK_EXPANSIONS:
+                raise _ProcessorError(
+                    "illegal_argument_exception",
+                    "Grok pattern macro expansion count exceeded limit",
+                )
             macro_name = match.group("macro")
             field_name = match.group("field")
             cast_type = match.group("ctype")
@@ -365,10 +382,23 @@ def _compile_grok_pattern(
                 gname = f"__g{counter}"
                 counter += 1
                 group_map[gname] = (field_name, cast_type)
-                return f"(?P<{gname}>{inner})"
-            return f"(?:{inner})"
+                wrapped = f"(?P<{gname}>{inner})"
+            else:
+                wrapped = f"(?:{inner})"
+            total_work_chars += len(wrapped)
+            if total_work_chars > MAX_EXPANDED_GROK_CHARS * 2:
+                raise _ProcessorError(
+                    "illegal_argument_exception",
+                    "Expanded Grok pattern exceeds maximum allowed length",
+                )
+            return wrapped
 
         expanded = _GROK_TOKEN_RE.sub(_replace_token, expr)
+        if len(expanded) > MAX_EXPANDED_GROK_CHARS:
+            raise _ProcessorError(
+                "illegal_argument_exception",
+                "Expanded Grok pattern exceeds maximum allowed length",
+            )
 
         def _replace_onig(match: re.Match[str]) -> str:
             nonlocal counter
@@ -378,7 +408,13 @@ def _compile_grok_pattern(
             group_map[gname] = (field_name, None)
             return f"(?P<{gname}>"
 
-        return _ONIG_NAMED_GROUP_RE.sub(_replace_onig, expanded)
+        final_expr = _ONIG_NAMED_GROUP_RE.sub(_replace_onig, expanded)
+        if len(final_expr) > MAX_EXPANDED_GROK_CHARS:
+            raise _ProcessorError(
+                "illegal_argument_exception",
+                "Expanded Grok pattern exceeds maximum allowed length",
+            )
+        return final_expr
 
     regex_str = _expand(pattern, ())
     try:
@@ -415,9 +451,27 @@ def _run_grok(doc: dict[str, Any], params: dict[str, Any]) -> None:
                     continue
                 val: Any = captured
                 if cast_type in ("int", "integer", "long"):
-                    val = int(captured)
+                    try:
+                        val = int(captured)
+                    except (ValueError, OverflowError) as exc:
+                        raise _ProcessorError(
+                            "illegal_argument_exception",
+                            f"Unable to convert grok capture for [{target_field}] to {cast_type}",
+                        ) from exc
                 elif cast_type in ("float", "double"):
-                    val = float(captured)
+                    try:
+                        fval = float(captured)
+                    except (ValueError, OverflowError) as exc:
+                        raise _ProcessorError(
+                            "illegal_argument_exception",
+                            f"Unable to convert grok capture for [{target_field}] to {cast_type}",
+                        ) from exc
+                    if not math.isfinite(fval):
+                        raise _ProcessorError(
+                            "illegal_argument_exception",
+                            f"Non-finite grok capture for [{target_field}]",
+                        )
+                    val = fval
                 elif cast_type == "boolean":
                     val = captured.lower() == "true"
                 _set_dotted(doc, target_field, val)
@@ -507,7 +561,13 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
             order = 0
             if "/" in body:
                 kname, order_str = body.rsplit("/", 1)
-                order = int(order_str)
+                try:
+                    order = int(order_str)
+                except ValueError as exc:
+                    raise _ProcessorError(
+                        "illegal_argument_exception",
+                        f"Invalid dissect append order [{order_str}] for key [{kname}]",
+                    ) from exc
             else:
                 kname = body
             appends.setdefault(kname, []).append((order, append_seq, captured))
@@ -524,7 +584,10 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
 def _split_kv_tokens(text: str, field_split: str, *, respect_quotes: bool = True) -> list[str]:
     """Split a KV string on field_split regex while preserving quoted values."""
-    sep_re = re.compile(field_split)
+    try:
+        sep_re = re.compile(field_split)
+    except re.error as exc:
+        raise _ProcessorError("illegal_argument_exception", f"Invalid kv field_split regex: {exc}") from exc
     tokens: list[str] = []
     buf: list[str] = []
     in_quote: str | None = None
@@ -591,7 +654,10 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
             f"field [{field}] not present as part of path [{field}]",
         )
     text = str(raw_val)
-    val_re = re.compile(value_split)
+    try:
+        val_re = re.compile(value_split)
+    except re.error as exc:
+        raise _ProcessorError("illegal_argument_exception", f"Invalid kv value_split regex: {exc}") from exc
     tokens = _split_kv_tokens(text, field_split, respect_quotes=True)
     for token in tokens:
         match = val_re.search(token)
@@ -687,13 +753,19 @@ def _parse_date_with_format(raw_str: str, fmt: str) -> dt.datetime | None:
         return parsed.astimezone(dt.UTC) if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)
     if fmt == "UNIX":
         try:
-            return dt.datetime.fromtimestamp(float(text), tz=dt.UTC)
-        except ValueError:
+            ts = float(text)
+            if not math.isfinite(ts):
+                return None
+            return dt.datetime.fromtimestamp(ts, tz=dt.UTC)
+        except (ValueError, OverflowError, OSError):
             return None
     if fmt == "UNIX_MS":
         try:
-            return dt.datetime.fromtimestamp(float(text) / 1000.0, tz=dt.UTC)
-        except ValueError:
+            ts_ms = float(text)
+            if not math.isfinite(ts_ms):
+                return None
+            return dt.datetime.fromtimestamp(ts_ms / 1000.0, tz=dt.UTC)
+        except (ValueError, OverflowError, OSError):
             return None
 
     normalized = re.sub(r"\s+", " ", text)
@@ -861,9 +933,23 @@ def _run_gsub(doc: dict[str, Any], params: dict[str, Any]) -> None:
         raise _ProcessorError("illegal_argument_exception", f"Invalid gsub regex: {exc}") from exc
 
     if isinstance(val, str):
-        _set_dotted(doc, field, compiled.sub(replacement, val))
+        try:
+            replaced = compiled.sub(replacement, val)
+        except re.error as exc:
+            raise _ProcessorError(
+                "illegal_argument_exception",
+                f"Invalid gsub replacement: {exc}",
+            ) from exc
+        _set_dotted(doc, field, replaced)
     elif isinstance(val, list) and all(isinstance(item, str) for item in val):
-        _set_dotted(doc, field, [compiled.sub(replacement, item) for item in val])
+        try:
+            replaced_list = [compiled.sub(replacement, item) for item in val]
+        except re.error as exc:
+            raise _ProcessorError(
+                "illegal_argument_exception",
+                f"Invalid gsub replacement: {exc}",
+            ) from exc
+        _set_dotted(doc, field, replaced_list)
     else:
         raise _ProcessorError(
             "illegal_argument_exception",
@@ -895,7 +981,7 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
     try:
         parsed = json.loads(val, parse_constant=_reject_const if strict_json else None)
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise _ProcessorError(
             "json_parse_exception",
             f"Unable to parse JSON in field [{field}]: {exc}",
@@ -943,7 +1029,13 @@ def _run_split(doc: dict[str, Any], params: dict[str, Any]) -> None:
             "illegal_argument_exception",
             f"field [{field}] must be a string for split",
         )
-    parts = re.split(separator, val)
+    try:
+        parts = re.split(separator, val)
+    except re.error as exc:
+        raise _ProcessorError(
+            "illegal_argument_exception",
+            f"Invalid split separator regex: {exc}",
+        ) from exc
     if not preserve_trailing:
         while parts and parts[-1] == "":
             parts.pop()

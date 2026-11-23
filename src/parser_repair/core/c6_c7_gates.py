@@ -323,39 +323,105 @@ def generate_redos_probes(case_failing_line: str = "") -> list[tuple[str, str]]:
     return probes
 
 
+MAX_EXPANDED_GROK_CHARS: int = 8192
+MAX_GROK_EXPANSIONS: int = 512
+
+_WITNESS_BASE_CHARS: frozenset[str] = frozenset({"a", "0", " ", "\t", "/", "(", ")"})
+
+
+def _extract_witness_probes(pattern: str, max_probes: int = 4) -> list[str]:
+    """Synthesize targeted 8,192-byte witness probes from literal/class chars repeated in `pattern`."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(ch: str) -> None:
+        if (
+            len(ch) == 1
+            and 0x20 <= ord(ch) <= 0x7E
+            and ch not in _WITNESS_BASE_CHARS
+            and ch not in seen
+        ):
+            seen.add(ch)
+            candidates.append(ch)
+
+    # 1. Literal character immediately followed by quantifier (+, *, {)
+    for m in re.finditer(r"(?<!\\)([A-Za-z0-9_@#%\-])(?:\+|\*|\{)", pattern):
+        _add(m.group(1))
+    # 2. Simple literal/alternation group followed by quantifier (e.g. (z|zz){1,30}, (zz)+)
+    for m in re.finditer(r"\((?:\?:)?([A-Za-z0-9_@#%\-|?]+)\)(?:\+|\*|\{)", pattern):
+        for ch in m.group(1):
+            if ch not in ("|", "?"):
+                _add(ch)
+                break
+    # 3. Character class [...] followed by quantifier (+, *, {) — extract first literal member
+    for m in re.finditer(r"\[(\^?)([^\]]+)\](?:\+|\*|\{)", pattern):
+        negated = m.group(1) == "^"
+        body = m.group(2)
+        if negated:
+            for probe_ch in ("z", "Z", "9", "_"):
+                if probe_ch not in body:
+                    _add(probe_ch)
+                    break
+        else:
+            for ch in body:
+                if ch not in ("\\", "-"):
+                    _add(ch)
+                    break
+
+    probes: list[str] = []
+    for ch in candidates[:max_probes]:
+        tail = "!" if ch != "!" else "@"
+        probes.append(ch * (PROBE_SIZE_BYTES - 1) + tail)
+    return probes
+
+
 def _expand_grok_to_regex(
     pattern: str,
     pattern_definitions: dict[str, str] | None = None,
 ) -> str | None:
-    """Expand Grok macro references to a Python-compilable regex string (or None on cycle/unknown)."""
+    """Expand Grok macro references to a Python-compilable regex string (or None on cycle/oversize)."""
     macros = dict(_GROK_MACROS)
     if pattern_definitions:
         for k, v in pattern_definitions.items():
             macros[str(k)] = str(v)
 
     group_idx = 0
+    expansion_calls = 0
+    total_work_chars = len(pattern)
 
     def _expand(expr: str, stack: tuple[str, ...]) -> str:
-        nonlocal group_idx
+        nonlocal group_idx, expansion_calls, total_work_chars
         if len(stack) > 8:
             raise ValueError("grok_depth_exceeded")
+        if len(expr) > MAX_EXPANDED_GROK_CHARS:
+            raise ValueError("grok_expansion_oversize")
 
         def _sub_token(match: re.Match[str]) -> str:
-            nonlocal group_idx
+            nonlocal group_idx, expansion_calls, total_work_chars
+            expansion_calls += 1
+            if expansion_calls > MAX_GROK_EXPANSIONS:
+                raise ValueError("grok_expansion_oversize")
             mname = match.group("macro")
             fname = match.group("field")
             if mname in stack:
                 raise ValueError("grok_cycle")
-            if mname not in macros:
-                raise ValueError(f"unknown_macro:{mname}")
-            inner = _expand(macros[mname], (*stack, mname))
+            # Match C5 behavior: expand unknown vendor macros to (?:\S+) so trailing
+            # regex payloads (e.g. %{COMMONAPACHELOG}(a+){1,50}$) are still probed!
+            inner = r"\S+" if mname not in macros else _expand(macros[mname], (*stack, mname))
             if fname:
                 gname = f"__g{group_idx}"
                 group_idx += 1
-                return f"(?P<{gname}>{inner})"
-            return f"(?:{inner})"
+                wrapped = f"(?P<{gname}>{inner})"
+            else:
+                wrapped = f"(?:{inner})"
+            total_work_chars += len(wrapped)
+            if total_work_chars > MAX_EXPANDED_GROK_CHARS * 2:
+                raise ValueError("grok_expansion_oversize")
+            return wrapped
 
         expanded = _GROK_TOKEN_RE.sub(_sub_token, expr)
+        if len(expanded) > MAX_EXPANDED_GROK_CHARS:
+            raise ValueError("grok_expansion_oversize")
 
         def _sub_onig(_match: re.Match[str]) -> str:
             nonlocal group_idx
@@ -363,7 +429,10 @@ def _expand_grok_to_regex(
             group_idx += 1
             return f"(?P<{gname}>"
 
-        return _ONIG_NAMED_GROUP_RE.sub(_sub_onig, expanded)
+        final_expr = _ONIG_NAMED_GROUP_RE.sub(_sub_onig, expanded)
+        if len(final_expr) > MAX_EXPANDED_GROK_CHARS:
+            raise ValueError("grok_expansion_oversize")
+        return final_expr
 
     try:
         return _expand(pattern, ())
@@ -375,9 +444,9 @@ def _extract_regex_targets(
     processors: list[dict[str, Any]],
     *,
     include_grok: bool = True,
-) -> list[tuple[str, str]]:
-    """Extract `(label, python_regex)` pairs from processor definitions."""
-    targets: list[tuple[str, str]] = []
+) -> list[tuple[str, str | None]]:
+    """Extract `(label, python_regex_or_None)` pairs from processor definitions."""
+    targets: list[tuple[str, str | None]] = []
     for idx, proc in enumerate(processors):
         if not isinstance(proc, dict) or len(proc) != 1:
             continue
@@ -407,10 +476,7 @@ def _extract_regex_targets(
                     if not isinstance(gpat, str) or not gpat:
                         continue
                     expanded = _expand_grok_to_regex(gpat, pdefs_dict)
-                    if expanded is not None:
-                        targets.append((f"proc[{idx}].grok.patterns[{p_idx}]", expanded))
-                    else:
-                        targets.append((f"proc[{idx}].grok.patterns[{p_idx}]", gpat))
+                    targets.append((f"proc[{idx}].grok.patterns[{p_idx}]", expanded))
     return targets
 
 
@@ -421,7 +487,7 @@ def run_dynamic_redos_bank(
     timeout_s: float = 1.0,
     include_grok: bool = True,
 ) -> tuple[bool, list[str]]:
-    """Run all 8 deterministic 8,192 B ReDoS probes in isolated subprocesses with hard timeout."""
+    """Run all 8 deterministic 8,192 B ReDoS probes (+ pattern witness probes) with hard timeout."""
     processors = pipeline.get("processors", [])
     if not isinstance(processors, list):
         return (True, [])
@@ -435,10 +501,15 @@ def run_dynamic_redos_bank(
     seen_patterns: dict[str, tuple[bool, str | None]] = {}
 
     for label, pattern in targets:
+        if pattern is None:
+            failed.append(f"{label}:redos_grok_expansion_failed")
+            continue
         if pattern in seen_patterns:
             ok, reason = seen_patterns[pattern]
         else:
-            ok, reason = run_regex_with_timeout(pattern, probe_strings, timeout_s=timeout_s)
+            witnesses = _extract_witness_probes(pattern)
+            probes_for_pattern = probe_strings + witnesses if witnesses else probe_strings
+            ok, reason = run_regex_with_timeout(pattern, probes_for_pattern, timeout_s=timeout_s)
             seen_patterns[pattern] = (ok, reason)
         if not ok:
             failed.append(f"{label}:{reason or 'redos_failed'}")

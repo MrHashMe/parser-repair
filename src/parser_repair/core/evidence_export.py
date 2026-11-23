@@ -11,11 +11,13 @@ Strict ADR-020 compliance:
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import re
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from parser_repair import ZERO_SHA256_PREFIXED
@@ -23,7 +25,11 @@ from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
-from parser_repair.core.platform_io import make_writable_for_cleanup, to_posix_relpath
+from parser_repair.core.platform_io import (
+    make_writable_for_cleanup,
+    resolve_contained_dir,
+    to_posix_relpath,
+)
 from parser_repair.core.schemas import (
     SchemaRegistry,
     canonical_json_bytes,
@@ -33,8 +39,10 @@ from parser_repair.core.schemas import (
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
 
-_DIGEST_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+_SHA256_HEX_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 _SAFE_SLUG_RE: re.Pattern[str] = re.compile(r"[^a-z0-9]+")
+_SAFE_JOB_ID_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
 
 _STANDALONE_VERIFY_PY: str = '''#!/usr/bin/env python3
 """Standalone zero-dependency verifier for parser-repair evidence archives."""
@@ -42,45 +50,118 @@ _STANDALONE_VERIFY_PY: str = '''#!/usr/bin/env python3
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
-def _parse_manifest(text: str) -> list[tuple[str, str]]:
+def _is_safe_relpath(rel: str) -> bool:
+    if not rel or "\\x00" in rel or "\\\\" in rel or ":" in rel:
+        return False
+    if rel.startswith("/") or PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute():
+        return False
+    parts = rel.split("/")
+    return not any(part in ("", ".", "..") for part in parts)
+
+
+def _is_valid_sha256_hex(digest: str) -> bool:
+    return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return False
+    return False
+
+
+def _parse_manifest(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     entries: list[tuple[str, str]] = []
+    errors: list[str] = []
+    seen: set[str] = set()
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
         parts = line.split("  ", 1)
         if len(parts) != 2:
-            raise ValueError(f"Malformed MANIFEST.sha256 line: {line!r}")
-        entries.append((parts[1], parts[0]))
-    return entries
+            errors.append(f"Malformed MANIFEST.sha256 line: {line!r}")
+            continue
+        expected_hex, rel = parts
+        if not _is_valid_sha256_hex(expected_hex):
+            errors.append(f"Malformed SHA-256 hex digest for: {rel}")
+            continue
+        if rel == "MANIFEST.sha256":
+            errors.append("MANIFEST.sha256 must not list itself")
+            continue
+        if rel in seen:
+            errors.append(f"Duplicate manifest entry: {rel}")
+            continue
+        seen.add(rel)
+        entries.append((rel, expected_hex))
+    return (entries, errors)
 
 
 def verify_directory(root: Path) -> tuple[bool, list[str]]:
+    root_resolved = root.resolve()
     manifest_path = root / "MANIFEST.sha256"
+    if _is_link_or_junction(manifest_path):
+        return (False, ["MANIFEST.sha256 must not be a symlink"])
     if not manifest_path.is_file():
         return (False, ["Missing MANIFEST.sha256"])
-    entries = _parse_manifest(manifest_path.read_text(encoding="utf-8"))
-    errors: list[str] = []
+    entries, errors = _parse_manifest(manifest_path.read_text(encoding="utf-8"))
     listed: set[str] = set()
     for rel, expected in entries:
-        if "\\\\" in rel or rel.startswith("/") or ".." in Path(rel).parts:
+        if not _is_safe_relpath(rel):
             errors.append(f"Unsafe path in manifest: {rel}")
             continue
         listed.add(rel)
+        cur = root
+        symlink_hit = False
+        for seg in rel.split("/"):
+            cur = cur / seg
+            if _is_link_or_junction(cur):
+                errors.append(f"Symlink or junction rejected: {rel}")
+                symlink_hit = True
+                break
+        if symlink_hit:
+            continue
         target = root / Path(rel)
+        try:
+            target_resolved = target.resolve()
+        except OSError:
+            errors.append(f"Unresolvable path: {rel}")
+            continue
+        if not target_resolved.is_relative_to(root_resolved):
+            errors.append(f"Path escapes root directory: {rel}")
+            continue
         if not target.is_file():
             errors.append(f"Missing file: {rel}")
             continue
         actual = hashlib.sha256(target.read_bytes()).hexdigest()
         if actual != expected:
             errors.append(f"SHA-256 mismatch: {rel}")
-    for file_path in sorted(p for p in root.rglob("*") if p.is_file()):
-        rel = file_path.relative_to(root).as_posix()
+    for entry_path in sorted(root.rglob("*")):
+        if _is_link_or_junction(entry_path):
+            errors.append(f"Symlink or junction found in directory: {entry_path.name}")
+            continue
+        if not entry_path.is_file():
+            continue
+        try:
+            resolved_entry = entry_path.resolve()
+        except OSError:
+            errors.append(f"Unresolvable file: {entry_path.name}")
+            continue
+        if not resolved_entry.is_relative_to(root_resolved):
+            errors.append(f"File escapes root directory: {entry_path.name}")
+            continue
+        rel = resolved_entry.relative_to(root_resolved).as_posix()
         if rel != "MANIFEST.sha256" and rel not in listed:
             errors.append(f"Unlisted extra file: {rel}")
     return (len(errors) == 0, errors)
@@ -88,26 +169,39 @@ def verify_directory(root: Path) -> tuple[bool, list[str]]:
 
 def verify_zip(zip_path: Path) -> tuple[bool, list[str]]:
     errors: list[str] = []
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        names = set(zf.namelist())
-        if "MANIFEST.sha256" not in names:
-            return (False, ["Missing MANIFEST.sha256 in archive"])
-        entries = _parse_manifest(zf.read("MANIFEST.sha256").decode("utf-8"))
-        listed: set[str] = set()
-        for rel, expected in entries:
-            if "\\\\" in rel or rel.startswith("/") or ".." in rel.split("/"):
-                errors.append(f"Unsafe path in manifest: {rel}")
-                continue
-            listed.add(rel)
-            if rel not in names:
-                errors.append(f"Missing zip member: {rel}")
-                continue
-            actual = hashlib.sha256(zf.read(rel)).hexdigest()
-            if actual != expected:
-                errors.append(f"SHA-256 mismatch: {rel}")
-        for name in sorted(names):
-            if name != "MANIFEST.sha256" and name not in listed:
-                errors.append(f"Unlisted extra zip member: {name}")
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            infos = zf.infolist()
+            raw_names = [info.filename for info in infos]
+            if len(raw_names) != len(set(raw_names)):
+                return (False, ["Duplicate zip member names detected in archive"])
+            for info in infos:
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    errors.append(f"Symlink zip member rejected: {info.filename}")
+                if info.filename != "MANIFEST.sha256" and not _is_safe_relpath(info.filename):
+                    errors.append(f"Unsafe zip member path: {info.filename}")
+            names = set(raw_names)
+            if "MANIFEST.sha256" not in names:
+                return (False, ["Missing MANIFEST.sha256 in archive"])
+            entries, parse_errors = _parse_manifest(zf.read("MANIFEST.sha256").decode("utf-8"))
+            errors.extend(parse_errors)
+            listed: set[str] = set()
+            for rel, expected in entries:
+                if not _is_safe_relpath(rel):
+                    errors.append(f"Unsafe path in manifest: {rel}")
+                    continue
+                listed.add(rel)
+                if rel not in names:
+                    errors.append(f"Missing zip member: {rel}")
+                    continue
+                actual = hashlib.sha256(zf.read(rel)).hexdigest()
+                if actual != expected:
+                    errors.append(f"SHA-256 mismatch: {rel}")
+            for name in sorted(names):
+                if name != "MANIFEST.sha256" and name not in listed:
+                    errors.append(f"Unlisted extra zip member: {name}")
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+        return (False, [f"Archive read error: {exc}"])
     return (len(errors) == 0, errors)
 
 
@@ -169,6 +263,87 @@ def _extract_nested_digests(doc: dict[str, Any]) -> list[str]:
     return found
 
 
+def _is_safe_archive_relpath(rel: str) -> bool:
+    if not rel or "\x00" in rel or "\\" in rel or ":" in rel:
+        return False
+    if rel.startswith("/") or PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute():
+        return False
+    parts = rel.split("/")
+    return not any(part in ("", ".", "..") for part in parts)
+
+
+def _validate_safe_job_id(job_id: str) -> None:
+    if (
+        not isinstance(job_id, str)
+        or _SAFE_JOB_ID_RE.fullmatch(job_id) is None
+        or ".." in job_id
+        or job_id in (".", "..")
+    ):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Invalid job_id format",
+            http_status=422,
+        )
+
+
+def _redact_exported_cas_doc(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a privacy-redacted copy for portable evidence zips, or None if unchanged.
+
+    Prevents held-out raw log lines, shown raw samples, oracle payloads, and untrusted
+    LLM rationales from leaking into portable `evidence_<job_id>.zip` archives while
+    leaving the on-disk CAS blobs untouched and cryptographically verified.
+    """
+    schema_name = doc.get("schema")
+    if schema_name == "ReplayReport v1":
+        redacted = copy.deepcopy(doc)
+        raw_events = redacted.get("events")
+        if isinstance(raw_events, list):
+            clean_events: list[dict[str, Any]] = []
+            for ev in raw_events:
+                if not isinstance(ev, dict):
+                    continue
+                clean_ev = dict(ev)
+                clean_ev["output_fields"] = None
+                if clean_ev.get("error_reason") is not None:
+                    clean_ev["error_reason"] = "[REDACTED]"
+                clean_events.append(clean_ev)
+            redacted["events"] = clean_events
+        return redacted
+
+    if schema_name == "RepairCase v1":
+        redacted = copy.deepcopy(doc)
+        for key in ("shown_failing", "shown_passing"):
+            items = redacted.get(key)
+            if isinstance(items, list):
+                redacted_items: list[dict[str, Any]] = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    redacted_items.append(
+                        {
+                            "event_id": item.get("event_id", ""),
+                            "device": "[REDACTED]",
+                            "message": "[REDACTED]",
+                            "expected": {},
+                        }
+                    )
+                redacted[key] = redacted_items
+        if isinstance(redacted.get("hints"), list):
+            redacted["hints"] = []
+        return redacted
+
+    if schema_name == "PatchProposal v1":
+        redacted = copy.deepcopy(doc)
+        if "explanation" in redacted and isinstance(redacted["explanation"], str):
+            redacted["explanation"] = "[REDACTED]"
+        abst = redacted.get("abstention_reason")
+        if isinstance(abst, dict) and isinstance(abst.get("text"), str):
+            abst["text"] = "[REDACTED]"
+        return redacted
+
+    return None
+
+
 @dataclass(frozen=True)
 class ExportResult:
     """Summary of an exported tamper-evident job evidence archive."""
@@ -185,9 +360,18 @@ def export_job_evidence(
     cas: CASStore,
     outbox: OutboxWriter,
     config: WorkbenchConfig,
-    output_dir: Path | None = None,
+    output_dir: Path | str | None = None,
+    allowed_root: Path | None = None,
 ) -> ExportResult:
     """Export all verified artifacts for `job_id` into `evidence_<job_id>.zip` with `verify.py`."""
+    _validate_safe_job_id(job_id)
+    dest_dir = resolve_contained_dir(
+        output_dir,
+        default_dir=config.exports_dir,
+        allowed_root=allowed_root,
+        label="out_dir",
+    )
+
     job = db.get_job(job_id)
     if job is None:
         raise WorkbenchError(
@@ -272,6 +456,7 @@ def export_job_evidence(
         raw = cas.get_bytes(digest)
         short_hex = digest[7:15]
         schema_slug = "cas_blob"
+        export_bytes = raw
         try:
             parsed = json.loads(raw.decode("utf-8"))
             if isinstance(parsed, dict):
@@ -281,10 +466,13 @@ def export_job_evidence(
                     schema_slug = "pipeline"
                 for nested in _extract_nested_digests(parsed):
                     _enqueue(nested)
+                redacted = _redact_exported_cas_doc(parsed)
+                if redacted is not None:
+                    export_bytes = canonical_json_bytes(redacted)
         except (UnicodeDecodeError, ValueError):
             pass
         arc_path = f"artifacts/{schema_slug}_{short_hex}.json"
-        zip_files[arc_path] = raw
+        zip_files[arc_path] = export_bytes
 
     # Double-check all directly bound outbox CAS digests were verified (fail closed if missing/corrupt).
     for rec in job_records:
@@ -322,7 +510,6 @@ def export_job_evidence(
     manifest_bytes = "".join(manifest_lines).encode("utf-8")
     manifest_sha256 = sha256_prefixed(manifest_bytes)
 
-    dest_dir = Path(output_dir) if output_dir is not None else config.exports_dir
     dest_dir.mkdir(parents=True, exist_ok=True)
     zip_path = dest_dir / f"evidence_{job_id}.zip"
 
@@ -347,7 +534,16 @@ def verify_evidence_zip(zip_path: Path) -> tuple[bool, list[str]]:
     errors: list[str] = []
     try:
         with zipfile.ZipFile(path, mode="r") as zf:
-            names = set(zf.namelist())
+            infos = zf.infolist()
+            raw_names = [info.filename for info in infos]
+            if len(raw_names) != len(set(raw_names)):
+                return (False, ["Duplicate zip member names detected in archive"])
+            for info in infos:
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    errors.append(f"Symlink zip member rejected: {info.filename}")
+                if info.filename != "MANIFEST.sha256" and not _is_safe_archive_relpath(info.filename):
+                    errors.append(f"Unsafe zip member path: {info.filename}")
+            names = set(raw_names)
             if "MANIFEST.sha256" not in names:
                 return (False, ["Missing MANIFEST.sha256 in archive"])
             manifest_text = zf.read("MANIFEST.sha256").decode("utf-8")
@@ -361,7 +557,16 @@ def verify_evidence_zip(zip_path: Path) -> tuple[bool, list[str]]:
                     errors.append(f"Malformed MANIFEST.sha256 line: {line!r}")
                     continue
                 expected_hex, rel = parts
-                if "\\" in rel or rel.startswith("/") or ".." in rel.split("/"):
+                if _SHA256_HEX_RE.fullmatch(expected_hex) is None:
+                    errors.append(f"Malformed SHA-256 hex digest for: {rel}")
+                    continue
+                if rel == "MANIFEST.sha256":
+                    errors.append("MANIFEST.sha256 must not list itself")
+                    continue
+                if rel in listed:
+                    errors.append(f"Duplicate manifest entry: {rel}")
+                    continue
+                if not _is_safe_archive_relpath(rel):
                     errors.append(f"Non-POSIX or unsafe path in manifest: {rel}")
                     continue
                 listed.add(rel)
@@ -458,15 +663,53 @@ def delete_expired_artifacts(
                 "Target item missing relative_path",
                 http_status=422,
             )
-
-        raw_candidate = var_root / Path(raw_rel)
-        if raw_candidate.is_symlink():
+        if "\x00" in raw_rel or ":" in raw_rel:
             raise WorkbenchError(
                 ReasonCode.SCHEMA_VIOLATION,
-                f"Refusing to delete symlink target: {raw_rel}",
+                "Target relative_path contains disallowed characters",
                 http_status=422,
             )
-        candidate_path = raw_candidate.resolve()
+        if (
+            raw_rel.startswith(("/", "\\"))
+            or PurePosixPath(raw_rel).is_absolute()
+            or PureWindowsPath(raw_rel).is_absolute()
+        ):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Target relative_path must be relative to var_dir",
+                http_status=422,
+            )
+
+        raw_candidate = var_root / Path(raw_rel)
+        # Reject symlinks and NTFS junctions along any component from var_root down to target.
+        isjunction = getattr(os.path, "isjunction", None)
+        cur_check = var_root
+        for seg in raw_rel.replace("\\", "/").split("/"):
+            if not seg or seg == ".":
+                continue
+            cur_check = cur_check / seg
+            try:
+                is_link = cur_check.is_symlink() or (callable(isjunction) and bool(isjunction(cur_check)))
+            except OSError as exc:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "Invalid target path",
+                    http_status=422,
+                ) from exc
+            if is_link:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "Refusing to delete symlink or junction target",
+                    http_status=422,
+                )
+        try:
+            candidate_path = raw_candidate.resolve()
+        except (OSError, ValueError) as exc:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Invalid target path",
+                http_status=422,
+            ) from exc
         try:
             posix_rel = to_posix_relpath(candidate_path, var_root)
         except ValueError as exc:
@@ -477,6 +720,13 @@ def delete_expired_artifacts(
             ) from exc
 
         _validate_deletable_target(artifact_class, posix_rel)
+
+        if candidate_path.is_dir():
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"Refusing to delete directory target: {posix_rel}",
+                http_status=422,
+            )
 
         if candidate_path.is_file():
             actual_sha = sha256_prefixed(candidate_path.read_bytes())

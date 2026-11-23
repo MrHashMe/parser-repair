@@ -504,8 +504,8 @@ class RepairWorker:
     ) -> JobRow:
         job_t0 = time.perf_counter()
         deadline = job_t0 + float(self.config.job_budget_s)
-        env_sha = c6_c7_gates.resolve_environment_sha256(self.config)
-        bun_sha = c6_c7_gates.compute_bundle_sha256(self.config, self.schemas)
+        env_sha = ZERO_SHA256_PREFIXED
+        bun_sha = ZERO_SHA256_PREFIXED
         adapter_is_mock = bool(self.es_read.meta.is_mock or self.llm.meta.is_mock)
 
         stop_watchdog = threading.Event()
@@ -537,6 +537,8 @@ class RepairWorker:
             return None
 
         try:
+            env_sha = c6_c7_gates.resolve_environment_sha256(self.config)
+            bun_sha = c6_c7_gates.compute_bundle_sha256(self.config, self.schemas)
             limit_rc = _check_limits()
             if limit_rc is not None:
                 return self._finish_job(
@@ -1620,6 +1622,23 @@ class RepairWorker:
                     "overall_pass": False,
                 },
             )
+        except Exception:  # noqa: BLE001
+            # Fail-safe safety net: never leave a claimed job stuck in `running`
+            # (which would permanently deadlock the single-worker `one_running_job` index).
+            cur_job = self.db.get_job(job.job_id)
+            if cur_job is not None and cur_job.state == "running":
+                return self._finish_job(
+                    job=cur_job,
+                    to_state="failed",
+                    reason_code=ReasonCode.DEPENDENCY_ERROR,
+                    step="worker_unexpected_error",
+                    outcome="failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    timings_ms=_build_consistent_timings_ms(job_t0),
+                    metrics={"adapter_is_mock": adapter_is_mock},
+                )
+            raise
         finally:
             stop_watchdog.set()
             watchdog_thread.join(timeout=1.0)

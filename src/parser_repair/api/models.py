@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+MAX_MANUAL_PATCH_BYTES: int = 65_536
 
 
 class ErrorResponse(BaseModel):
@@ -83,6 +85,16 @@ class CreateJobRequest(BaseModel):
     mode: Literal["workflow", "benchmark"] = "workflow"
     manual_patch_json: dict[str, Any] | str | None = None
     run_immediately: bool = False
+
+    @field_validator("manual_patch_json")
+    @classmethod
+    def _validate_manual_patch_size(
+        cls,
+        value: dict[str, Any] | str | None,
+    ) -> dict[str, Any] | str | None:
+        if isinstance(value, str) and len(value.encode("utf-8")) > MAX_MANUAL_PATCH_BYTES:
+            raise ValueError(f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes")
+        return value
 
 
 class JobSummaryResponse(BaseModel):

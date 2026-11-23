@@ -16,16 +16,16 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from jsonschema import Draft202012Validator
-
 from parser_repair.core.cas import CASStore
 from parser_repair.core.schemas import (
     SchemaRegistry,
+    StrictDraft202012Validator,
     build_rfc3339_format_checker,
     canonical_json_bytes,
     sha256_hex,
@@ -34,6 +34,17 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import C5_REASON_CODES, ReasonCode, WorkbenchError
+
+MAX_JSON_NESTING_DEPTH: int = 32
+MAX_EXPANDED_GROK_CHARS: int = 8192
+MAX_GROK_EXPANSIONS: int = 512
+_HIGH_REPEAT_BOUND: int = 8
+
+PROTECTED_DELETE_METADATA_KEYS: tuple[str, ...] = (
+    "if",
+    "on_failure",
+    "ignore_failure",
+)
 
 PRESERVED_METADATA_KEYS: tuple[str, ...] = (
     "if",
@@ -222,7 +233,7 @@ class C5LintResult:
 
 def sanitize_unknown_key(key: str) -> str:
     """Hash an untrusted/unknown key into `<unknown:8hex>` so zero raw text leaks."""
-    return f"<unknown:{sha256_hex(key.encode('utf-8'))[:8]}>"
+    return f"<unknown:{sha256_hex(key.encode('utf-8', errors='surrogatepass'))[:8]}>"
 
 
 def _sanitize_segment(seg: str, *, allow_banned_proc: set[str] | None = None) -> str:
@@ -347,6 +358,38 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"Non-standard JSON constant rejected: {token}")
 
 
+def _parse_finite_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError("Non-finite JSON float rejected")
+    return val
+
+
+def _exceeds_json_nesting_depth(text: str, max_depth: int = MAX_JSON_NESTING_DEPTH) -> bool:
+    """Iterative O(N) JSON nesting depth check preventing RecursionError crashes."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in ("}", "]"):
+            depth = max(0, depth - 1)
+    return False
+
+
 def _no_duplicate_keys_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in pairs:
@@ -416,6 +459,14 @@ def _escape_char_set(ch: str) -> frozenset[int]:
     return frozenset({code if code < 128 else 128})
 
 
+class _RegexParseError(Exception):
+    """Raised when `_RegexParser` encounters invalid or disallowed regex syntax."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__(tag)
+        self.tag = tag
+
+
 class _RegexParser:
     """Lightweight recursive-descent regex AST parser for static ReDoS analysis."""
 
@@ -427,6 +478,8 @@ class _RegexParser:
 
     def parse(self) -> _GroupNode:
         branches = self._parse_alternation(depth=0)
+        if self.pos != self.length:
+            raise _RegexParseError("invalid_regex_syntax")
         return _GroupNode(branches=branches, depth=0)
 
     def _peek(self) -> str | None:
@@ -463,7 +516,7 @@ class _RegexParser:
         if ch == "\\":
             self.pos += 1
             if self.pos >= self.length:
-                return _AnchorNode()
+                raise _RegexParseError("invalid_regex_syntax")
             esc = self.pattern[self.pos]
             self.pos += 1
             if esc in ("b", "B", "A", "Z"):
@@ -474,9 +527,10 @@ class _RegexParser:
                     self.pos += 2
                     val = int(hex_part, 16)
                     return _CharSetNode(frozenset({val if val < 128 else 128}))
-            if esc.isdigit():
-                # Backreference matches arbitrary subset of chars
-                return _CharSetNode(_ALL_CHARS)
+            if esc in "123456789":
+                raise _RegexParseError("backreference_forbidden")
+            if esc in ("k", "g") and self._peek() == "<":
+                raise _RegexParseError("backreference_forbidden")
             return _CharSetNode(_escape_char_set(esc))
 
         if ch == "[":
@@ -487,16 +541,19 @@ class _RegexParser:
             new_depth = depth + 1
             if new_depth > self.max_group_depth:
                 self.max_group_depth = new_depth
-            # Skip group prefix: (?:, (?P<name>, (?<name>, (?=, (?!, (?<=, (?<!, (?#...), (?imsx:
+            if new_depth > 32:
+                raise _RegexParseError("group_nesting_depth_ge_8")
+            # Allow strictly non-capturing, named, and lookaround groups; reject inline flags,
+            # comments, backreferences, and recursive/conditional group constructs.
             if self._peek() == "?":
                 self.pos += 1
                 nxt = self._peek()
-                if nxt == "#":
-                    while self.pos < self.length and self.pattern[self.pos] != ")":
-                        self.pos += 1
-                    if self._peek() == ")":
-                        self.pos += 1
-                    return _AnchorNode()
+                if nxt is None:
+                    raise _RegexParseError("invalid_regex_syntax")
+                if nxt in ("i", "m", "s", "x", "a", "u", "L", "-", "#"):
+                    raise _RegexParseError("inline_flags_forbidden")
+                if nxt in ("R", "&", "(") or nxt.isdigit():
+                    raise _RegexParseError("recursive_regex_forbidden")
                 if nxt in (":", "=", "!"):
                     self.pos += 1
                 elif nxt == "<":
@@ -506,24 +563,29 @@ class _RegexParser:
                     else:
                         while self.pos < self.length and self.pattern[self.pos] != ">":
                             self.pos += 1
-                        if self._peek() == ">":
-                            self.pos += 1
+                        if self._peek() != ">":
+                            raise _RegexParseError("invalid_regex_syntax")
+                        self.pos += 1
                 elif nxt == "P":
                     self.pos += 1
-                    if self._peek() == "<":
-                        while self.pos < self.length and self.pattern[self.pos] != ">":
-                            self.pos += 1
-                        if self._peek() == ">":
-                            self.pos += 1
+                    p_nxt = self._peek()
+                    if p_nxt == "=":
+                        raise _RegexParseError("backreference_forbidden")
+                    if p_nxt == ">":
+                        raise _RegexParseError("recursive_regex_forbidden")
+                    if p_nxt != "<":
+                        raise _RegexParseError("invalid_regex_syntax")
+                    while self.pos < self.length and self.pattern[self.pos] != ">":
+                        self.pos += 1
+                    if self._peek() != ">":
+                        raise _RegexParseError("invalid_regex_syntax")
+                    self.pos += 1
                 else:
-                    # Inline flags like (?i) or (?i:...)
-                    while self.pos < self.length and self.pattern[self.pos] not in (":", ")"):
-                        self.pos += 1
-                    if self._peek() == ":":
-                        self.pos += 1
+                    raise _RegexParseError("unsupported_regex_group")
             branches = self._parse_alternation(depth=new_depth)
-            if self._peek() == ")":
-                self.pos += 1
+            if self._peek() != ")":
+                raise _RegexParseError("invalid_regex_syntax")
+            self.pos += 1
             return _GroupNode(branches=branches, depth=new_depth)
 
         if ch == ".":
@@ -546,11 +608,13 @@ class _RegexParser:
             self.pos += 1
         chars: set[int] = set()
         first = True
+        closed = False
         prev_single: int | None = None
         while self.pos < self.length:
             ch = self.pattern[self.pos]
             if ch == "]" and not first:
                 self.pos += 1
+                closed = True
                 break
             first = False
             if ch == "\\" and self.pos + 1 < self.length:
@@ -592,6 +656,8 @@ class _RegexParser:
             chars.add(code)
             prev_single = code if code < 128 else None
 
+        if not closed:
+            raise _RegexParseError("invalid_regex_syntax")
         result = (_ALL_CHARS - frozenset(chars)) if negated else frozenset(chars)
         return _CharSetNode(result)
 
@@ -710,31 +776,145 @@ def _has_overlapping_alternation(node: _RegexNode) -> bool:
     return False
 
 
+def _all_chars(node: _RegexNode) -> frozenset[int]:
+    if isinstance(node, _AnchorNode):
+        return frozenset()
+    if isinstance(node, _CharSetNode):
+        return node.chars
+    if isinstance(node, _QuantNode):
+        return _all_chars(node.inner)
+    if isinstance(node, _GroupNode):
+        acc: set[int] = set()
+        for branch in node.branches:
+            for item in branch:
+                acc.update(_all_chars(item))
+        return frozenset(acc)
+    return frozenset()
+
+
+def _ends_with_unbounded_quant_chars(node: _RegexNode) -> frozenset[int]:
+    """Return last-char union of any unbounded quantifier reachable at the right edge of `node`."""
+    if isinstance(node, _QuantNode):
+        if node.max_rep is None:
+            return _last_chars(node.inner)
+        return _ends_with_unbounded_quant_chars(node.inner)
+    if isinstance(node, _GroupNode):
+        acc: set[int] = set()
+        for branch in node.branches:
+            for item in reversed(branch):
+                acc.update(_ends_with_unbounded_quant_chars(item))
+                if not _is_nullable(item):
+                    break
+        return frozenset(acc)
+    return frozenset()
+
+
+def _starts_with_unbounded_quant_chars(node: _RegexNode) -> frozenset[int]:
+    """Return first-char union of any unbounded quantifier reachable at the left edge of `node`."""
+    if isinstance(node, _QuantNode):
+        if node.max_rep is None:
+            return _first_chars(node.inner)
+        return _starts_with_unbounded_quant_chars(node.inner)
+    if isinstance(node, _GroupNode):
+        acc: set[int] = set()
+        for branch in node.branches:
+            for item in branch:
+                acc.update(_starts_with_unbounded_quant_chars(item))
+                if not _is_nullable(item):
+                    break
+        return frozenset(acc)
+    return frozenset()
+
+
+def _unbounded_body_chars(node: _RegexNode) -> frozenset[int]:
+    """If `node` is (or unwraps single-branch group to) an unbounded quantifier, return its char set."""
+    cur: _RegexNode = node
+    while isinstance(cur, _GroupNode) and len(cur.branches) == 1 and len(cur.branches[0]) == 1:
+        cur = cur.branches[0][0]
+    if isinstance(cur, _QuantNode) and cur.max_rep is None:
+        return _all_chars(cur.inner)
+    return frozenset()
+
+
+def _check_inner_under_high_repeat(node: _RegexNode, follow_chars: frozenset[int]) -> str | None:
+    """Detect nested unbounded, variable bounded, or optional-overlap quantifiers inside a repeat."""
+    if isinstance(node, _QuantNode):
+        if node.max_rep is None:
+            return "nested_unbounded_quantifiers"
+        if node.min_rep < node.max_rep and (
+            (_last_chars(node) & follow_chars) or (_first_chars(node) & follow_chars)
+        ):
+            return "nested_unbounded_quantifiers"
+        inner_follow = follow_chars | _first_chars(node.inner) if node.max_rep >= 2 else follow_chars
+        return _check_inner_under_high_repeat(node.inner, inner_follow)
+
+    if isinstance(node, _GroupNode):
+        for branch in node.branches:
+            cur_follow = follow_chars
+            for item in reversed(branch):
+                sub = _check_inner_under_high_repeat(item, cur_follow)
+                if sub is not None:
+                    return sub
+                if _is_nullable(item):
+                    cur_follow = cur_follow | _first_chars(item)
+                else:
+                    cur_follow = _first_chars(item)
+    return None
+
+
 def _analyze_ast_redos(node: _RegexNode) -> str | None:
     """Return static ReDoS violation kind or None if clean."""
     if isinstance(node, _QuantNode):
-        if node.max_rep is None:
+        is_high_repeat = node.max_rep is None or node.max_rep >= _HIGH_REPEAT_BOUND
+        if is_high_repeat:
             if _contains_unbounded_quant(node.inner):
                 return "nested_unbounded_quantifiers"
             if _has_overlapping_alternation(node.inner):
                 return "overlapping_alternation_under_unbounded_quantifier"
+            inner_err = _check_inner_under_high_repeat(node.inner, _first_chars(node.inner))
+            if inner_err is not None:
+                return inner_err
         return _analyze_ast_redos(node.inner)
 
     if isinstance(node, _GroupNode):
         for branch in node.branches:
-            # Check adjacent overlapping unbounded quantifiers (even across nullable nodes)
+            # 1. Adjacent overlapping unbounded quantifiers (unwrapping groups & crossing nullable nodes)
             for i, left in enumerate(branch):
-                if not (isinstance(left, _QuantNode) and left.max_rep is None):
+                left_tail = _ends_with_unbounded_quant_chars(left)
+                if not left_tail:
                     continue
-                left_tail = _last_chars(left)
                 for j in range(i + 1, len(branch)):
                     right = branch[j]
-                    if isinstance(right, _QuantNode) and right.max_rep is None:
-                        right_head = _first_chars(right)
-                        if left_tail & right_head:
-                            return "adjacent_overlapping_unbounded_quantifiers"
+                    right_head = _starts_with_unbounded_quant_chars(right)
+                    if right_head and (left_tail & right_head):
+                        return "adjacent_overlapping_unbounded_quantifiers"
                     if not _is_nullable(right):
                         break
+
+            # 2. Chained polynomial overlapping unbounded quantifiers across subsumed separators
+            #    (e.g., 5x `%{GREEDYDATA}X` -> `(?:.*)X(?:.*)X(?:.*)X(?:.*)X(?:.*)X`).
+            chain_len = 0
+            active_chars: frozenset[int] = frozenset()
+            for item in branch:
+                ub_chars = _unbounded_body_chars(item)
+                if ub_chars:
+                    if chain_len == 0:
+                        chain_len = 1
+                        active_chars = ub_chars
+                    elif active_chars & ub_chars:
+                        chain_len += 1
+                        active_chars = active_chars | ub_chars
+                        if chain_len >= 3:
+                            return "adjacent_overlapping_unbounded_quantifiers"
+                    else:
+                        chain_len = 1
+                        active_chars = ub_chars
+                elif chain_len > 0:
+                    item_chars = _all_chars(item)
+                    if item_chars and not item_chars.issubset(active_chars):
+                        chain_len = 0
+                        active_chars = frozenset()
+
             for item in branch:
                 sub = _analyze_ast_redos(item)
                 if sub is not None:
@@ -794,18 +974,87 @@ def _check_static_regex(pattern: str, *, check_depth: bool = True) -> str | None
         return "invalid_regex_syntax"
 
     parser = _RegexParser(py_pattern)
-    ast_root = parser.parse()
+    try:
+        ast_root = parser.parse()
+    except _RegexParseError as exc:
+        return exc.tag
     if check_depth and parser.max_group_depth >= 8:
         return "group_nesting_depth_ge_8"
 
     return _analyze_ast_redos(ast_root)
 
 
+def _check_gsub_replacement(pattern: str, replacement: str) -> bool:
+    """Return True if `replacement` has valid Python `re.sub` escape and backreference syntax."""
+    py_pattern = _normalize_oniguruma_for_python(pattern)
+    try:
+        compiled = re.compile(py_pattern)
+    except re.error:
+        return True  # Pattern syntax is reported separately by _check_static_regex.
+
+    n_groups = compiled.groups
+    group_names = compiled.groupindex
+    i = 0
+    length = len(replacement)
+    while i < length:
+        if replacement[i] != "\\":
+            i += 1
+            continue
+        if i + 1 >= length:
+            return False
+        nxt = replacement[i + 1]
+        if nxt in ("\\", "a", "b", "f", "n", "r", "t", "v"):
+            i += 2
+            continue
+        if nxt == "g":
+            if i + 2 >= length or replacement[i + 2] != "<":
+                return False
+            end_idx = replacement.find(">", i + 3)
+            if end_idx == -1:
+                return False
+            ref = replacement[i + 3 : end_idx]
+            if not ref:
+                return False
+            if ref.isdigit():
+                if int(ref) > n_groups:
+                    return False
+            elif ref not in group_names:
+                return False
+            i = end_idx + 1
+            continue
+        if nxt.isdigit():
+            # Octal 3-digit escape starting with 0..3 or single \0 -> literal char
+            if (
+                nxt in "0123"
+                and i + 3 < length
+                and replacement[i + 2] in "01234567"
+                and replacement[i + 3] in "01234567"
+            ):
+                i += 4
+                continue
+            if nxt == "0":
+                i += 2
+                continue
+            # 1 or 2 digit numbered group reference (\1..\99)
+            end_d = i + 2
+            if end_d < length and replacement[end_d].isdigit():
+                end_d += 1
+            grp_num = int(replacement[i + 1 : end_d])
+            if grp_num > n_groups:
+                return False
+            i = end_d
+            continue
+        if nxt.isascii() and nxt.isalpha():
+            return False
+        i += 2
+    return True
+
+
 def _check_grok_definitions_and_expand(
     pattern: str,
     pattern_definitions: dict[str, str],
 ) -> tuple[str | None, str | None]:
-    """Check `grok.pattern_definitions` cycles/depth and expand `pattern` for regex checks.
+    """Check `grok.pattern_definitions` cycles/depth/size and expand `pattern` for regex checks.
 
     Returns `(expanded_pattern_or_None, redos_error_or_None)`.
     """
@@ -840,22 +1089,40 @@ def _check_grok_definitions_and_expand(
         if err is not None:
             return (None, err)
 
-    # 2. Expand pattern safely
+    # 2. Expand pattern safely with incremental billion-laughs size & step caps
+    expansion_calls = 0
+    total_work_chars = len(pattern)
+
     def _expand(expr: str, stack: tuple[str, ...]) -> str:
+        nonlocal expansion_calls, total_work_chars
         if len(stack) >= 8:
             raise ValueError("grok_definition_cycle")
+        if len(expr) > MAX_EXPANDED_GROK_CHARS:
+            raise ValueError("grok_expansion_oversize")
 
         def _rep(match: re.Match[str]) -> str:
+            nonlocal expansion_calls, total_work_chars
+            expansion_calls += 1
+            if expansion_calls > MAX_GROK_EXPANSIONS:
+                raise ValueError("grok_expansion_oversize")
             macro_name = match.group("macro")
             if macro_name in stack:
                 raise ValueError("grok_definition_cycle")
             if macro_name in macros:
                 inner = _expand(macros[macro_name], (*stack, macro_name))
-                return f"(?:{inner})"
-            # Unknown vendor macro: treat as safe single non-empty token
-            return r"(?:\S+)"
+                wrapped = f"(?:{inner})"
+            else:
+                # Unknown vendor macro: treat as safe single non-empty token
+                wrapped = r"(?:\S+)"
+            total_work_chars += len(wrapped)
+            if total_work_chars > MAX_EXPANDED_GROK_CHARS * 2:
+                raise ValueError("grok_expansion_oversize")
+            return wrapped
 
-        return _GROK_TOKEN_RE.sub(_rep, expr)
+        expanded = _GROK_TOKEN_RE.sub(_rep, expr)
+        if len(expanded) > MAX_EXPANDED_GROK_CHARS:
+            raise ValueError("grok_expansion_oversize")
+        return expanded
 
     try:
         expanded = _expand(pattern, ())
@@ -927,6 +1194,16 @@ def _check_separator_safe(sep: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _processor_protected_delete_keys(proc: Any) -> tuple[str, ...]:
+    """Return any guardrail metadata keys (`if`, `on_failure`, `ignore_failure`) on a processor."""
+    if not isinstance(proc, dict) or not proc:
+        return ()
+    params = next(iter(proc.values()))
+    if not isinstance(params, dict):
+        return ()
+    return tuple(k for k in PROTECTED_DELETE_METADATA_KEYS if k in params)
+
+
 def apply_patch_preserving_metadata(
     base_pipeline: dict[str, Any],
     ops: list[dict[str, Any]],
@@ -949,6 +1226,13 @@ def apply_patch_preserving_metadata(
         if op_kind == "insert":
             processors.insert(idx, copy.deepcopy(op["processor"]))
         elif op_kind == "delete":
+            protected = _processor_protected_delete_keys(processors[idx])
+            if protected:
+                raise WorkbenchError(
+                    ReasonCode.SCRIPT_OR_CONDITION if "if" in protected else ReasonCode.BAD_POINTER,
+                    "Cannot delete processor carrying protected guardrail metadata",
+                    http_status=422,
+                )
             processors.pop(idx)
         elif op_kind == "replace":
             orig_proc = processors[idx]
@@ -969,6 +1253,13 @@ def apply_patch_preserving_metadata(
                 f"Unsupported patch op: {op_kind}",
                 http_status=422,
             )
+
+    if len(processors) == 0:
+        raise WorkbenchError(
+            ReasonCode.BAD_POINTER,
+            "Patch cannot leave target pipeline with zero processors",
+            http_status=422,
+        )
 
     return patched
 
@@ -1150,14 +1441,26 @@ def lint_raw_reply(
             ]
         )
 
-    # Check #3: strict JSON object parsing (reject NaN/Infinity and duplicate keys)
+    # Check #3: strict JSON object parsing (reject deep nesting, NaN/Infinity/1e400 & duplicate keys)
+    if _exceeds_json_nesting_depth(raw_text, MAX_JSON_NESTING_DEPTH):
+        return _reject(
+            [
+                {
+                    "code": ReasonCode.NOT_JSON.value,
+                    "path": "",
+                    "detail": "Raw reply exceeds maximum allowed JSON nesting depth.",
+                }
+            ]
+        )
+
     try:
         parsed = json.loads(
             raw_text,
             parse_constant=_reject_json_constant,
+            parse_float=_parse_finite_float,
             object_pairs_hook=_no_duplicate_keys_hook,
         )
-    except ValueError:
+    except (ValueError, RecursionError):
         return _reject(
             [
                 {
@@ -1425,7 +1728,7 @@ def lint_raw_reply(
         for f in findings
     )
     if not has_5_to_7:
-        validator = Draft202012Validator(
+        validator = StrictDraft202012Validator(
             schemas.get_schema("PatchProposal v1"),
             format_checker=build_rfc3339_format_checker(),
         )
@@ -1574,7 +1877,7 @@ def lint_raw_reply(
                             )
                             continue
                         if expanded_def is not None:
-                            r_err = _check_static_regex(expanded_def, check_depth=False)
+                            r_err = _check_static_regex(expanded_def, check_depth=True)
                             if r_err is not None:
                                 findings.append(
                                     {
@@ -1639,7 +1942,7 @@ def lint_raw_reply(
                                 )
                                 continue
                             if expanded_pat is not None:
-                                r_err = _check_static_regex(expanded_pat, check_depth=False)
+                                r_err = _check_static_regex(expanded_pat, check_depth=True)
                                 if r_err is not None:
                                     findings.append(
                                         {
@@ -1661,6 +1964,7 @@ def lint_raw_reply(
 
                 elif ptype_s == "gsub":
                     gpat = pparams.get("pattern")
+                    grep = pparams.get("replacement")
                     if isinstance(gpat, str):
                         r_err = _check_static_regex(gpat, check_depth=True)
                         if r_err is not None:
@@ -1672,6 +1976,17 @@ def lint_raw_reply(
                                         allow_banned_proc=banned_procs,
                                     ),
                                     "detail": f"Static regex ReDoS check failed ({r_err}).",
+                                }
+                            )
+                        elif isinstance(grep, str) and not _check_gsub_replacement(gpat, grep):
+                            findings.append(
+                                {
+                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                    "path": _format_path(
+                                        ["ops", str(op_idx), "processor", "gsub", "replacement"],
+                                        allow_banned_proc=banned_procs,
+                                    ),
+                                    "detail": "Invalid gsub replacement escape or backreference.",
                                 }
                             )
 
@@ -1757,6 +2072,28 @@ def lint_raw_reply(
                 )
                 continue
 
+            if op_kind == "delete" and isinstance(base_procs, list):
+                protected = _processor_protected_delete_keys(base_procs[idx])
+                if protected:
+                    findings.append(
+                        {
+                            "code": (
+                                ReasonCode.SCRIPT_OR_CONDITION.value
+                                if "if" in protected
+                                else ReasonCode.BAD_POINTER.value
+                            ),
+                            "path": _format_path(
+                                ["ops", str(op_idx), "pointer"],
+                                allow_banned_proc=banned_procs,
+                            ),
+                            "detail": (
+                                "Cannot delete processor carrying protected guardrail metadata "
+                                "(if/on_failure/ignore_failure)."
+                            ),
+                        }
+                    )
+                    continue
+
             target_key = (pname, ptr)
             if target_key in seen_targets:
                 findings.append(
@@ -1770,8 +2107,9 @@ def lint_raw_reply(
             seen_targets.add(target_key)
             per_pipeline_ops.setdefault(pname, []).append((op_idx, op_kind, idx))
 
-        # Strictly descending multi-op index ordering when insert or delete is present
-        for _pname, pipe_entries in per_pipeline_ops.items():
+        # Strictly descending multi-op index ordering when insert or delete is present,
+        # and prohibit patches that leave a pipeline with zero processors.
+        for pname_check, pipe_entries in per_pipeline_ops.items():
             if len(pipe_entries) > 1 and any(
                 entry_op in ("insert", "delete") for _, entry_op, _ in pipe_entries
             ):
@@ -1792,6 +2130,23 @@ def lint_raw_reply(
                                 ),
                             }
                         )
+            orig_procs = base_pipelines[pname_check].get("processors", [])
+            orig_count = len(orig_procs) if isinstance(orig_procs, list) else 0
+            net_delta = sum(1 for _, op_k, _ in pipe_entries if op_k == "insert") - sum(
+                1 for _, op_k, _ in pipe_entries if op_k == "delete"
+            )
+            if orig_count + net_delta <= 0:
+                last_op_idx = pipe_entries[-1][0]
+                findings.append(
+                    {
+                        "code": ReasonCode.BAD_POINTER.value,
+                        "path": _format_path(
+                            ["ops", str(last_op_idx), "pointer"],
+                            allow_banned_proc=banned_procs,
+                        ),
+                        "detail": "Patch would leave target pipeline with zero processors.",
+                    }
+                )
 
     if findings:
         return _reject(findings)

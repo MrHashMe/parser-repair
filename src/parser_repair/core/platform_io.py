@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import TracebackType
 
 from parser_repair.errors import ReasonCode, WorkbenchError
@@ -174,6 +174,130 @@ def to_posix_relpath(path: Path, root: Path) -> str:
     return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
 
 
+def _is_junction_or_symlink(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return False
+    return False
+
+
+def resolve_contained_dir(
+    target: Path | str | None,
+    *,
+    default_dir: Path,
+    allowed_root: Path | None = None,
+    label: str = "target_dir",
+) -> Path:
+    """Resolve `target` with strict UNC/NUL/ADS blocking and optional `allowed_root` containment.
+
+    When `allowed_root` is provided (ALWAYS on HTTP API routes), `target` is treated strictly as
+    a relative subdirectory inside `allowed_root`, rejecting absolute paths, drive letters (`:`),
+    UNC (`\\\\`/`//`), `..`, symlinks/junctions, and NUL bytes with HTTP 422 (`SCHEMA_VIOLATION`).
+    """
+    if target is None:
+        return default_dir
+
+    raw = str(target)
+    if not raw or not raw.strip():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} must not be empty",
+            http_status=422,
+        )
+    if "\x00" in raw:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} must not contain NUL bytes",
+            http_status=422,
+        )
+    if raw.startswith(("\\\\", "//")):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} must not be a UNC path",
+            http_status=422,
+        )
+
+    if allowed_root is None:
+        # Direct local call (e.g. CLI/tests): allow absolute paths, still block ADS `:` outside drive.
+        tail_after_drive = raw[2:] if (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":") else raw
+        if ":" in tail_after_drive:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"{label} must not contain alternate data stream syntax",
+                http_status=422,
+            )
+        return Path(raw)
+
+    # Strict containment mode: client path MUST be a clean relative subdirectory inside allowed_root.
+    if ":" in raw or raw.startswith(("/", "\\")):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} must be a relative subdirectory inside allowed root",
+            http_status=422,
+        )
+    if PurePosixPath(raw).is_absolute() or PureWindowsPath(raw).is_absolute() or Path(raw).is_absolute():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} must not be an absolute path",
+            http_status=422,
+        )
+
+    parts = raw.replace("\\", "/").split("/")
+    if any(seg in ("", ".", "..") for seg in parts):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} contains unsafe path segments",
+            http_status=422,
+        )
+
+    root_resolved = Path(allowed_root).resolve()
+    cur = root_resolved
+    for seg in parts:
+        cur = cur / seg
+        if _is_junction_or_symlink(cur):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"{label} must not traverse a symlink or junction",
+                http_status=422,
+            )
+        if cur.exists():
+            try:
+                if not cur.resolve().is_relative_to(root_resolved):
+                    raise WorkbenchError(
+                        ReasonCode.SCHEMA_VIOLATION,
+                        f"{label} escapes allowed root directory",
+                        http_status=422,
+                    )
+            except OSError as exc:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"Invalid {label} path",
+                    http_status=422,
+                ) from exc
+
+    try:
+        resolved = cur.resolve()
+    except OSError as exc:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Invalid {label} path",
+            http_status=422,
+        ) from exc
+
+    if not resolved.is_relative_to(root_resolved):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"{label} escapes allowed root directory",
+            http_status=422,
+        )
+    return resolved
+
+
 def run_regex_with_timeout(
     pattern: str,
     probes: list[str],
@@ -324,6 +448,7 @@ __all__ = [
     "check_secret_file_permissions",
     "durable_fsync",
     "make_writable_for_cleanup",
+    "resolve_contained_dir",
     "run_regex_with_timeout",
     "sample_host_memory",
     "set_readonly_0444",
