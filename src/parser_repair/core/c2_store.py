@@ -45,7 +45,15 @@ _SYSLOG_SHORT_TS_RE: re.Pattern[str] = re.compile(
 _ISO8601_TS_RE: re.Pattern[str] = re.compile(
     r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b"
 )
-_PORT_TOKEN_RE: re.Pattern[str] = re.compile(r"(?<=[/:=])(\d{4,5})\b")
+_PORT_TOKEN_RE: re.Pattern[str] = re.compile(
+    r"(?P<prefix>"
+    r"(?:\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+    r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)[/:])"
+    r"|(?:\][/:])"
+    r"|(?:\b[A-Za-z0-9_.-]*port\"?\s*[=:]\s*[\"']?)"
+    r")(?P<port>\d{4,5})\b(?!-\d{2}-\d{2}|/\d{2}/\d{2})",
+    re.IGNORECASE,
+)
 _RFC5737_PREFIXES: tuple[str, ...] = ("192.0.2", "198.51.100", "203.0.113")
 
 _MIN_HELDOUT_LINES: int = 3
@@ -284,21 +292,43 @@ def _rewrite_expected_values(
     obj: Any,
     str_map: dict[str, str],
     int_map: dict[int, int],
+    *,
+    exact_str_map: dict[str, str] | None = None,
 ) -> Any:
-    """Apply consistent non-structural token substitutions inside an `expected` dict."""
+    """Apply consistent non-structural token substitutions inside an `expected` dict.
+
+    Port replacements (`exact_str_map`, digit-only keys, and `int_map`) are strictly
+    limited to exact equality (`obj == old_s` or exact `int` match) so unrelated
+    identifiers such as `network.connection_id: "401201"` are never substring-corrupted.
+    """
     if isinstance(obj, dict):
         return {
-            k: _rewrite_expected_values(v, str_map, int_map) for k, v in obj.items()
+            k: _rewrite_expected_values(v, str_map, int_map, exact_str_map=exact_str_map)
+            for k, v in obj.items()
         }
     if isinstance(obj, list):
-        return [_rewrite_expected_values(item, str_map, int_map) for item in obj]
+        return [
+            _rewrite_expected_values(item, str_map, int_map, exact_str_map=exact_str_map)
+            for item in obj
+        ]
     if isinstance(obj, str):
+        if exact_str_map and obj in exact_str_map:
+            return exact_str_map[obj]
         if obj in str_map:
             return str_map[obj]
         updated = obj
-        for old_s, new_s in str_map.items():
-            if old_s and old_s in updated:
-                updated = updated.replace(old_s, new_s)
+        for old_s, new_s in sorted(str_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+            if not old_s or old_s.isdigit():
+                continue
+            if old_s in updated:
+                if _IPV4_RE.fullmatch(old_s):
+                    updated = re.sub(
+                        rf"(?<![0-9.]){re.escape(old_s)}(?![0-9.])",
+                        new_s,
+                        updated,
+                    )
+                else:
+                    updated = updated.replace(old_s, new_s)
         return updated
     if isinstance(obj, int) and not isinstance(obj, bool):
         return int_map.get(obj, obj)
@@ -391,6 +421,7 @@ def generate_seeded_variants(
         orig_dev = str(base.get("device") or "variant-device")
 
         str_map: dict[str, str] = {}
+        port_str_map: dict[str, str] = {}
         int_map: dict[int, int] = {}
 
         # 1. Substitute timestamps deterministically
@@ -411,16 +442,16 @@ def generate_seeded_variants(
                 candidate_ip = f"{prefix}.{octet}"
             str_map[old_ip] = candidate_ip
 
-        # 3. Substitute ephemeral ports (1024..65535)
+        # 3. Substitute ephemeral ports (1024..65535) in port-context positions only
         for port_match in _PORT_TOKEN_RE.finditer(orig_msg):
-            raw_port = port_match.group(1)
+            raw_port = port_match.group("port")
             port_num = int(raw_port)
             if 1024 <= port_num <= 65535 and port_num not in int_map:
                 new_port = rng.randint(1024, 65535)
                 while new_port == port_num or new_port in int_map.values():
                     new_port = rng.randint(1024, 65535)
                 int_map[port_num] = new_port
-                str_map[raw_port] = str(new_port)
+                port_str_map[raw_port] = str(new_port)
 
         # Apply IP and port substitutions deterministically to message
         def _replace_ip(m: re.Match[str], mapping: dict[str, str] = str_map) -> str:
@@ -428,8 +459,9 @@ def generate_seeded_variants(
 
         new_msg = _IPV4_RE.sub(_replace_ip, new_msg)
 
-        def _replace_port(m: re.Match[str], mapping: dict[str, str] = str_map) -> str:
-            return mapping.get(m.group(1), m.group(1))
+        def _replace_port(m: re.Match[str], mapping: dict[str, str] = port_str_map) -> str:
+            raw_p = m.group("port")
+            return f"{m.group('prefix')}{mapping.get(raw_p, raw_p)}"
 
         new_msg = _PORT_TOKEN_RE.sub(_replace_port, new_msg)
 
@@ -438,7 +470,12 @@ def generate_seeded_variants(
             suffix_port = rng.randint(1024, 65535)
             new_msg = f"{new_msg} variant_ephemeral={suffix_port}"
 
-        new_exp = _rewrite_expected_values(orig_exp, str_map, int_map)
+        new_exp = _rewrite_expected_values(
+            orig_exp,
+            str_map,
+            int_map,
+            exact_str_map=port_str_map,
+        )
         if "message" in new_exp:
             new_exp["message"] = new_msg
 

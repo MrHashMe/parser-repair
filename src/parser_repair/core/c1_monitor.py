@@ -38,6 +38,19 @@ _RFC3339_RE: re.Pattern[str] = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
 )
 _HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
+_DEFAULT_CRITICAL_FIELDS: frozenset[str] = frozenset(
+    {
+        "event.code",
+        "event.action",
+        "event.outcome",
+        "source.ip",
+        "source.port",
+        "destination.ip",
+        "destination.port",
+        "network.transport",
+        "user.name",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -456,6 +469,20 @@ def scan_batch(
                         oracle_value_mismatch = True
                         event_failed = True
                         break
+                if exp_flat and not oracle_value_mismatch:
+                    crit_guard = set(critical_fields) | _DEFAULT_CRITICAL_FIELDS
+                    for act_key in act_flat:
+                        if (
+                            act_key != "message"
+                            and act_key not in exp_flat
+                            and (
+                                act_key in crit_guard
+                                or any(act_key.startswith(f"{cf}.") for cf in crit_guard)
+                            )
+                        ):
+                            oracle_value_mismatch = True
+                            event_failed = True
+                            break
 
             if oracle_free_bad or oracle_value_mismatch:
                 grp["oracle_free_violation_count"] += 1

@@ -57,6 +57,57 @@ def _pointer_index(pointer: str) -> int:
         return 0
 
 
+def _build_kv_char_class(existing_pattern: str, extra_delim: str) -> str:
+    """Build a safe single regex character class `[...]` combining `existing_pattern` and `extra_delim`.
+
+    Escapes `\\`, `]`, `[`, `^`, and `&` inside the character class and places any literal
+    `-` strictly at the end so accidental ranges (e.g. `[ -;]` spanning `0x20..0x3B`) can
+    never be formed.
+    """
+    inner = existing_pattern
+    if len(inner) >= 2 and inner.startswith("[") and inner.endswith("]"):
+        inner = inner[1:-1]
+
+    raw_tokens: list[str] = []
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and i + 1 < len(inner):
+            nxt = inner[i + 1]
+            if nxt in ("\\", "]", "[", "-", "^", "|", ".", "*", "+", "?", "(", ")", "{", "}", " ", "\t", "&"):
+                raw_tokens.append(nxt)
+            else:
+                raw_tokens.append(inner[i : i + 2])
+            i += 2
+        else:
+            raw_tokens.append(ch)
+            i += 1
+    raw_tokens.append(extra_delim)
+
+    has_dash = False
+    ordered_tokens: list[str] = []
+    seen: set[str] = set()
+    for tok in raw_tokens:
+        if tok == "-":
+            has_dash = True
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            ordered_tokens.append(tok)
+
+    rendered: list[str] = []
+    for tok in ordered_tokens:
+        if len(tok) == 2 and tok.startswith("\\"):
+            rendered.append(tok)
+        elif tok in ("\\", "]", "[", "^", "&"):
+            rendered.append("\\" + tok)
+        else:
+            rendered.append(tok)
+    if has_dash:
+        rendered.append("-")
+    return "[" + "".join(rendered) + "]"
+
+
 def _strip_metadata(proc: dict[str, Any]) -> dict[str, Any]:
     """Return a deep copy of a single-key processor with preserved metadata keys stripped."""
     cleaned = copy.deepcopy(proc)
@@ -350,12 +401,11 @@ def _generate_single_ops(
             cur_split = str(params.get("field_split", " "))
             kv_field = str(params.get("field", "message"))
             kv_sample = str(exp0.get(kv_field, msg0))
-            base_chars = cur_split.strip("[]")
             for delim in (";", "|", ",", "\t", " "):
                 if delim in kv_sample and delim not in cur_split:
                     # Single character class preserves legacy delimiter for G1!
                     cand_class = copy.deepcopy(params)
-                    cand_class["field_split"] = f"[{base_chars}{delim}]"
+                    cand_class["field_split"] = _build_kv_char_class(cur_split, delim)
                     _emit(
                         {
                             "op": "replace",
@@ -365,7 +415,7 @@ def _generate_single_ops(
                         }
                     )
                     cand_plain = copy.deepcopy(params)
-                    cand_plain["field_split"] = delim
+                    cand_plain["field_split"] = re.escape(delim)
                     _emit(
                         {
                             "op": "replace",
@@ -376,11 +426,10 @@ def _generate_single_ops(
                     )
 
             cur_vsplit = str(params.get("value_split", "="))
-            vbase = cur_vsplit.strip("[]")
             for vdelim in ("=", ":"):
                 if vdelim in kv_sample and vdelim not in cur_vsplit:
                     cand_v = copy.deepcopy(params)
-                    cand_v["value_split"] = f"[{vbase}{vdelim}]"
+                    cand_v["value_split"] = _build_kv_char_class(cur_vsplit, vdelim)
                     _emit(
                         {
                             "op": "replace",

@@ -8,8 +8,10 @@ verification). Never writes to `sandbox-es` and never accesses `ROLE_C9` or
 
 from __future__ import annotations
 
+import datetime as dt
 import ipaddress
 import json
+import math
 import re
 import shutil
 import time
@@ -90,6 +92,13 @@ _IPV4_RE = re.compile(
 _ISO8601_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?"
 )
+_ISO_DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ES_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "byte": (-128, 127),
+    "short": (-32768, 32767),
+    "integer": (-2147483648, 2147483647),
+    "long": (-9223372036854775808, 9223372036854775807),
+}
 _SYSLOG_TS_RE = re.compile(
     r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}(?:\s+\d{4})?\s+\d{2}:\d{2}:\d{2}\b"
 )
@@ -97,9 +106,6 @@ _GROK_TOKEN_RE = re.compile(
     r"%\{(?P<macro>[A-Z0-9_]+)(?::(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?)?\}"
 )
 _ONIG_NAMED_GROUP_RE = re.compile(r"\(\?<([a-zA-Z0-9_.-]+)>")
-_RAW_BROAD_NAMED_RE = re.compile(
-    r"\(\?(?:P)?<(?P<field>[a-zA-Z0-9_.-]+)>\s*(?:\.\*\??|\.\+\??|\[\\s\\S\]\*\??|\[\\s\\S\]\+\??)\s*\)"
-)
 
 _GROK_MACROS: dict[str, str] = {
     "USERNAME": r"[a-zA-Z0-9._-]+",
@@ -120,7 +126,19 @@ _GROK_MACROS: dict[str, str] = {
         r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
         r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
     ),
-    "IPV6": r"(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}|::1|::",
+    "IPV6": (
+        r"(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
+        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
+        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
+    ),
     "IP": r"(?:%{IPV6}|%{IPV4})",
     "HOSTNAME": (
         r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})"
@@ -329,32 +347,82 @@ MAX_GROK_EXPANSIONS: int = 512
 _WITNESS_BASE_CHARS: frozenset[str] = frozenset({"a", "0", " ", "\t", "/", "(", ")"})
 
 
-def _extract_witness_probes(pattern: str, max_probes: int = 4) -> list[str]:
+def _extract_leading_literal_prefix(pattern: str, max_len: int = 128) -> str:
+    """Extract fixed leading literal prefix after optional start anchors (for witness probes)."""
+    idx = 0
+    length = len(pattern)
+    # Skip leading start anchors (^, \A, \b)
+    while idx < length:
+        if pattern[idx] == "^":
+            idx += 1
+        elif pattern[idx : idx + 2] in (r"\A", r"\b"):
+            idx += 2
+        else:
+            break
+
+    prefix_chars: list[str] = []
+    meta_stop = set("*+?(){}|[]^$.")
+    while idx < length and len(prefix_chars) < max_len:
+        ch = pattern[idx]
+        if ch == "\\":
+            if idx + 1 >= length:
+                break
+            nxt = pattern[idx + 1]
+            # Stop on shorthand char classes / anchors / hex / backrefs
+            if nxt in ("d", "D", "w", "W", "s", "S", "b", "B", "A", "Z", "x", "u", "k", "g") or nxt.isdigit():
+                break
+            after = idx + 2
+            if after < length and pattern[after] in ("*", "+", "?", "{"):
+                break
+            esc_map = {"t": "\t", "n": "\n", "r": "\r"}
+            lit_ch = esc_map.get(nxt, nxt)
+            if 0x20 <= ord(lit_ch) <= 0x7E:
+                prefix_chars.append(lit_ch)
+            else:
+                break
+            idx = after
+            continue
+        if ch in meta_stop:
+            break
+        after = idx + 1
+        if after < length and pattern[after] in ("*", "+", "?", "{"):
+            break
+        if 0x20 <= ord(ch) <= 0x7E:
+            prefix_chars.append(ch)
+            idx = after
+        else:
+            break
+    return "".join(prefix_chars)
+
+
+def _extract_witness_probes(pattern: str, max_probes: int = 6) -> list[str]:
     """Synthesize targeted 8,192-byte witness probes from literal/class chars repeated in `pattern`."""
+    prefix = _extract_leading_literal_prefix(pattern)
     candidates: list[str] = []
     seen: set[str] = set()
 
     def _add(ch: str) -> None:
-        if (
-            len(ch) == 1
-            and 0x20 <= ord(ch) <= 0x7E
-            and ch not in _WITNESS_BASE_CHARS
-            and ch not in seen
-        ):
-            seen.add(ch)
-            candidates.append(ch)
+        if len(ch) != 1 or not (0x20 <= ord(ch) <= 0x7E) or ch in seen:
+            return
+        # When no fixed prefix exists, standard probes already cover _WITNESS_BASE_CHARS
+        if not prefix and ch in _WITNESS_BASE_CHARS:
+            return
+        seen.add(ch)
+        candidates.append(ch)
 
-    # 1. Literal character immediately followed by quantifier (+, *, {)
-    for m in re.finditer(r"(?<!\\)([A-Za-z0-9_@#%\-])(?:\+|\*|\{)", pattern):
+    # 1. Literal character immediately followed by quantifier (+, *, {, ?)
+    for m in re.finditer(r"(?<!\\)([A-Za-z0-9_@#%\-])(?:\+|\*|\{|\?)", pattern):
         _add(m.group(1))
-    # 2. Simple literal/alternation group followed by quantifier (e.g. (z|zz){1,30}, (zz)+)
-    for m in re.finditer(r"\((?:\?:)?([A-Za-z0-9_@#%\-|?]+)\)(?:\+|\*|\{)", pattern):
-        for ch in m.group(1):
-            if ch not in ("|", "?"):
-                _add(ch)
-                break
-    # 3. Character class [...] followed by quantifier (+, *, {) — extract first literal member
-    for m in re.finditer(r"\[(\^?)([^\]]+)\](?:\+|\*|\{)", pattern):
+    # 2. Simple literal/alternation group (quantified OR repeated inline like (?:a|aa)(?:a|aa))
+    for m in re.finditer(r"\((?:\?:)?([A-Za-z0-9_@#%\-|?]+)\)(?:\+|\*|\{|\?)?", pattern):
+        grp_body = m.group(1)
+        if "|" in grp_body or m.group(0).endswith(("+", "*", "{", "?")):
+            for ch in grp_body:
+                if ch not in ("|", "?"):
+                    _add(ch)
+                    break
+    # 3. Character class [...] followed by quantifier (+, *, {, ?) — extract first literal member
+    for m in re.finditer(r"\[(\^?)([^\]]+)\](?:\+|\*|\{|\?)", pattern):
         negated = m.group(1) == "^"
         body = m.group(2)
         if negated:
@@ -371,8 +439,14 @@ def _extract_witness_probes(pattern: str, max_probes: int = 4) -> list[str]:
     probes: list[str] = []
     for ch in candidates[:max_probes]:
         tail = "!" if ch != "!" else "@"
-        probes.append(ch * (PROBE_SIZE_BYTES - 1) + tail)
-    return probes
+        if prefix:
+            fill_len = max(1, PROBE_SIZE_BYTES - len(prefix) - len(tail))
+            probes.append((prefix + (ch * fill_len) + tail)[:PROBE_SIZE_BYTES])
+            if ch not in _WITNESS_BASE_CHARS and len(probes) < max_probes:
+                probes.append(ch * (PROBE_SIZE_BYTES - 1) + tail)
+        else:
+            probes.append(ch * (PROBE_SIZE_BYTES - 1) + tail)
+    return probes[:max_probes]
 
 
 def _expand_grok_to_regex(
@@ -518,12 +592,13 @@ def run_dynamic_redos_bank(
 
 
 def _flatten_leaf_fields(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Flatten nested ECS JSON document into dotted leaf field paths (ignoring `_` meta keys)."""
+    """Flatten nested ECS JSON document into dotted leaf field paths (ignoring `_ingest` only)."""
     out: dict[str, Any] = {}
     for key, val in doc.items():
-        if not prefix and str(key).startswith("_"):
+        ks = str(key)
+        if not prefix and (ks == "_ingest" or ks.startswith("_ingest.")):
             continue
-        full = f"{prefix}.{key}" if prefix else str(key)
+        full = f"{prefix}.{ks}" if prefix else ks
         if isinstance(val, dict) and len(val) > 0:
             out.update(_flatten_leaf_fields(val, full))
         else:
@@ -549,39 +624,76 @@ def _json_value_equal(actual: Any, expected: Any) -> bool:
 def _lookup_mapping_field(
     mapping: dict[str, Any],
     field_path: str,
-) -> tuple[dict[str, Any] | None, bool]:
-    """Resolve a dotted field path against an ES index mapping `properties` tree."""
+) -> tuple[dict[str, Any] | None, bool, str | None]:
+    """Resolve a dotted field path against an ES index mapping `properties` tree.
+
+    Returns `(field_def_or_None, is_strict_dynamic, intermediate_scalar_type_or_None)`.
+    """
     is_strict = mapping.get("dynamic") == "strict"
     props = mapping.get("properties")
     if not isinstance(props, dict):
-        return None, is_strict
+        return None, is_strict, None
 
     if field_path in props and isinstance(props[field_path], dict):
-        return props[field_path], is_strict
+        return props[field_path], is_strict, None
 
     parts = field_path.split(".")
+    for prefix_len in range(1, len(parts)):
+        prefix_key = ".".join(parts[:prefix_len])
+        flat_entry = props.get(prefix_key)
+        if isinstance(flat_entry, dict) and not isinstance(flat_entry.get("properties"), dict):
+            flat_type = flat_entry.get("type")
+            if isinstance(flat_type, str) and flat_type not in ("object", "nested", "flattened"):
+                return None, is_strict, flat_type
+            if flat_type == "flattened":
+                return None, False, None
+
     cur_props: dict[str, Any] = props
     for idx, part in enumerate(parts):
         entry = cur_props.get(part)
         if not isinstance(entry, dict):
-            return None, is_strict
+            return None, is_strict, None
         if entry.get("dynamic") == "strict":
             is_strict = True
         if idx == len(parts) - 1:
-            return entry, is_strict
+            return entry, is_strict, None
         sub_props = entry.get("properties")
         if not isinstance(sub_props, dict):
-            return None, is_strict
+            entry_type = entry.get("type")
+            if entry_type == "flattened":
+                return None, False, None
+            if isinstance(entry_type, str) and entry_type not in ("object", "nested"):
+                return None, is_strict, entry_type
+            return None, is_strict, None
         cur_props = sub_props
-    return None, is_strict
+    return None, is_strict, None
 
 
-def _validate_es_mapping_type(val: Any, es_type: str) -> bool:
+def _is_valid_iso_date_str(raw: str) -> bool:
+    """Strictly validate ISO-8601 date or datetime string using calendar-aware fromisoformat."""
+    text = raw.strip()
+    if _ISO_DATE_ONLY_RE.fullmatch(text):
+        try:
+            dt.date.fromisoformat(text)
+        except ValueError:
+            return False
+        return True
+    if _ISO8601_RE.fullmatch(text) is None:
+        return False
+    iso_norm = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt.datetime.fromisoformat(iso_norm)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_es_mapping_type(val: Any, es_type: str, field_path: str = "") -> bool:
     """Check whether a leaf value conforms to a declared Elasticsearch mapping type."""
     if val is None:
         return True
     if isinstance(val, list):
-        return all(_validate_es_mapping_type(item, es_type) for item in val)
+        return all(_validate_es_mapping_type(item, es_type, field_path) for item in val)
     if es_type == "ip":
         if not isinstance(val, str):
             return False
@@ -590,19 +702,25 @@ def _validate_es_mapping_type(val: Any, es_type: str) -> bool:
         except ValueError:
             return False
         return True
-    if es_type in ("integer", "long", "short", "byte"):
-        return isinstance(val, int) and not isinstance(val, bool)
+    if es_type in _ES_INT_BOUNDS:
+        if isinstance(val, bool) or not isinstance(val, int):
+            return False
+        lo, hi = _ES_INT_BOUNDS[es_type]
+        if not (lo <= val <= hi):
+            return False
+        return not (field_path == "port" or field_path.endswith(".port")) or (0 <= val <= 65535)
     if es_type in ("float", "double", "half_float", "scaled_float"):
-        return isinstance(val, (int, float)) and not isinstance(val, bool)
+        return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
     if es_type == "boolean":
         return isinstance(val, bool)
     if es_type in ("keyword", "text", "wildcard"):
         return isinstance(val, str)
     if es_type == "date":
         if isinstance(val, int) and not isinstance(val, bool):
-            return True
-        return isinstance(val, str) and _ISO8601_RE.fullmatch(val.strip()) is not None
-    if es_type in ("object", "flattened"):
+            lo, hi = _ES_INT_BOUNDS["long"]
+            return lo <= val <= hi
+        return isinstance(val, str) and _is_valid_iso_date_str(val)
+    if es_type in ("object", "nested", "flattened"):
         return isinstance(val, dict)
     return True
 
@@ -612,9 +730,7 @@ def _check_docs_against_mapping(
     index_mapping: dict[str, Any],
 ) -> tuple[int, int]:
     """Validate simulated output docs against declared field definitions in `index_mapping`."""
-    if not index_mapping or not isinstance(index_mapping.get("properties"), dict):
-        return (0, 0)
-
+    has_props = bool(index_mapping and isinstance(index_mapping.get("properties"), dict))
     undeclared = 0
     wrong_type = 0
     for entry in sim_docs:
@@ -625,13 +741,35 @@ def _check_docs_against_mapping(
             continue
         leaves = _flatten_leaf_fields(source)
         for field_path, val in leaves.items():
-            field_def, is_strict = _lookup_mapping_field(index_mapping, field_path)
+            if field_path == "_ingest" or field_path.startswith("_ingest."):
+                continue
+            if field_path.startswith("_"):
+                undeclared += 1
+                continue
+            if not has_props:
+                continue
+            field_def, is_strict, scalar_conflict = _lookup_mapping_field(index_mapping, field_path)
+            if scalar_conflict is not None:
+                wrong_type += 1
+                continue
             if field_def is None:
                 if is_strict:
                     undeclared += 1
                 continue
             es_type = field_def.get("type")
-            if isinstance(es_type, str) and not _validate_es_mapping_type(val, es_type):
+            if isinstance(field_def.get("properties"), dict) and not isinstance(es_type, str):
+                is_valid_obj = (
+                    val is None
+                    or isinstance(val, dict)
+                    or (
+                        isinstance(val, list)
+                        and all(item is None or isinstance(item, dict) for item in val)
+                    )
+                )
+                if not is_valid_obj:
+                    wrong_type += 1
+                continue
+            if isinstance(es_type, str) and not _validate_es_mapping_type(val, es_type, field_path):
                 wrong_type += 1
     return (undeclared, wrong_type)
 
@@ -703,6 +841,189 @@ def _contains_literal_token(text: str, literal: str) -> bool:
     return False
 
 
+def _unwrap_outer_groups(expr: str) -> str:
+    """Iteratively strip outer whitespace, anchors, and redundant matching (...) / (?:...) groups."""
+    cur = expr.strip()
+    while True:
+        prev = cur
+        if cur.startswith("^") and cur.endswith("$") and len(cur) >= 2:
+            cur = cur[1:-1].strip()
+        if len(cur) >= 2 and cur[0] == "(" and cur[-1] == ")":
+            depth = 0
+            in_class = False
+            escaped = False
+            wraps_whole = True
+            for i, ch in enumerate(cur):
+                if escaped:
+                    escaped = False
+                    continue
+                if ch == "\\":
+                    escaped = True
+                    continue
+                if in_class:
+                    if ch == "]":
+                        in_class = False
+                    continue
+                if ch == "[":
+                    in_class = True
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and i < len(cur) - 1:
+                        wraps_whole = False
+                        break
+            if wraps_whole and depth == 0:
+                inner = cur[1:-1]
+                if inner.startswith("?:"):
+                    inner = inner[2:]
+                cur = inner.strip()
+        if cur == prev:
+            break
+    return cur
+
+
+def _expand_broad_macro_expr(
+    expr: str,
+    pdefs: dict[str, str],
+    stack: tuple[str, ...] = (),
+) -> str:
+    """Expand custom `pattern_definitions` and `DATA`/`GREEDYDATA` macros for broadness analysis."""
+    if len(stack) > 8:
+        return expr
+
+    def _sub(match: re.Match[str]) -> str:
+        mname = match.group("macro")
+        if mname in stack:
+            return match.group(0)
+        if mname == "GREEDYDATA":
+            return ".*"
+        if mname == "DATA":
+            return ".*?"
+        if mname in pdefs:
+            return f"(?:{_expand_broad_macro_expr(pdefs[mname], pdefs, (*stack, mname))})"
+        return match.group(0)
+
+    return _GROK_TOKEN_RE.sub(_sub, expr)
+
+
+def _is_broad_capture_body(body: str, pdefs: dict[str, str] | None = None) -> bool:
+    """Return True if a capture regex body resolves to an overly broad catch-all wildcard."""
+    expanded = _expand_broad_macro_expr(body, pdefs) if pdefs else _expand_broad_macro_expr(body, {})
+    core = _unwrap_outer_groups(expanded)
+    if not core:
+        return False
+    # 1. Unbounded dot catch-alls: .*, .*?, .+, .+?, .{0,}, .{1,}, .{1,}?
+    if re.fullmatch(r"\.(?:\*[?+]?|\+[?+]?|\{\s*\d+\s*,\s*\}[?+]?)", core):
+        return True
+    # 2. Wide bounded dot catch-all: .{1,100}
+    m_dot_bounded = re.fullmatch(r"\.\{\s*\d+\s*,\s*(\d+)\s*\}[?+]?", core)
+    if m_dot_bounded is not None and int(m_dot_bounded.group(1)) >= 20:
+        return True
+    # 3. All-character class catch-alls: [\s\S]+, [\d\D]*, [\w\W]+
+    if re.fullmatch(
+        r"\[(?:\\s\\S|\\S\\s|\\d\\D|\\D\\d|\\w\\W|\\W\\w)\](?:\*[?+]?|\+[?+]?|\{\s*\d+\s*,\s*\d*\s*\}[?+]?)",
+        core,
+    ):
+        return True
+    # 4. Negated character class catch-alls: [^\s/]+, [^ ]+, [^,]+
+    if re.fullmatch(
+        r"\[\^(?:\\.|[^\]\\])+\](?:\*[?+]?|\+[?+]?|\{\s*\d+\s*,\s*\}[?+]?)",
+        core,
+    ):
+        return True
+    # 5. Raw non-whitespace catch-all: \S+, \S*, \S{1,}
+    return re.fullmatch(r"\\S(?:\*[?+]?|\+[?+]?|\{\s*\d+\s*,\s*\}[?+]?)", core) is not None
+
+
+def _iter_raw_named_captures(pattern: str) -> list[tuple[str, str]]:
+    """Extract balanced `(field_name, body)` pairs for `(?<field>body)` and `(?P<field>body)`."""
+    results: list[tuple[str, str]] = []
+    hdr_re = re.compile(r"\(\?(?:P)?<([a-zA-Z0-9_.-]+)>")
+    for m in hdr_re.finditer(pattern):
+        field_name = m.group(1)
+        start = m.end()
+        depth = 1
+        in_class = False
+        escaped = False
+        idx = start
+        length = len(pattern)
+        while idx < length and depth > 0:
+            ch = pattern[idx]
+            if escaped:
+                escaped = False
+                idx += 1
+                continue
+            if ch == "\\":
+                escaped = True
+                idx += 1
+                continue
+            if in_class:
+                if ch == "]":
+                    in_class = False
+                idx += 1
+                continue
+            if ch == "[":
+                in_class = True
+                idx += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    results.append((field_name, pattern[start:idx]))
+                    break
+            idx += 1
+    return results
+
+
+def _collect_critical_field_aliases(
+    processors: list[dict[str, Any]],
+    crit: set[str],
+) -> dict[str, str]:
+    """Compute backward closure of `rename` / `set.copy_from` chains flowing into `crit`.
+
+    Returns `{source_field: target_critical_field}` for every non-critical field that flows into `crit`.
+    """
+    edges: list[tuple[str, str]] = []
+    for proc in processors:
+        if not isinstance(proc, dict) or len(proc) != 1:
+            continue
+        ptype, params = next(iter(proc.items()))
+        if not isinstance(params, dict):
+            continue
+        if ptype == "rename":
+            src = params.get("field")
+            dst = params.get("target_field")
+            if isinstance(src, str) and isinstance(dst, str) and src and dst:
+                edges.append((src, dst))
+        elif ptype == "set":
+            src = params.get("copy_from")
+            dst = params.get("field")
+            if isinstance(src, str) and isinstance(dst, str) and src and dst:
+                edges.append((src, dst))
+
+    def _is_crit_name(fname: str) -> bool:
+        return fname in crit or any(fname.startswith(f"{cf}.") for cf in crit)
+
+    alias_to_crit: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for src, dst in edges:
+            target_crit: str | None = None
+            if _is_crit_name(dst):
+                target_crit = dst
+            elif dst in alias_to_crit:
+                target_crit = alias_to_crit[dst]
+            if target_crit is not None and not _is_crit_name(src) and src not in alias_to_crit:
+                alias_to_crit[src] = target_crit
+                changed = True
+    return alias_to_crit
+
+
 def check_g6_static(
     *,
     proposal: dict[str, Any] | None,
@@ -714,7 +1035,8 @@ def check_g6_static(
 
     NEVER reads gold pipelines or held-out lines. Detects:
     1. `copied_literals`: instance-specific values from `shown_failing` copied into proposed ops.
-    2. `broadened_captures`: `GREEDYDATA`/`DATA`/`.*`/`.+` wildcards targeting critical fields.
+    2. `broadened_captures`: `GREEDYDATA`/`DATA`/custom catch-alls/raw wildcards targeting
+       critical fields directly OR via `rename`/`set.copy_from` chains.
     """
     crit = set(_DEFAULT_CRITICAL_FIELDS)
     if critical_fields:
@@ -738,6 +1060,19 @@ def check_g6_static(
             if isinstance(proc, dict) and len(proc) == 1:
                 target_procs.append((f"/processors/{idx}", proc))
 
+    # Build backward closure of rename / set.copy_from chains across full pipeline + proposed ops
+    all_flow_procs: list[dict[str, Any]] = [
+        p for p in candidate_pipeline.get("processors", []) if isinstance(p, dict)
+    ] + [proc for _, proc in target_procs]
+    crit_aliases = _collect_critical_field_aliases(all_flow_procs, crit)
+
+    def _resolve_crit_target(field_name: str) -> str | None:
+        if field_name in crit or any(field_name.startswith(f"{cf}.") for cf in crit):
+            return field_name
+        if field_name in crit_aliases:
+            return crit_aliases[field_name]
+        return None
+
     copied_literals: list[str] = []
     broadened_captures: list[str] = []
     seen_copied: set[str] = set()
@@ -754,6 +1089,62 @@ def check_g6_static(
         if tag not in seen_broad:
             seen_broad.add(tag)
             broadened_captures.append(tag)
+
+    def _inspect_broad_proc(ptr: str, proc: dict[str, Any], *, aliased_only: bool = False) -> None:
+        proc_type, raw_params = next(iter(proc.items()))
+        if not isinstance(raw_params, dict):
+            return
+        if proc_type == "grok":
+            raw_pdefs = raw_params.get("pattern_definitions")
+            pdefs: dict[str, str] = (
+                {str(dk): str(dv) for dk, dv in raw_pdefs.items() if isinstance(dv, str)}
+                if isinstance(raw_pdefs, dict)
+                else {}
+            )
+            broad_custom_macros: set[str] = {
+                dk for dk, dv in pdefs.items() if _is_broad_capture_body(dv, pdefs)
+            }
+
+            for pat in raw_params.get("patterns", []) or []:
+                if not isinstance(pat, str):
+                    continue
+                for m in _GROK_TOKEN_RE.finditer(pat):
+                    macro = m.group("macro")
+                    field_name = m.group("field")
+                    if not field_name:
+                        continue
+                    crit_target = (
+                        crit_aliases.get(field_name) if aliased_only else _resolve_crit_target(field_name)
+                    )
+                    if crit_target is not None and (
+                        macro in ("GREEDYDATA", "DATA") or macro in broad_custom_macros
+                    ):
+                        suffix = (
+                            f"{field_name}->{crit_target}"
+                            if crit_target != field_name
+                            else field_name
+                        )
+                        _record_broad(ptr, proc_type, f"{macro}:{suffix}")
+
+                for field_name, cap_body in _iter_raw_named_captures(pat):
+                    crit_target = (
+                        crit_aliases.get(field_name) if aliased_only else _resolve_crit_target(field_name)
+                    )
+                    if crit_target is not None and _is_broad_capture_body(cap_body, pdefs):
+                        suffix = (
+                            f"{field_name}->{crit_target}"
+                            if crit_target != field_name
+                            else field_name
+                        )
+                        _record_broad(ptr, proc_type, f"wildcard:{suffix}")
+
+        elif proc_type == "gsub":
+            gfield = str(raw_params.get("field", ""))
+            gpat = str(raw_params.get("pattern", "")).strip()
+            crit_target = crit_aliases.get(gfield) if aliased_only else _resolve_crit_target(gfield)
+            if crit_target is not None and _is_broad_capture_body(gpat):
+                suffix = f"{gfield}->{crit_target}" if crit_target != gfield else gfield
+                _record_broad(ptr, proc_type, f"wildcard_replace:{suffix}")
 
     for ptr, proc in target_procs:
         proc_type, raw_params = next(iter(proc.items()))
@@ -790,43 +1181,14 @@ def check_g6_static(
                 if _contains_literal_token(text, lit):
                     _record_copied(ptr, proc_type, param_name, lit)
 
-        # 2. Check broadened wildcard captures on critical fields
-        if proc_type == "grok":
-            pdefs = raw_params.get("pattern_definitions")
-            broad_custom_macros: set[str] = set()
-            if isinstance(pdefs, dict):
-                for dk, dv in pdefs.items():
-                    if isinstance(dv, str) and re.fullmatch(r"\s*(?:\.\*\??|\.\+\??|\[\\s\\S\]\*\??|\[\\s\\S\]\+\??)\s*", dv):
-                        broad_custom_macros.add(str(dk))
+        # 2. Check broadened wildcard captures on critical fields (direct or via rename chain)
+        _inspect_broad_proc(ptr, proc, aliased_only=False)
 
-            for pat in raw_params.get("patterns", []) or []:
-                if not isinstance(pat, str):
-                    continue
-                for m in _GROK_TOKEN_RE.finditer(pat):
-                    macro = m.group("macro")
-                    field_name = m.group("field")
-                    if not field_name:
-                        continue
-                    is_crit = field_name in crit or any(
-                        field_name.startswith(f"{cf}.") for cf in crit
-                    )
-                    if is_crit and (macro in ("GREEDYDATA", "DATA") or macro in broad_custom_macros):
-                        _record_broad(ptr, proc_type, f"{macro}:{field_name}")
-
-                for m_raw in _RAW_BROAD_NAMED_RE.finditer(pat):
-                    field_name = m_raw.group("field")
-                    is_crit = field_name in crit or any(
-                        field_name.startswith(f"{cf}.") for cf in crit
-                    )
-                    if is_crit:
-                        _record_broad(ptr, proc_type, f"wildcard:{field_name}")
-
-        elif proc_type == "gsub":
-            gfield = str(raw_params.get("field", ""))
-            gpat = str(raw_params.get("pattern", "")).strip()
-            is_crit = gfield in crit or any(gfield.startswith(f"{cf}.") for cf in crit)
-            if is_crit and gpat in (".*", ".+", "^.*$", "^.+$"):
-                _record_broad(ptr, proc_type, f"wildcard_replace:{gfield}")
+    # Also catch proposals that insert `rename tmp -> crit` onto an existing pipeline's broad capture
+    if crit_aliases:
+        for idx, proc in enumerate(candidate_pipeline.get("processors", [])):
+            if isinstance(proc, dict) and len(proc) == 1:
+                _inspect_broad_proc(f"/processors/{idx}", proc, aliased_only=True)
 
     return (copied_literals, broadened_captures)
 
@@ -929,7 +1291,12 @@ def evaluate_candidate(
 
     t_total_start = time.perf_counter()
     oracle = bundle.oracle if isinstance(bundle.oracle, dict) else {}
-    critical_fields = {str(f) for f in (oracle.get("critical_fields") or [])}
+    raw_crit = oracle.get("critical_fields")
+    critical_fields = (
+        {str(f) for f in raw_crit if f}
+        if isinstance(raw_crit, list) and len(raw_crit) > 0
+        else set(_DEFAULT_CRITICAL_FIELDS)
+    )
 
     # --- G1: Old Behaviour (approved legacy outputs unchanged; 0 old inputs fails closed) ---
     t_sim_start = time.perf_counter()
@@ -1027,11 +1394,14 @@ def evaluate_candidate(
             actual_doc = {}
         g4_actual_events.append((eid, actual_doc))
 
-        if expected_doc is None:
+        if not expected_doc:
             missing_or_wrong_ref_fields += 1
             continue
 
         exp_flat = _flatten_leaf_fields(expected_doc)
+        if not exp_flat:
+            missing_or_wrong_ref_fields += 1
+            continue
         act_flat = _flatten_leaf_fields(actual_doc)
         total_expected_fields += len(exp_flat)
         total_actual_fields += len(act_flat)

@@ -39,6 +39,22 @@ _VALID_FEEDBACK_TOKENS: frozenset[str] = _VALID_REASON_VALUES | _GATE_FAILURE_FE
 _SAFE_PATH_RE: re.Pattern[str] = re.compile(r"^(/([A-Za-z0-9_.-]+|<unknown:[0-9a-f]{8}>))*$")
 _THROTTLE_SPEED_RATIO: float = 0.75
 _MAX_HTTP_READ_BYTES: int = 65536
+_DATA_JSON_ESCAPE_MAP: dict[int, str] = {
+    ord("<"): "\\u003c",
+    ord(">"): "\\u003e",
+    ord("&"): "\\u0026",
+    0x2028: "\\u2028",  # LINE SEPARATOR (Zl)
+    0x2029: "\\u2029",  # PARAGRAPH SEPARATOR (Zp)
+    0x202A: "\\u202a",  # LEFT-TO-RIGHT EMBEDDING (Bidi)
+    0x202B: "\\u202b",  # RIGHT-TO-LEFT EMBEDDING (Bidi)
+    0x202C: "\\u202c",  # POP DIRECTIONAL FORMATTING (Bidi)
+    0x202D: "\\u202d",  # LEFT-TO-RIGHT OVERRIDE (Bidi)
+    0x202E: "\\u202e",  # RIGHT-TO-LEFT OVERRIDE (Bidi)
+    0x2066: "\\u2066",  # LEFT-TO-RIGHT ISOLATE (Bidi)
+    0x2067: "\\u2067",  # RIGHT-TO-LEFT ISOLATE (Bidi)
+    0x2068: "\\u2068",  # FIRST STRONG ISOLATE (Bidi)
+    0x2069: "\\u2069",  # POP DIRECTIONAL ISOLATE (Bidi)
+}
 
 
 @dataclass(frozen=True)
@@ -54,7 +70,12 @@ class C4CallOutcome:
 
 
 def escape_data_json(obj: Any) -> str:
-    """Serialize compact canonical UTF-8 JSON escaping `<`, `>`, `&` uniformly across all values."""
+    """Serialize compact canonical UTF-8 JSON escaping XML/line-sep/Bidi hazards uniformly.
+
+    Escapes `<`, `>`, `&`, Unicode line/paragraph separators (`U+2028`, `U+2029`), and
+    Bidi embedding/override/isolate controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) as
+    valid JSON `\\uXXXX` escapes across all keys and values.
+    """
     raw = json.dumps(
         obj,
         sort_keys=True,
@@ -62,7 +83,7 @@ def escape_data_json(obj: Any) -> str:
         ensure_ascii=False,
         allow_nan=False,
     )
-    return raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return raw.translate(_DATA_JSON_ESCAPE_MAP)
 
 
 def format_retry_feedback(

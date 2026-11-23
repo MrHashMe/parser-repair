@@ -593,11 +593,14 @@ class RepairWorker:
             c2_ms = round((time.perf_counter() - t_c2) * 1000.0, 3)
 
             # 2. C3 Localization on eval-es.
+            raw_crit = bundle.oracle.get("critical_fields") if isinstance(bundle.oracle, dict) else None
+            crit_fields = [str(f) for f in raw_crit] if isinstance(raw_crit, list) else None
             try:
                 c3_res = c3_localizer.localize_suspects(
                     pipeline=base_pipeline_body,
                     shown_failing=bundle.shown_failing,
                     es_read=self.es_read,
+                    critical_fields=crit_fields,
                 )
             except WorkbenchError as exc:
                 fail_rc = (
@@ -995,14 +998,36 @@ class RepairWorker:
                         outcome="failed",
                         env_sha=env_sha,
                         bun_sha=bun_sha,
-                        timings_ms=_build_consistent_timings_ms(job_t0, c2_ms=c2_ms, c3_ms=c3_ms),
+                        model_sha=last_model_sha,
+                        cas_digests=list(dict.fromkeys(last_cas_digests)),
+                        tokens=(
+                            {
+                                "prompt_tokens": tot_prompt_tokens,
+                                "completion_tokens": tot_completion_tokens,
+                                "total_tokens": tot_total_tokens,
+                            }
+                            if any_llm_attempt
+                            else None
+                        ),
+                        timings_ms=_build_consistent_timings_ms(
+                            job_t0,
+                            c2_ms=c2_ms,
+                            c3_ms=c3_ms,
+                            c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
+                            c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
+                            c5_ms=tot_c5_ms if any_llm_attempt else None,
+                            c6_sim_ms=tot_c6_sim_ms,
+                            c6_g5_ms=tot_c6_g5_ms,
+                            c6_rsigma_ms=tot_c6_rsigma_ms,
+                        ),
                         metrics={"adapter_is_mock": adapter_is_mock},
                     )
 
                 last_cas_digests.append(built.repair_case_sha256)
 
                 if not built.within_budget:
-                    # Strictly pre-charge: ZERO attempt row inserted for this attempt!
+                    # Strictly pre-charge: ZERO attempt row inserted for this attempt,
+                    # while preserving all accumulated telemetry/digests from prior attempts!
                     return self._finish_job(
                         job=job,
                         to_state="failed",
@@ -1011,8 +1036,28 @@ class RepairWorker:
                         outcome="failed",
                         env_sha=env_sha,
                         bun_sha=bun_sha,
-                        cas_digests=[built.repair_case_sha256],
-                        timings_ms=_build_consistent_timings_ms(job_t0, c2_ms=c2_ms, c3_ms=c3_ms),
+                        model_sha=last_model_sha,
+                        cas_digests=list(dict.fromkeys(last_cas_digests)),
+                        tokens=(
+                            {
+                                "prompt_tokens": tot_prompt_tokens,
+                                "completion_tokens": tot_completion_tokens,
+                                "total_tokens": tot_total_tokens,
+                            }
+                            if any_llm_attempt
+                            else None
+                        ),
+                        timings_ms=_build_consistent_timings_ms(
+                            job_t0,
+                            c2_ms=c2_ms,
+                            c3_ms=c3_ms,
+                            c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
+                            c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
+                            c5_ms=tot_c5_ms if any_llm_attempt else None,
+                            c6_sim_ms=tot_c6_sim_ms,
+                            c6_g5_ms=tot_c6_g5_ms,
+                            c6_rsigma_ms=tot_c6_rsigma_ms,
+                        ),
                         metrics={
                             "adapter_is_mock": adapter_is_mock,
                             "input_tokens": built.input_tokens,
@@ -1114,7 +1159,17 @@ class RepairWorker:
                             outcome="failed",
                             env_sha=env_sha,
                             bun_sha=bun_sha,
+                            model_sha=last_model_sha,
                             cas_digests=list(dict.fromkeys(last_cas_digests)),
+                            tokens=(
+                                {
+                                    "prompt_tokens": tot_prompt_tokens,
+                                    "completion_tokens": tot_completion_tokens,
+                                    "total_tokens": tot_total_tokens,
+                                }
+                                if any_llm_attempt
+                                else None
+                            ),
                             timings_ms=_build_consistent_timings_ms(
                                 job_t0,
                                 c2_ms=c2_ms,

@@ -19,6 +19,7 @@ import json
 import math
 import re
 import time
+import zoneinfo
 from typing import Any, Literal
 
 from parser_repair.adapters.base import AdapterMeta
@@ -47,7 +48,19 @@ _STANDARD_GROK_MACROS: dict[str, str] = {
         r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
         r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
     ),
-    "IPV6": r"(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}|::1|::",
+    "IPV6": (
+        r"(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
+        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
+        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
+    ),
     "IP": r"(?:%{IPV6}|%{IPV4})",
     "HOSTNAME": (
         r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})"
@@ -98,6 +111,27 @@ _DISSECT_TOKEN_RE = re.compile(r"%\{([^}]*)\}")
 _RFC3339_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?$"
 )
+_ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+_ES_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "byte": (-128, 127),
+    "short": (-32768, 32767),
+    "integer": (-2147483648, 2147483647),
+    "long": (-9223372036854775808, 9223372036854775807),
+}
+
+_FALLBACK_TZ_OFFSETS: dict[str, dt.timedelta] = {
+    "UTC": dt.timedelta(0),
+    "GMT": dt.timedelta(0),
+    "Z": dt.timedelta(0),
+    "Asia/Dubai": dt.timedelta(hours=4),
+    "Asia/Tokyo": dt.timedelta(hours=9),
+    "Asia/Kolkata": dt.timedelta(hours=5, minutes=30),
+    "Europe/London": dt.timedelta(0),
+    "Europe/Berlin": dt.timedelta(hours=1),
+    "America/New_York": dt.timedelta(hours=-5),
+    "America/Los_Angeles": dt.timedelta(hours=-8),
+}
 
 
 class _ProcessorError(Exception):
@@ -124,10 +158,15 @@ def _get_dotted(doc: dict[str, Any], path: str) -> tuple[bool, Any]:
 
 
 def _set_dotted(doc: dict[str, Any], path: str, value: Any) -> None:
-    """Write a value at a nested ECS dotted path, creating parent dicts as needed."""
+    """Write a value at a nested ECS dotted path, removing any shadowed flat dotted keys."""
     parts = path.split(".")
+    if len(parts) > 1:
+        doc.pop(path, None)
     cur: dict[str, Any] = doc
-    for part in parts[:-1]:
+    for idx, part in enumerate(parts[:-1]):
+        rem = ".".join(parts[idx:])
+        if len(parts) - idx > 1:
+            cur.pop(rem, None)
         existing = cur.get(part)
         if not isinstance(existing, dict):
             existing = {}
@@ -137,29 +176,33 @@ def _set_dotted(doc: dict[str, Any], path: str, value: Any) -> None:
 
 
 def _del_dotted(doc: dict[str, Any], path: str) -> bool:
-    """Delete a nested ECS dotted path and prune empty intermediate parent dicts."""
+    """Delete both flat dotted root key and nested ECS path, pruning empty parent dicts."""
+    removed = False
     if path in doc:
         del doc[path]
-        return True
+        removed = True
     parts = path.split(".")
-    parents: list[tuple[dict[str, Any], str]] = []
-    cur: Any = doc
-    for part in parts[:-1]:
-        if isinstance(cur, dict) and part in cur:
-            parents.append((cur, part))
-            cur = cur[part]
-        else:
-            return False
-    if not isinstance(cur, dict) or parts[-1] not in cur:
-        return False
-    del cur[parts[-1]]
-    for parent, key in reversed(parents):
-        child = parent.get(key)
-        if isinstance(child, dict) and len(child) == 0:
-            del parent[key]
-        else:
-            break
-    return True
+    if len(parts) > 1:
+        parents: list[tuple[dict[str, Any], str]] = []
+        cur: Any = doc
+        found_nested = True
+        for part in parts[:-1]:
+            if isinstance(cur, dict) and part in cur:
+                parents.append((cur, part))
+                cur = cur[part]
+            else:
+                found_nested = False
+                break
+        if found_nested and isinstance(cur, dict) and parts[-1] in cur:
+            del cur[parts[-1]]
+            removed = True
+            for parent, key in reversed(parents):
+                child = parent.get(key)
+                if isinstance(child, dict) and len(child) == 0:
+                    del parent[key]
+                else:
+                    break
+    return removed
 
 
 def _flatten_leaf_fields(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:
@@ -246,7 +289,7 @@ def _eval_if_atom(expr: str, doc: dict[str, Any]) -> bool:
 
     # Method calls: ctx.foo?.contains('bar'), startsWith, endsWith
     method_match = re.fullmatch(
-        r"(ctx[a-zA-Z0-9_.\[\]'\"?]+?)(?:\?\.|\.)(contains|startsWith|endsWith)\(\s*(['\"])(.*?)\3\s*\)",
+        r"(ctx[a-zA-Z0-9_.\[\]'\"?@-]+?)(?:\?\.|\.)(contains|startsWith|endsWith)\(\s*(['\"])(.*?)\3\s*\)",
         text,
     )
     if method_match:
@@ -264,18 +307,21 @@ def _eval_if_atom(expr: str, doc: dict[str, Any]) -> bool:
         return sval.endswith(needle)
 
     # Regex match: ctx.foo =~ /pattern/
-    regex_match = re.fullmatch(r"(ctx[a-zA-Z0-9_.\[\]'\"?]+)\s*=~\s*/(.+)/", text)
+    regex_match = re.fullmatch(r"(ctx[a-zA-Z0-9_.\[\]'\"?@-]+)\s*=~\s*/(.+)/", text)
     if regex_match:
         path = _normalize_ctx_path(regex_match.group(1))
         pattern = regex_match.group(2)
         found, val = _get_dotted(doc, path)
         if not found or val is None:
             return False
-        return re.search(pattern, str(val)) is not None
+        try:
+            return re.search(pattern, str(val)) is not None
+        except re.error as exc:
+            raise _ProcessorError("script_exception", f"Invalid regex in if condition: {exc}") from exc
 
     # Equality / inequality: ctx.foo == 'x' | != null | == 123 | == true
     cmp_match = re.fullmatch(
-        r"(ctx[a-zA-Z0-9_.\[\]'\"?]+)\s*(==|!=)\s*(.+)",
+        r"(ctx[a-zA-Z0-9_.\[\]'\"?@-]+)\s*(==|!=)\s*(.+)",
         text,
     )
     if cmp_match:
@@ -306,8 +352,8 @@ def _eval_if_atom(expr: str, doc: dict[str, Any]) -> bool:
         is_eq = (type(lhs) is type(rhs) and lhs == rhs) if (lhs is not None and rhs is not None) else (lhs is rhs)
         return is_eq if op == "==" else (not is_eq)
 
-    # Bare truthiness check on ctx.<path>
-    if text.startswith("ctx"):
+    # Bare truthiness check strictly on valid ctx.<path> expressions (reject unsupported ops!)
+    if re.fullmatch(r"ctx[a-zA-Z0-9_.\[\]'\"?@-]+", text):
         path = _normalize_ctx_path(text)
         found, val = _get_dotted(doc, path)
         return bool(found and val)
@@ -515,6 +561,7 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
     appends: dict[str, list[tuple[int, int, str]]] = {}
     append_seq = 0
     assignments: list[tuple[str, str]] = []
+    named_refs: dict[str, str] = {}
 
     idx = 0
     while idx < len(tokens):
@@ -554,7 +601,22 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
             cursor = len(text)
             idx += 1
 
-        if not key_spec or key_spec.startswith("?"):
+        if not key_spec:
+            continue
+        if key_spec.startswith("?"):
+            ref_name = key_spec[1:]
+            if ref_name:
+                named_refs[ref_name] = captured
+            continue
+        if key_spec.startswith("&"):
+            ref_name = key_spec[1:]
+            resolved_key = named_refs.get(ref_name)
+            if not resolved_key:
+                raise _ProcessorError(
+                    "illegal_argument_exception",
+                    f"Dissect named reference [{ref_name}] not found",
+                )
+            assignments.append((resolved_key, captured))
             continue
         if key_spec.startswith("+"):
             body = key_spec[1:]
@@ -570,6 +632,15 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
                     ) from exc
             else:
                 kname = body
+            if kname.startswith("&"):
+                ref_name = kname[1:]
+                resolved_key = named_refs.get(ref_name)
+                if not resolved_key:
+                    raise _ProcessorError(
+                        "illegal_argument_exception",
+                        f"Dissect named reference [{ref_name}] not found",
+                    )
+                kname = resolved_key
             appends.setdefault(kname, []).append((order, append_seq, captured))
             append_seq += 1
         else:
@@ -578,12 +649,30 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
     for kname, val in assignments:
         _set_dotted(doc, kname, val)
     for kname, parts in appends.items():
+        prefix_parts = [val for ak, val in assignments if ak == kname]
         parts_sorted = [p[2] for p in sorted(parts, key=lambda x: (x[0], x[1]))]
-        _set_dotted(doc, kname, append_sep.join(parts_sorted))
+        _set_dotted(doc, kname, append_sep.join(prefix_parts + parts_sorted))
 
 
-def _split_kv_tokens(text: str, field_split: str, *, respect_quotes: bool = True) -> list[str]:
-    """Split a KV string on field_split regex while preserving quoted values."""
+def _at_kv_quote_start(buf: list[str], val_re: re.Pattern[str] | None) -> bool:
+    """Return True iff current position in KV token buffer is at key start or value start."""
+    if not buf:
+        return True
+    if val_re is None:
+        return False
+    cur = "".join(buf)
+    match = val_re.search(cur)
+    return match is not None and cur[match.end() :].strip() == ""
+
+
+def _split_kv_tokens(
+    text: str,
+    field_split: str,
+    *,
+    respect_quotes: bool = True,
+    value_split_re: re.Pattern[str] | None = None,
+) -> list[str]:
+    """Split a KV string on field_split regex while opening quotes only at key/value start."""
     try:
         sep_re = re.compile(field_split)
     except re.error as exc:
@@ -603,7 +692,7 @@ def _split_kv_tokens(text: str, field_split: str, *, respect_quotes: bool = True
                 in_quote = None
             idx += 1
             continue
-        if respect_quotes and ch in ('"', "'"):
+        if respect_quotes and ch in ('"', "'") and _at_kv_quote_start(buf, value_split_re):
             in_quote = ch
             buf.append(ch)
             idx += 1
@@ -642,6 +731,7 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
     prefix = str(params.get("prefix", ""))
     trim_key = params.get("trim_key")
     trim_value = params.get("trim_value")
+    has_strip_brackets = "strip_brackets" in params
     strip_brackets = bool(params.get("strip_brackets", False))
     ignore_missing = bool(params.get("ignore_missing", False))
 
@@ -658,7 +748,8 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
         val_re = re.compile(value_split)
     except re.error as exc:
         raise _ProcessorError("illegal_argument_exception", f"Invalid kv value_split regex: {exc}") from exc
-    tokens = _split_kv_tokens(text, field_split, respect_quotes=True)
+    tokens = _split_kv_tokens(text, field_split, respect_quotes=True, value_split_re=val_re)
+    seen_values: dict[str, list[str]] = {}
     for token in tokens:
         match = val_re.search(token)
         if match is None:
@@ -669,7 +760,11 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
         v = v.strip(str(trim_value)) if trim_value is not None else v.strip()
         if strip_brackets:
             v = _strip_matching_brackets(v)
-        elif len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+        elif (
+            not has_strip_brackets
+            and len(v) >= 2
+            and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'"))
+        ):
             v = v[1:-1]
         if not k:
             continue
@@ -678,7 +773,12 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
         if k in exclude_keys:
             continue
         dest = f"{target_field}.{prefix}{k}" if target_field else f"{prefix}{k}"
-        _set_dotted(doc, dest, v)
+        if dest in seen_values:
+            seen_values[dest].append(v)
+            _set_dotted(doc, dest, list(seen_values[dest]))
+        else:
+            seen_values[dest] = [v]
+            _set_dotted(doc, dest, v)
 
 
 def _run_rename(doc: dict[str, Any], params: dict[str, Any]) -> None:
@@ -705,33 +805,108 @@ def _run_rename(doc: dict[str, Any], params: dict[str, Any]) -> None:
     _set_dotted(doc, target_field, val)
 
 
+def _resolve_timezone(tz_name: str | None) -> dt.tzinfo:
+    """Resolve an ES date processor `timezone` string (IANA zone or fixed offset)."""
+    if tz_name is None or not tz_name.strip():
+        return dt.UTC
+    name = tz_name.strip()
+    if name.upper() in ("UTC", "GMT", "Z"):
+        return dt.UTC
+    off_match = re.fullmatch(
+        r"(?:(?:UTC|GMT))?([+-])(\d{1,2})(?::?(\d{2}))?",
+        name,
+        flags=re.IGNORECASE,
+    )
+    if off_match:
+        sign = 1 if off_match.group(1) == "+" else -1
+        hours = int(off_match.group(2))
+        minutes = int(off_match.group(3) or "0")
+        if hours > 18 or minutes >= 60:
+            raise _ProcessorError("illegal_argument_exception", f"Invalid timezone [{tz_name}]")
+        return dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes))
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError):
+        if name in _FALLBACK_TZ_OFFSETS:
+            return dt.timezone(_FALLBACK_TZ_OFFSETS[name])
+        raise _ProcessorError("illegal_argument_exception", f"Invalid timezone [{tz_name}]") from None
+
+
 def _java_fmt_to_strptime(fmt: str) -> list[str]:
-    """Translate common Elastic Java DateTimeFormatter patterns to Python strptime."""
-    # Unquote literal blocks such as 'T'
-    cleaned = fmt.replace("'T'", "T").replace("'", "")
-    if cleaned in ("ISO8601", "strict_date_optional_time"):
+    """Translate Elastic Java DateTimeFormatter patterns to Python strptime safely."""
+    if fmt in ("ISO8601", "strict_date_optional_time", "UNIX", "UNIX_MS"):
         return []
-    # Order longest tokens first
-    replacements = [
-        ("yyyy", "%Y"),
-        ("yy", "%y"),
-        ("MMMM", "%B"),
-        ("MMM", "%b"),
-        ("MM", "%m"),
-        ("dd", "%d"),
-        ("HH", "%H"),
-        ("mm", "%M"),
-        ("ss", "%S"),
-        ("SSS", "%f"),
-        ("XXX", "%z"),
-        ("XX", "%z"),
-        ("Z", "%z"),
-    ]
-    out = cleaned
-    for src, dst in replacements:
-        out = out.replace(src, dst)
-    # Handle single-digit day token `d` (e.g. "MMM  d HH:mm:ss" -> "%b %d %H:%M:%S")
-    out = re.sub(r"(?<!%)d(?![a-zA-Z])", "%d", out)
+    parts: list[str] = []
+    idx = 0
+    length = len(fmt)
+    while idx < length:
+        ch = fmt[idx]
+        if ch == "'":
+            if idx + 1 < length and fmt[idx + 1] == "'":
+                parts.append("'")
+                idx += 2
+                continue
+            idx += 1
+            while idx < length:
+                c2 = fmt[idx]
+                if c2 == "'":
+                    if idx + 1 < length and fmt[idx + 1] == "'":
+                        parts.append("'")
+                        idx += 2
+                        continue
+                    idx += 1
+                    break
+                parts.append("%%" if c2 == "%" else c2)
+                idx += 1
+            continue
+        if ch.isascii() and ch.isalpha():
+            end = idx + 1
+            while end < length and fmt[end] == ch:
+                end += 1
+            run = fmt[idx:end]
+            idx = end
+            if run in ("yyyy", "uuuu"):
+                parts.append("%Y")
+            elif run in ("yy", "uu"):
+                parts.append("%y")
+            elif run == "MMMM":
+                parts.append("%B")
+            elif run == "MMM":
+                parts.append("%b")
+            elif run in ("MM", "M"):
+                parts.append("%m")
+            elif run in ("dd", "d"):
+                parts.append("%d")
+            elif run == "EEEE":
+                parts.append("%A")
+            elif run in ("EEE", "EE", "E"):
+                parts.append("%a")
+            elif run in ("HH", "H"):
+                parts.append("%H")
+            elif run in ("hh", "h"):
+                parts.append("%I")
+            elif run == "a":
+                parts.append("%p")
+            elif run in ("mm", "m"):
+                parts.append("%M")
+            elif run in ("ss", "s"):
+                parts.append("%S")
+            elif ch == "S":
+                parts.append("%f")
+            elif run in ("XXX", "XX", "X", "ZZZ", "ZZ", "Z"):
+                parts.append("%z")
+            elif run in ("zzzz", "zzz", "zz", "z"):
+                parts.append("%Z")
+            else:
+                parts.append(run)
+            continue
+        if ch == "%":
+            parts.append("%%")
+        else:
+            parts.append(ch)
+        idx += 1
+
+    out = "".join(parts)
     # Collapse double space before %d so Python strptime matches both single & double space
     candidates = [out]
     if "  %d" in out:
@@ -739,10 +914,115 @@ def _java_fmt_to_strptime(fmt: str) -> list[str]:
     return candidates
 
 
-def _parse_date_with_format(raw_str: str, fmt: str) -> dt.datetime | None:
+def _format_date_output(parsed_utc: dt.datetime, output_format: str | None) -> str:
+    """Format a UTC datetime using default ISO-8601 or Elastic Java `output_format`."""
+    if output_format is None or not output_format.strip() or output_format in ("ISO8601", "strict_date_optional_time"):
+        if parsed_utc.microsecond:
+            ms = parsed_utc.microsecond // 1000
+            return parsed_utc.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
+        return parsed_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if output_format == "UNIX":
+        return str(int(parsed_utc.timestamp()))
+    if output_format == "UNIX_MS":
+        return str(int(parsed_utc.timestamp() * 1000))
+
+    parts: list[str] = []
+    idx = 0
+    length = len(output_format)
+    frac6 = f"{parsed_utc.microsecond:06d}"
+    while idx < length:
+        ch = output_format[idx]
+        if ch == "'":
+            if idx + 1 < length and output_format[idx + 1] == "'":
+                parts.append("'")
+                idx += 2
+                continue
+            idx += 1
+            while idx < length:
+                c2 = output_format[idx]
+                if c2 == "'":
+                    if idx + 1 < length and output_format[idx + 1] == "'":
+                        parts.append("'")
+                        idx += 2
+                        continue
+                    idx += 1
+                    break
+                parts.append(c2)
+                idx += 1
+            continue
+        if ch.isascii() and ch.isalpha():
+            end = idx + 1
+            while end < length and output_format[end] == ch:
+                end += 1
+            run = output_format[idx:end]
+            idx = end
+            if run in ("yyyy", "uuuu"):
+                parts.append(f"{parsed_utc.year:04d}")
+            elif run in ("yy", "uu"):
+                parts.append(f"{parsed_utc.year % 100:02d}")
+            elif run == "MMMM":
+                parts.append(parsed_utc.strftime("%B"))
+            elif run == "MMM":
+                parts.append(parsed_utc.strftime("%b"))
+            elif run == "MM":
+                parts.append(f"{parsed_utc.month:02d}")
+            elif run == "M":
+                parts.append(str(parsed_utc.month))
+            elif run == "dd":
+                parts.append(f"{parsed_utc.day:02d}")
+            elif run == "d":
+                parts.append(str(parsed_utc.day))
+            elif run == "EEEE":
+                parts.append(parsed_utc.strftime("%A"))
+            elif run in ("EEE", "EE", "E"):
+                parts.append(parsed_utc.strftime("%a"))
+            elif run == "HH":
+                parts.append(f"{parsed_utc.hour:02d}")
+            elif run == "H":
+                parts.append(str(parsed_utc.hour))
+            elif run == "hh":
+                parts.append(parsed_utc.strftime("%I"))
+            elif run == "h":
+                parts.append(str(int(parsed_utc.strftime("%I"))))
+            elif run == "a":
+                parts.append(parsed_utc.strftime("%p"))
+            elif run == "mm":
+                parts.append(f"{parsed_utc.minute:02d}")
+            elif run == "m":
+                parts.append(str(parsed_utc.minute))
+            elif run == "ss":
+                parts.append(f"{parsed_utc.second:02d}")
+            elif run == "s":
+                parts.append(str(parsed_utc.second))
+            elif ch == "S":
+                width = len(run)
+                parts.append((frac6 + ("0" * max(0, width - 6)))[:width])
+            elif run in ("XXX", "XX", "X", "Z"):
+                parts.append("Z")
+            else:
+                parts.append(run)
+            continue
+        parts.append(ch)
+        idx += 1
+    return "".join(parts)
+
+
+def _parse_date_with_format(
+    raw_str: str,
+    fmt: str,
+    *,
+    default_tz: dt.tzinfo = dt.UTC,
+) -> dt.datetime | None:
     """Attempt to parse raw_str using an Elastic date format specification."""
     text = raw_str.strip()
     if fmt in ("ISO8601", "strict_date_optional_time"):
+        if fmt == "strict_date_optional_time" and _ISO_DATE_ONLY_RE.match(text):
+            try:
+                d_only = dt.date.fromisoformat(text)
+            except ValueError:
+                return None
+            naive = dt.datetime(d_only.year, d_only.month, d_only.day, tzinfo=default_tz)
+            return naive.astimezone(dt.UTC)
         if not _RFC3339_RE.match(text):
             return None
         iso_norm = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
@@ -750,7 +1030,7 @@ def _parse_date_with_format(raw_str: str, fmt: str) -> dt.datetime | None:
             parsed = dt.datetime.fromisoformat(iso_norm)
         except ValueError:
             return None
-        return parsed.astimezone(dt.UTC) if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)
+        return parsed.astimezone(dt.UTC) if parsed.tzinfo else parsed.replace(tzinfo=default_tz).astimezone(dt.UTC)
     if fmt == "UNIX":
         try:
             ts = float(text)
@@ -770,15 +1050,25 @@ def _parse_date_with_format(raw_str: str, fmt: str) -> dt.datetime | None:
 
     normalized = re.sub(r"\s+", " ", text)
     for py_fmt in _java_fmt_to_strptime(fmt):
+        needs_year = "%Y" not in py_fmt and "%y" not in py_fmt
+        has_frac = "%f" in py_fmt
+        has_tz = "%z" in py_fmt
         for candidate_text in (text, normalized):
+            prep = candidate_text
+            if has_frac:
+                prep = re.sub(r"\.(\d{6})\d+", r".\1", prep)
+            if has_tz:
+                prep = re.sub(r"([+-]\d{2})$", r"\g<1>00", prep)
             try:
-                parsed = dt.datetime.strptime(candidate_text, py_fmt)
-            except ValueError:
+                if needs_year:
+                    # Use leap year 2024 so yearless "Feb 29 ..." parses cleanly without 1900 failure
+                    parsed = dt.datetime.strptime(f"2024 {prep}", f"%Y {py_fmt}")
+                else:
+                    parsed = dt.datetime.strptime(prep, py_fmt)
+            except (ValueError, re.error):
                 continue
-            if "%Y" not in py_fmt and "%y" not in py_fmt:
-                parsed = parsed.replace(year=dt.datetime.now(dt.UTC).year)
             if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=dt.UTC)
+                parsed = parsed.replace(tzinfo=default_tz).astimezone(dt.UTC)
             else:
                 parsed = parsed.astimezone(dt.UTC)
             return parsed
@@ -789,6 +1079,10 @@ def _run_date(doc: dict[str, Any], params: dict[str, Any]) -> None:
     field = str(params["field"])
     formats = [str(f) for f in params["formats"]]
     target_field = str(params.get("target_field", "@timestamp"))
+    tz_param = params.get("timezone")
+    default_tz = _resolve_timezone(str(tz_param) if tz_param is not None else None)
+    output_format = params.get("output_format")
+    output_fmt_str = str(output_format) if output_format is not None else None
 
     found, raw_val = _get_dotted(doc, field)
     if not found or raw_val is None:
@@ -798,13 +1092,9 @@ def _run_date(doc: dict[str, Any], params: dict[str, Any]) -> None:
         )
     raw_str = str(raw_val)
     for fmt in formats:
-        parsed = _parse_date_with_format(raw_str, fmt)
+        parsed = _parse_date_with_format(raw_str, fmt, default_tz=default_tz)
         if parsed is not None:
-            if parsed.microsecond:
-                ms = parsed.microsecond // 1000
-                formatted = parsed.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
-            else:
-                formatted = parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+            formatted = _format_date_output(parsed, output_fmt_str)
             _set_dotted(doc, target_field, formatted)
             return
 
@@ -845,10 +1135,19 @@ def _convert_scalar(val: Any, target_type: str) -> Any:
     if target_type == "string":
         if isinstance(val, bool):
             return "true" if val else "false"
+        if isinstance(val, (dict, list)):
+            return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
         return str(val)
     if target_type == "boolean":
         if isinstance(val, bool):
             return val
+        if isinstance(val, (int, float)):
+            if isinstance(val, float) and not math.isfinite(val):
+                raise _ProcessorError(
+                    "illegal_argument_exception",
+                    f"Unable to convert non-finite [{val!r}] to boolean",
+                )
+            return val != 0
         if isinstance(val, str):
             low = val.strip().lower()
             if low == "true":
@@ -913,8 +1212,50 @@ def _run_convert(doc: dict[str, Any], params: dict[str, Any]) -> None:
     _set_dotted(doc, target_field, converted)
 
 
+def _translate_java_gsub_replacement(replacement: str, n_groups: int) -> str:
+    """Translate Java `$0`..`$9`/`${N}`/`\\$` replacement references to Python `re.sub` syntax."""
+    out: list[str] = []
+    idx = 0
+    length = len(replacement)
+    while idx < length:
+        ch = replacement[idx]
+        if ch == "\\" and idx + 1 < length:
+            nxt = replacement[idx + 1]
+            if nxt == "$":
+                out.append("$")
+            else:
+                out.append(replacement[idx : idx + 2])
+            idx += 2
+            continue
+        if ch == "$" and idx + 1 < length:
+            nxt = replacement[idx + 1]
+            if nxt == "{":
+                close = replacement.find("}", idx + 2)
+                if close != -1:
+                    inner = replacement[idx + 2 : close]
+                    if inner.isdigit():
+                        out.append(f"\\g<{inner}>")
+                        idx = close + 1
+                        continue
+            elif nxt.isdigit():
+                # Follow Java Matcher semantics: consume 2 digits only if <= groupCount
+                if idx + 2 < length and replacement[idx + 2].isdigit():
+                    two = int(replacement[idx + 1 : idx + 3])
+                    if two <= n_groups:
+                        out.append(f"\\g<{two}>")
+                        idx += 3
+                        continue
+                out.append(f"\\g<{nxt}>")
+                idx += 2
+                continue
+        out.append(ch)
+        idx += 1
+    return "".join(out)
+
+
 def _run_gsub(doc: dict[str, Any], params: dict[str, Any]) -> None:
     field = str(params["field"])
+    target_field = str(params.get("target_field", field))
     pattern = str(params["pattern"])
     replacement = str(params["replacement"])
     ignore_missing = bool(params.get("ignore_missing", False))
@@ -932,24 +1273,26 @@ def _run_gsub(doc: dict[str, Any], params: dict[str, Any]) -> None:
     except re.error as exc:
         raise _ProcessorError("illegal_argument_exception", f"Invalid gsub regex: {exc}") from exc
 
+    py_replacement = _translate_java_gsub_replacement(replacement, compiled.groups)
+
     if isinstance(val, str):
         try:
-            replaced = compiled.sub(replacement, val)
+            replaced = compiled.sub(py_replacement, val)
         except re.error as exc:
             raise _ProcessorError(
                 "illegal_argument_exception",
                 f"Invalid gsub replacement: {exc}",
             ) from exc
-        _set_dotted(doc, field, replaced)
+        _set_dotted(doc, target_field, replaced)
     elif isinstance(val, list) and all(isinstance(item, str) for item in val):
         try:
-            replaced_list = [compiled.sub(replacement, item) for item in val]
+            replaced_list = [compiled.sub(py_replacement, item) for item in val]
         except re.error as exc:
             raise _ProcessorError(
                 "illegal_argument_exception",
                 f"Invalid gsub replacement: {exc}",
             ) from exc
-        _set_dotted(doc, field, replaced_list)
+        _set_dotted(doc, target_field, replaced_list)
     else:
         raise _ProcessorError(
             "illegal_argument_exception",
@@ -957,12 +1300,21 @@ def _run_gsub(doc: dict[str, Any], params: dict[str, Any]) -> None:
         )
 
 
+def _deep_merge_dict(target: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Recursively deep-merge `incoming` dict into `target` dict without clobbering nested siblings."""
+    for key, val in incoming.items():
+        if key in target and isinstance(target[key], dict) and isinstance(val, dict):
+            _deep_merge_dict(target[key], val)
+        else:
+            target[key] = copy.deepcopy(val)
+
+
 def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
     field = str(params["field"])
     target_field = params.get("target_field")
     add_to_root = bool(params.get("add_to_root", False))
     conflict_strategy = str(params.get("add_to_root_conflict_strategy", "replace"))
-    strict_json = bool(params.get("strict_json_parsing", False))
+    allow_duplicate_keys = bool(params.get("allow_duplicate_keys", True))
 
     found, val = _get_dotted(doc, field)
     if not found or val is None:
@@ -979,8 +1331,28 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
     def _reject_const(token: str) -> Any:
         raise ValueError(f"Non-standard JSON constant: {token}")
 
+    def _parse_finite_float(token: str) -> float:
+        fval = float(token)
+        if not math.isfinite(fval):
+            raise ValueError(f"Non-finite JSON float rejected: {token}")
+        return fval
+
+    def _no_dup_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k_item, v_item in pairs:
+            if k_item in out:
+                raise ValueError(f"Duplicate JSON key rejected: {k_item}")
+            out[k_item] = v_item
+        return out
+
     try:
-        parsed = json.loads(val, parse_constant=_reject_const if strict_json else None)
+        # Always reject non-finite floats (NaN/Infinity/1e400) so downstream canonical JSON never crashes
+        parsed = json.loads(
+            val,
+            parse_constant=_reject_const,
+            parse_float=_parse_finite_float,
+            object_pairs_hook=_no_dup_hook if not allow_duplicate_keys else None,
+        )
     except (ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise _ProcessorError(
             "json_parse_exception",
@@ -1001,9 +1373,9 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
                         f"Conflict adding JSON field [{k}] to root",
                     )
                 if conflict_strategy == "merge" and isinstance(doc[k], dict) and isinstance(v, dict):
-                    doc[k].update(v)
+                    _deep_merge_dict(doc[k], v)
                     continue
-            doc[k] = v
+            doc[k] = copy.deepcopy(v)
     else:
         dest = str(target_field) if target_field else field
         _set_dotted(doc, dest, parsed)
@@ -1094,44 +1466,66 @@ _PROCESSOR_HANDLERS = {
 def _lookup_mapping_field(
     mapping: dict[str, Any],
     field_path: str,
-) -> tuple[dict[str, Any] | None, bool]:
+) -> tuple[dict[str, Any] | None, bool, str | None]:
     """Resolve a dotted field path against an ES mapping properties tree.
 
-    Returns (field_def_or_None, is_strict_dynamic).
+    Returns `(field_def_or_None, is_strict_dynamic, intermediate_scalar_type_or_None)`.
+    When an object is supplied for a field mapped as a scalar type (no `"properties"`),
+    `intermediate_scalar_type` is non-None so callers record `wrong_type` even if non-strict.
     """
     is_strict = mapping.get("dynamic") == "strict"
     props = mapping.get("properties")
     if not isinstance(props, dict):
-        return None, is_strict
+        return None, is_strict, None
 
     # Support flat dotted property keys as well as nested `properties` objects
     if field_path in props and isinstance(props[field_path], dict):
-        return props[field_path], is_strict
+        return props[field_path], is_strict, None
 
     parts = field_path.split(".")
+    # Check flat dotted prefix keys mapped to scalar types (e.g. props["source.ip"] = {"type": "ip"})
+    for prefix_len in range(1, len(parts)):
+        prefix_key = ".".join(parts[:prefix_len])
+        flat_entry = props.get(prefix_key)
+        if isinstance(flat_entry, dict) and not isinstance(flat_entry.get("properties"), dict):
+            flat_type = flat_entry.get("type")
+            if isinstance(flat_type, str) and flat_type not in ("object", "nested", "flattened"):
+                return None, is_strict, flat_type
+            if flat_type == "flattened":
+                return None, False, None
+
     cur_props: dict[str, Any] = props
     for idx, part in enumerate(parts):
         entry = cur_props.get(part)
         if not isinstance(entry, dict):
-            return None, is_strict
+            return None, is_strict, None
         if entry.get("dynamic") == "strict":
             is_strict = True
         if idx == len(parts) - 1:
-            return entry, is_strict
+            return entry, is_strict, None
         sub_props = entry.get("properties")
         if not isinstance(sub_props, dict):
-            return None, is_strict
+            entry_type = entry.get("type")
+            if entry_type == "flattened":
+                return None, False, None
+            if isinstance(entry_type, str) and entry_type not in ("object", "nested"):
+                return None, is_strict, entry_type
+            return None, is_strict, None
         cur_props = sub_props
-    return None, is_strict
+    return None, is_strict, None
 
 
-def _validate_value_against_es_type(val: Any, es_type: str) -> str | None:
+def _validate_value_against_es_type(
+    val: Any,
+    es_type: str,
+    field_path: str = "",
+) -> str | None:
     """Validate a leaf value against an ES mapping field type; return error reason or None."""
     if val is None:
         return None
     if isinstance(val, list):
         for item in val:
-            err = _validate_value_against_es_type(item, es_type)
+            err = _validate_value_against_es_type(item, es_type, field_path)
             if err is not None:
                 return err
         return None
@@ -1143,13 +1537,20 @@ def _validate_value_against_es_type(val: Any, es_type: str) -> str | None:
         except ValueError:
             return f"[{val}] is not an IP string literal"
         return None
-    if es_type in ("integer", "long", "short", "byte"):
+    if es_type in _ES_INT_BOUNDS:
         if isinstance(val, bool) or not isinstance(val, int):
             return f"expected {es_type}, got {type(val).__name__}"
+        lo, hi = _ES_INT_BOUNDS[es_type]
+        if not (lo <= val <= hi):
+            return f"value [{val}] out of signed {es_type} range [{lo}, {hi}]"
+        if (field_path == "port" or field_path.endswith(".port")) and not (0 <= val <= 65535):
+            return f"port value [{val}] out of valid TCP/UDP port range [0, 65535]"
         return None
     if es_type in ("float", "double", "half_float", "scaled_float"):
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             return f"expected {es_type}, got {type(val).__name__}"
+        if not math.isfinite(val):
+            return f"non-finite {es_type} value [{val!r}] rejected"
         return None
     if es_type == "boolean":
         if not isinstance(val, bool):
@@ -1161,11 +1562,14 @@ def _validate_value_against_es_type(val: Any, es_type: str) -> str | None:
         return None
     if es_type == "date":
         if isinstance(val, int) and not isinstance(val, bool):
+            lo, hi = _ES_INT_BOUNDS["long"]
+            if not (lo <= val <= hi):
+                return f"epoch date [{val}] out of signed long range"
             return None
-        if not isinstance(val, str) or _parse_date_with_format(val, "ISO8601") is None:
+        if not isinstance(val, str) or _parse_date_with_format(val, "strict_date_optional_time") is None:
             return f"failed to parse date field [{val!r}]"
         return None
-    if es_type in ("object", "flattened"):
+    if es_type in ("object", "nested", "flattened"):
         if not isinstance(val, dict):
             return f"expected {es_type} object, got {type(val).__name__}"
         return None
@@ -1289,24 +1693,58 @@ class MockESAdapter:
     def health(self, node: Literal["eval-es", "sandbox-es"]) -> bool:
         return not self._stopped_nodes.get(node, True)
 
-    def _execute_pipeline_on_doc(
+    def _run_processor_sequence(
         self,
-        pipeline: dict[str, Any],
-        source_doc: dict[str, Any],
+        processors: list[Any],
+        cur: dict[str, Any],
         *,
         verbose: bool,
-    ) -> dict[str, Any]:
-        cur = copy.deepcopy(source_doc)
-        processors = pipeline.get("processors", [])
-        if not isinstance(processors, list):
-            raise WorkbenchError(
-                ReasonCode.ES_ERROR,
-                "Pipeline processors must be a list",
-                http_status=400,
-            )
-
+        depth: int = 0,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         proc_results: list[dict[str, Any]] = []
         fatal_error: dict[str, Any] | None = None
+
+        def _handle_failure(
+            err_obj: dict[str, Any],
+            proc_type: str,
+            tag: Any,
+            ignore_failure: bool,
+            on_failure: Any,
+        ) -> tuple[bool, dict[str, Any] | None]:
+            """Handle processor failure via ignore_failure or processor on_failure chain.
+
+            Returns `(should_continue, updated_fatal_error)`.
+            """
+            entry_rec: dict[str, Any] | None = None
+            if verbose:
+                entry_rec = {
+                    "processor_type": proc_type,
+                    "tag": tag,
+                    "status": "error",
+                    "doc": {"_source": copy.deepcopy(cur)},
+                    "error": err_obj,
+                }
+                proc_results.append(entry_rec)
+            if ignore_failure:
+                return True, None
+            if isinstance(on_failure, list) and depth < 4:
+                _set_dotted(cur, "_ingest.on_failure_message", str(err_obj.get("reason", "")))
+                _set_dotted(cur, "_ingest.on_failure_processor_type", proc_type)
+                if tag is not None:
+                    _set_dotted(cur, "_ingest.on_failure_processor_tag", str(tag))
+                of_results, of_fatal = self._run_processor_sequence(
+                    on_failure,
+                    cur,
+                    verbose=verbose,
+                    depth=depth + 1,
+                )
+                if entry_rec is not None:
+                    entry_rec["on_failure_results"] = of_results
+                    entry_rec["doc"] = {"_source": copy.deepcopy(cur)}
+                if of_fatal is not None:
+                    return False, of_fatal
+                return True, None
+            return False, err_obj
 
         for proc in processors:
             if not isinstance(proc, dict) or len(proc) != 1:
@@ -1319,6 +1757,7 @@ class MockESAdapter:
             params = raw_params if isinstance(raw_params, dict) else {}
             tag = params.get("tag")
             ignore_failure = bool(params.get("ignore_failure", False))
+            on_failure = params.get("on_failure")
             if_cond = params.get("if")
 
             # Evaluate inner `if` guard
@@ -1333,19 +1772,10 @@ class MockESAdapter:
                     }
                     if tag is not None:
                         err_obj["tag"] = tag
-                    if verbose:
-                        proc_results.append(
-                            {
-                                "processor_type": proc_type,
-                                "tag": tag,
-                                "status": "error",
-                                "doc": {"_source": copy.deepcopy(cur)},
-                                "error": err_obj,
-                            }
-                        )
-                    if ignore_failure:
+                    cont, sub_err = _handle_failure(err_obj, proc_type, tag, ignore_failure, on_failure)
+                    if cont:
                         continue
-                    fatal_error = err_obj
+                    fatal_error = sub_err
                     break
                 if not should_run:
                     if verbose:
@@ -1368,19 +1798,10 @@ class MockESAdapter:
                 }
                 if tag is not None:
                     err_obj["tag"] = tag
-                if verbose:
-                    proc_results.append(
-                        {
-                            "processor_type": proc_type,
-                            "tag": tag,
-                            "status": "error",
-                            "doc": {"_source": copy.deepcopy(cur)},
-                            "error": err_obj,
-                        }
-                    )
-                if ignore_failure:
+                cont, sub_err = _handle_failure(err_obj, proc_type, tag, ignore_failure, on_failure)
+                if cont:
                     continue
-                fatal_error = err_obj
+                fatal_error = sub_err
                 break
 
             try:
@@ -1402,20 +1823,52 @@ class MockESAdapter:
                 }
                 if tag is not None:
                     err_obj["tag"] = tag
-                if verbose:
-                    proc_results.append(
-                        {
-                            "processor_type": proc_type,
-                            "tag": tag,
-                            "status": "error",
-                            "doc": {"_source": copy.deepcopy(cur)},
-                            "error": err_obj,
-                        }
-                    )
-                if ignore_failure:
+                cont, sub_err = _handle_failure(err_obj, proc_type, tag, ignore_failure, on_failure)
+                if cont:
                     continue
-                fatal_error = err_obj
+                fatal_error = sub_err
                 break
+
+        return proc_results, fatal_error
+
+    def _execute_pipeline_on_doc(
+        self,
+        pipeline: dict[str, Any],
+        source_doc: dict[str, Any],
+        *,
+        verbose: bool,
+    ) -> dict[str, Any]:
+        cur = copy.deepcopy(source_doc)
+        processors = pipeline.get("processors", [])
+        if not isinstance(processors, list):
+            raise WorkbenchError(
+                ReasonCode.ES_ERROR,
+                "Pipeline processors must be a list",
+                http_status=400,
+            )
+
+        proc_results, fatal_error = self._run_processor_sequence(
+            processors,
+            cur,
+            verbose=verbose,
+            depth=0,
+        )
+
+        # Execute pipeline-level `on_failure` chain if main pipeline raised an unhandled error
+        pipe_on_failure = pipeline.get("on_failure")
+        if fatal_error is not None and isinstance(pipe_on_failure, list):
+            _set_dotted(cur, "_ingest.on_failure_message", str(fatal_error.get("reason", "")))
+            if "processor_type" in fatal_error:
+                _set_dotted(cur, "_ingest.on_failure_processor_type", str(fatal_error["processor_type"]))
+            if "tag" in fatal_error and fatal_error["tag"] is not None:
+                _set_dotted(cur, "_ingest.on_failure_processor_tag", str(fatal_error["tag"]))
+            _, pipe_of_fatal = self._run_processor_sequence(
+                pipe_on_failure,
+                cur,
+                verbose=verbose,
+                depth=1,
+            )
+            fatal_error = pipe_of_fatal
 
         if verbose:
             entry: dict[str, Any] = {
@@ -1485,14 +1938,43 @@ class MockESAdapter:
             if "error" in entry:
                 pipeline_errors += 1
                 continue
-            if not mapping:
-                continue
             source = entry.get("doc", {}).get("_source", {})
             leaves = _flatten_leaf_fields(source)
             for field_path, val in leaves.items():
-                if field_path.startswith("_"):
+                if field_path == "_ingest" or field_path.startswith("_ingest."):
                     continue
-                field_def, is_strict = _lookup_mapping_field(mapping, field_path)
+                if field_path.startswith("_"):
+                    undeclared_fields += 1
+                    mapping_errors.append(
+                        {
+                            "doc_index": doc_idx,
+                            "kind": "undeclared_field",
+                            "field": field_path,
+                            "reason": (
+                                f"Field [{field_path}] is a metadata field and cannot be "
+                                f"added inside a document"
+                            ),
+                        }
+                    )
+                    continue
+                if not mapping:
+                    continue
+                field_def, is_strict, scalar_conflict = _lookup_mapping_field(mapping, field_path)
+                if scalar_conflict is not None:
+                    wrong_type_fields += 1
+                    mapping_errors.append(
+                        {
+                            "doc_index": doc_idx,
+                            "kind": "wrong_type",
+                            "field": field_path,
+                            "expected_type": scalar_conflict,
+                            "reason": (
+                                f"object mapping tried to parse field [{field_path}] as object, "
+                                f"but parent is mapped as scalar [{scalar_conflict}]"
+                            ),
+                        }
+                    )
+                    continue
                 if field_def is None:
                     if is_strict:
                         undeclared_fields += 1
@@ -1509,8 +1991,29 @@ class MockESAdapter:
                         )
                     continue
                 es_type = field_def.get("type")
+                if isinstance(field_def.get("properties"), dict) and not isinstance(es_type, str):
+                    is_valid_obj = (
+                        val is None
+                        or isinstance(val, dict)
+                        or (isinstance(val, list) and all(item is None or isinstance(item, dict) for item in val))
+                    )
+                    if not is_valid_obj:
+                        wrong_type_fields += 1
+                        mapping_errors.append(
+                            {
+                                "doc_index": doc_idx,
+                                "kind": "wrong_type",
+                                "field": field_path,
+                                "expected_type": "object",
+                                "reason": (
+                                    f"object mapping for [{field_path}] tried to parse field "
+                                    f"as object, but found scalar [{type(val).__name__}]"
+                                ),
+                            }
+                        )
+                    continue
                 if isinstance(es_type, str):
-                    type_err = _validate_value_against_es_type(val, es_type)
+                    type_err = _validate_value_against_es_type(val, es_type, field_path)
                     if type_err is not None:
                         wrong_type_fields += 1
                         mapping_errors.append(

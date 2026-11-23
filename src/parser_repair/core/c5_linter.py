@@ -75,6 +75,8 @@ _GROK_TOKEN_RE: re.Pattern[str] = re.compile(
     r"%\{(?P<macro>[A-Z0-9_]+)(?::(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?)?\}"
 )
 _ONIG_NAMED_RE: re.Pattern[str] = re.compile(r"\(\?<([a-zA-Z0-9_.-]+)>")
+_NAMED_CAPTURE_KEY_RE: re.Pattern[str] = re.compile(r"\(\?(?:P)?<([a-zA-Z0-9_.-]+)>")
+_DISSECT_CAPTURE_RE: re.Pattern[str] = re.compile(r"%\{([^}]*)\}")
 _PLAIN_LITERAL_META: frozenset[str] = frozenset("*+?(){}|[]^$.")
 
 _SCHEMA_KNOWN_SEGMENTS: frozenset[str] = frozenset(
@@ -170,8 +172,34 @@ _STANDARD_GROK_MACROS: dict[str, str] = {
         r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
         r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
     ),
-    "IPV6": r"(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}|::1|::",
-    "IP": r"(?:(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}|::1|::|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))",
+    "IPV6": (
+        r"(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
+        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
+        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
+    ),
+    "IP": (
+        r"(?:(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
+        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
+        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
+        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
+        r"|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
+        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))"
+    ),
     "HOSTNAME": (
         r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})"
         r"(?:\.(?:[0-9A-Za-z][0-9A-Za-z-]{0,62}))*\.?\b"
@@ -915,6 +943,30 @@ def _analyze_ast_redos(node: _RegexNode) -> str | None:
                         chain_len = 0
                         active_chars = frozenset()
 
+            # 3. Consecutive overlapping optional atoms (>= _HIGH_REPEAT_BOUND = 8),
+            #    e.g. Thompson unrolled bomb `z?z?...z?zz...z` causing 2^N backtracking.
+            opt_run_len = 0
+            opt_run_chars: frozenset[int] = frozenset()
+            for item in branch:
+                if isinstance(item, _AnchorNode):
+                    continue
+                item_chars = _all_chars(item)
+                if _is_nullable(item) and item_chars:
+                    if opt_run_len == 0:
+                        opt_run_len = 1
+                        opt_run_chars = item_chars
+                    elif opt_run_chars & item_chars:
+                        opt_run_len += 1
+                        opt_run_chars = opt_run_chars | item_chars
+                        if opt_run_len >= _HIGH_REPEAT_BOUND:
+                            return "adjacent_overlapping_unbounded_quantifiers"
+                    else:
+                        opt_run_len = 1
+                        opt_run_chars = item_chars
+                else:
+                    opt_run_len = 0
+                    opt_run_chars = frozenset()
+
             for item in branch:
                 sub = _analyze_ast_redos(item)
                 if sub is not None:
@@ -1301,6 +1353,47 @@ def _scan_nested_script_or_if(
     elif isinstance(obj, list):
         for idx, item in enumerate(obj):
             _scan_nested_script_or_if(item, [*segments, str(idx)], findings, banned_procs=banned_procs)
+
+
+def _is_valid_field_name(name: Any) -> bool:
+    """Return True iff `name` matches ASCII field policy AND has no leading `_` metadata prefix."""
+    return (
+        isinstance(name, str)
+        and _FIELD_NAME_RE.fullmatch(name) is not None
+        and not name.startswith("_")
+    )
+
+
+def _has_disallowed_grok_capture_field(pattern: str) -> bool:
+    """Return True if a grok pattern defines a leading-`_` capture key (`(?<_foo>)` / `%{WORD:_foo}`)."""
+    for m in _GROK_TOKEN_RE.finditer(pattern):
+        field_name = m.group("field")
+        if field_name is not None and not _is_valid_field_name(field_name):
+            return True
+    for m_raw in _NAMED_CAPTURE_KEY_RE.finditer(pattern):
+        field_name = m_raw.group(1)
+        if not _is_valid_field_name(field_name):
+            return True
+    return False
+
+
+def _has_disallowed_dissect_capture_field(pattern: str) -> bool:
+    """Return True if a dissect pattern writes to a leading-`_` top-level metadata key."""
+    for m in _DISSECT_CAPTURE_RE.finditer(pattern):
+        raw_spec = m.group(1)
+        spec = raw_spec[:-2] if raw_spec.endswith("->") else raw_spec
+        if not spec or spec.startswith("?") or spec.startswith("&"):
+            continue
+        if spec.startswith("+"):
+            body = spec[1:]
+            kname = body.rsplit("/", 1)[0] if "/" in body else body
+            if kname.startswith("&"):
+                continue
+        else:
+            kname = spec
+        if kname and not _is_valid_field_name(kname):
+            return True
+    return False
 
 
 def _build_rejection_result(
@@ -1764,7 +1857,7 @@ def lint_raw_reply(
                         continue
                     ptype_spec = param_defs[pk].get("type")
                     if ptype_spec == "field_name":
-                        if not isinstance(pv, str) or _FIELD_NAME_RE.fullmatch(pv) is None:
+                        if not _is_valid_field_name(pv):
                             findings.append(
                                 {
                                     "code": ReasonCode.SCHEMA_VIOLATION.value,
@@ -1772,12 +1865,15 @@ def lint_raw_reply(
                                         ["ops", str(op_idx), "processor", ptype_s, str(pk)],
                                         allow_banned_proc=banned_procs,
                                     ),
-                                    "detail": "Field name must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$.",
+                                    "detail": (
+                                        "Field name must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$ "
+                                        "and must not start with '_'."
+                                    ),
                                 }
                             )
                     elif ptype_spec == "array<field_name>" and isinstance(pv, list):
                         for f_idx, fname in enumerate(pv):
-                            if not isinstance(fname, str) or _FIELD_NAME_RE.fullmatch(fname) is None:
+                            if not _is_valid_field_name(fname):
                                 findings.append(
                                     {
                                         "code": ReasonCode.SCHEMA_VIOLATION.value,
@@ -1792,11 +1888,14 @@ def lint_raw_reply(
                                             ],
                                             allow_banned_proc=banned_procs,
                                         ),
-                                        "detail": "Field name entry must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$.",
+                                        "detail": (
+                                            "Field name entry must match ASCII policy "
+                                            "^[a-zA-Z0-9_.-]{1,128}$ and must not start with '_'."
+                                        ),
                                     }
                                 )
                     if ptype_s == "grok" and pk == "pattern_definitions" and isinstance(pv, dict):
-                        for def_k in pv:
+                        for def_k, def_v in pv.items():
                             if not isinstance(def_k, str) or _GROK_DEF_KEY_RE.fullmatch(def_k) is None:
                                 findings.append(
                                     {
@@ -1815,6 +1914,73 @@ def lint_raw_reply(
                                         "detail": "Grok pattern_definitions key must match ^[A-Z0-9_]{1,64}$.",
                                     }
                                 )
+                            elif isinstance(def_v, str) and _has_disallowed_grok_capture_field(def_v):
+                                findings.append(
+                                    {
+                                        "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                        "path": _format_path(
+                                            [
+                                                "ops",
+                                                str(op_idx),
+                                                "processor",
+                                                "grok",
+                                                "pattern_definitions",
+                                                sanitize_unknown_key(str(def_k)),
+                                            ],
+                                            allow_banned_proc=banned_procs,
+                                        ),
+                                        "detail": "Grok capture field name must not start with '_'.",
+                                    }
+                                )
+                    elif ptype_s == "grok" and pk == "patterns" and isinstance(pv, list):
+                        for pat_idx, pat in enumerate(pv):
+                            if isinstance(pat, str) and _has_disallowed_grok_capture_field(pat):
+                                findings.append(
+                                    {
+                                        "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                        "path": _format_path(
+                                            [
+                                                "ops",
+                                                str(op_idx),
+                                                "processor",
+                                                "grok",
+                                                "patterns",
+                                                str(pat_idx),
+                                            ],
+                                            allow_banned_proc=banned_procs,
+                                        ),
+                                        "detail": "Grok capture field name must not start with '_'.",
+                                    }
+                                )
+                    elif ptype_s == "dissect" and pk == "pattern" and isinstance(pv, str):
+                        if _has_disallowed_dissect_capture_field(pv):
+                            findings.append(
+                                {
+                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                    "path": _format_path(
+                                        ["ops", str(op_idx), "processor", "dissect", "pattern"],
+                                        allow_banned_proc=banned_procs,
+                                    ),
+                                    "detail": "Dissect capture field name must not start with '_'.",
+                                }
+                            )
+                    elif (
+                        ptype_s == "kv"
+                        and pk == "prefix"
+                        and isinstance(pv, str)
+                        and pv.startswith("_")
+                        and not pparams.get("target_field")
+                    ):
+                        findings.append(
+                            {
+                                "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                "path": _format_path(
+                                    ["ops", str(op_idx), "processor", "kv", "prefix"],
+                                    allow_banned_proc=banned_procs,
+                                ),
+                                "detail": "KV root prefix must not start with '_'.",
+                            }
+                        )
 
     # Check #9: static redos_risk (regex patterns, grok definitions & separators)
     if isinstance(ops, list):

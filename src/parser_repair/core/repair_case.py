@@ -101,7 +101,7 @@ def strip_processor_metadata(
 
 
 def _escape_data_json(obj: Any) -> str:
-    """Serialize compact canonical UTF-8 JSON with `<`, `>`, `&` escaped as Unicode sequences."""
+    """Serialize compact canonical UTF-8 JSON escaping `<`, `>`, `&`, `U+2028`/`U+2029`, and Bidi controls."""
     return escape_data_json(obj)
 
 
@@ -235,6 +235,11 @@ def build_and_check_budget(
         attempt_no=attempt_no,
         prior_feedback=attempt_feedback,
     )
+    # Token budget note (ADR-033 / MED-3): `effective_cap <= 14,336` caps raw system + user
+    # prompt tokens, intentionally reserving >= 2,048 tokens of headroom inside a 16,384+
+    # context window for chat-template role framing and completion (`max_tokens = 2,048`).
+    # `llama-server` compiles `C4Request v1.response_format` JSON Schema server-side into
+    # a GBNF grammar outside the prompt token stream.
     input_tokens = llm.tokenize(f"{system_prompt_text}\n{rendered_user_prompt}")
     within_budget = input_tokens <= effective_cap
 

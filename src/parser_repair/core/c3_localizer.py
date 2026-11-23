@@ -41,6 +41,19 @@ _DISSECT_CAPTURE_RE: re.Pattern[str] = re.compile(r"%\{([^}]*)\}")
 _IF_CONTAINS_RE: re.Pattern[str] = re.compile(
     r"ctx\.message(?:\?\.|\.)contains\(\s*['\"]([^'\"]+)['\"]\s*\)"
 )
+_DEFAULT_CRITICAL_FIELDS: frozenset[str] = frozenset(
+    {
+        "event.code",
+        "event.action",
+        "event.outcome",
+        "source.ip",
+        "source.port",
+        "destination.ip",
+        "destination.port",
+        "network.transport",
+        "user.name",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -189,6 +202,7 @@ def localize_suspects(
     pipeline: dict[str, Any],
     shown_failing: list[dict[str, Any]],
     es_read: ESReadClient,
+    critical_fields: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None = None,
 ) -> LocalizationResult:
     """Localize top 0-3 suspect processor pointers using verbose `eval-es` simulation."""
     t0 = time.perf_counter()
@@ -199,6 +213,10 @@ def localize_suspects(
             hints=[],
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 3),
         )
+
+    crit_guard: frozenset[str] = _DEFAULT_CRITICAL_FIELDS | frozenset(
+        str(f) for f in (critical_fields or ())
+    )
 
     sim_docs = [{"_source": {"message": str(item.get("message", ""))}} for item in shown_failing]
     sim_resp = es_read.simulate("eval-es", pipeline, sim_docs, verbose=True)
@@ -240,6 +258,7 @@ def localize_suspects(
 
         prev_flat: dict[str, Any] = {"message": raw_msg}
         field_last_writer: dict[str, int] = {}
+        step_upstream_writers: dict[int, set[int]] = {}
         executed_indices: list[int] = []
         errored = False
         final_source_doc = doc_res.get("doc", {}).get("_source", {})
@@ -252,6 +271,17 @@ def localize_suspects(
             if k != "message"
             and (k not in final_flat_all or not _strict_eq(final_flat_all[k], exp_v))
         }
+        final_spurious_critical_keys: set[str] = (
+            {
+                k
+                for k in final_flat_all
+                if k != "message"
+                and k not in expected_flat
+                and (k in crit_guard or any(k.startswith(f"{cf}.") for cf in crit_guard))
+            }
+            if expected_flat
+            else set()
+        )
 
         for step_idx, pr in enumerate(proc_results):
             if step_idx >= n_procs or not isinstance(pr, dict):
@@ -263,6 +293,14 @@ def localize_suspects(
                 continue
 
             if status == "error" or "error" in pr:
+                if bool(params.get("ignore_failure", False)):
+                    # Non-fatal ignored failure: continue tracing downstream steps so real
+                    # fatal errors or silent-corruption culprits downstream are localized.
+                    executed_indices.append(step_idx)
+                    cur_err_source = pr.get("doc", {}).get("_source", {})
+                    if isinstance(cur_err_source, dict):
+                        prev_flat = _flatten_leaf_fields(cur_err_source)
+                    continue
                 errored = True
                 raw_err = pr.get("error")
                 err_info: dict[str, Any] = raw_err if isinstance(raw_err, dict) else {}
@@ -311,6 +349,22 @@ def localize_suspects(
                 for k, v in cur_flat.items()
                 if k not in prev_flat or not _strict_eq(prev_flat[k], v)
             }
+            # Record prior writers BEFORE overwriting field_last_writer[k] = step_idx
+            # so mutating steps still accurately attribute their upstream writers.
+            prev_writers: dict[str, int] = {
+                k: field_last_writer[k]
+                for k in changed_keys
+                if k in field_last_writer
+            }
+            step_read_upstreams: set[int] = set()
+            for rf in _processor_reads(ptype, params):
+                if rf != "message":
+                    prev_w = prev_writers.get(rf, field_last_writer.get(rf))
+                    if prev_w is not None and prev_w != step_idx:
+                        step_read_upstreams.add(prev_w)
+            if step_read_upstreams:
+                step_upstream_writers[step_idx] = step_read_upstreams
+
             for k in changed_keys:
                 field_last_writer[k] = step_idx
 
@@ -326,6 +380,12 @@ def localize_suspects(
                             f"Processor /processors/{step_idx} ({ptype}) produced divergent "
                             f"value/type for '{k}' (expected {type(expected_flat[k]).__name__})."
                         )
+                elif k in final_spurious_critical_keys:
+                    _record_suspect(step_idx, "value_divergence", 80.0)
+                    _add_hint(
+                        f"Processor /processors/{step_idx} ({ptype}) emitted unexpected "
+                        f"critical field '{k}'."
+                    )
                 elif k in final_flat_all:
                     # Unexpected key persists to final doc; check if it stole a missing expected field's value
                     val = cur_flat[k]
@@ -352,7 +412,14 @@ def localize_suspects(
                         f"Processor /processors/{step_idx} ({ptype}) left '{target_field}' "
                         f"divergent from expected {type(expected_flat[target_field]).__name__}."
                     )
-                    upstream_idx = field_last_writer.get(target_field)
+                    src_field = str(params.get("field") or target_field)
+                    upstream_idx = prev_writers.get(target_field)
+                    if upstream_idx is None:
+                        upstream_idx = field_last_writer.get(target_field)
+                    if upstream_idx is None or upstream_idx == step_idx:
+                        upstream_idx = prev_writers.get(src_field)
+                        if upstream_idx is None:
+                            upstream_idx = field_last_writer.get(src_field)
                     if upstream_idx is not None and upstream_idx != step_idx:
                         _record_suspect(upstream_idx, "upstream_setter", 25.0)
 
@@ -403,6 +470,9 @@ def localize_suspects(
             # Ensure upstream setters of top non-grok suspects are surfaced when relevant
             for idx in list(scores.keys()):
                 if best_kind.get(idx) in ("value_divergence", "missing_field"):
+                    for u_idx in sorted(step_upstream_writers.get(idx, set())):
+                        if u_idx != idx and u_idx not in scores:
+                            _record_suspect(u_idx, "upstream_setter", 15.0)
                     ptype, params = unpacked[idx]
                     for rf in _processor_reads(ptype, params):
                         if rf != "message" and rf in field_last_writer:

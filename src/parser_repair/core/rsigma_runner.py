@@ -24,8 +24,18 @@ import yaml
 
 from parser_repair import RSIGMA_SCHEMA_VERSION
 
-_COND_TOKEN_RE = re.compile(
-    r"\s*(\(|\)|\b(?:and|or|not|of|them|all)\b|\b\d+\b|[A-Za-z_][A-Za-z0-9_*?-]*)"
+_COND_WORD_RE = re.compile(r"[A-Za-z0-9_*?-]+")
+_SUPPORTED_MODIFIERS: frozenset[str] = frozenset(
+    {
+        "all",
+        "cased",
+        "cidr",
+        "contains",
+        "endswith",
+        "exists",
+        "re",
+        "startswith",
+    }
 )
 
 
@@ -58,8 +68,8 @@ def _lookup_field(doc: dict[str, Any], field_path: str) -> tuple[bool, Any]:
 
 
 def _wildcard_to_regex(pattern: str) -> str:
-    """Convert Sigma wildcard pattern (`*` and `?`) to anchored regex."""
-    out: list[str] = ["^"]
+    """Convert Sigma wildcard pattern (`*` and `?`) to strictly anchored regex."""
+    out: list[str] = [r"\A"]
     idx = 0
     while idx < len(pattern):
         ch = pattern[idx]
@@ -74,8 +84,36 @@ def _wildcard_to_regex(pattern: str) -> str:
         else:
             out.append(re.escape(ch))
         idx += 1
-    out.append("$")
+    out.append(r"\Z")
     return "".join(out)
+
+
+def _iter_leaf_values(obj: Any) -> list[str]:
+    """Collect stringified scalar leaf values only (never JSON object keys)."""
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for val in obj.values():
+            out.extend(_iter_leaf_values(val))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_iter_leaf_values(item))
+    elif obj is not None:
+        out.append(str(obj))
+    return out
+
+
+def _validate_selection_modifiers(block: Any) -> None:
+    """Fail closed on unsupported Sigma field modifiers before evaluation."""
+    if isinstance(block, dict):
+        for k in block:
+            parts = str(k).split("|")
+            unknown = [m.lower() for m in parts[1:] if m.lower() not in _SUPPORTED_MODIFIERS]
+            if unknown:
+                raise ValueError(f"Unsupported Sigma field modifier(s): {unknown!r}")
+    elif isinstance(block, list):
+        for item in block:
+            if isinstance(item, dict):
+                _validate_selection_modifiers(item)
 
 
 def _match_single_value(
@@ -86,6 +124,8 @@ def _match_single_value(
     """Match a single concrete event value against a single Sigma expected pattern."""
     if isinstance(actual, list):
         return any(_match_single_value(item, expected, modifiers) for item in actual)
+    if isinstance(actual, dict):
+        return False
 
     if expected is None:
         return actual is None
@@ -93,34 +133,43 @@ def _match_single_value(
         return False
 
     cased = "cased" in modifiers
+    has_cidr = "cidr" in modifiers
+    has_re = "re" in modifiers
+    str_mods = [m for m in modifiers if m in ("contains", "startswith", "endswith")]
 
-    if "cidr" in modifiers:
-        if not isinstance(actual, str) or not isinstance(expected, str):
-            return False
-        try:
-            addr = ipaddress.ip_address(actual.strip())
-            net = ipaddress.ip_network(expected.strip(), strict=False)
-        except ValueError:
-            return False
-        return addr in net
+    if has_cidr or has_re or str_mods:
+        if has_cidr:
+            if not isinstance(actual, str) or not isinstance(expected, str):
+                return False
+            try:
+                addr = ipaddress.ip_address(actual.strip())
+                net = ipaddress.ip_network(expected.strip(), strict=False)
+            except ValueError:
+                return False
+            if addr not in net:
+                return False
 
-    if "re" in modifiers:
-        if not isinstance(expected, str):
-            return False
-        flags = 0 if cased else re.IGNORECASE
-        return re.search(expected, str(actual), flags=flags) is not None
+        if has_re:
+            if not isinstance(expected, str):
+                return False
+            flags = 0 if cased else re.IGNORECASE
+            if re.search(expected, str(actual), flags=flags) is None:
+                return False
 
-    if "contains" in modifiers or "startswith" in modifiers or "endswith" in modifiers:
-        s_act = str(actual)
-        s_exp = str(expected)
-        if not cased:
-            s_act = s_act.lower()
-            s_exp = s_exp.lower()
-        if "contains" in modifiers:
-            return s_exp in s_act
-        if "startswith" in modifiers:
-            return s_act.startswith(s_exp)
-        return s_act.endswith(s_exp)
+        if str_mods:
+            s_act = str(actual)
+            s_exp = str(expected)
+            if not cased:
+                s_act = s_act.lower()
+                s_exp = s_exp.lower()
+            if "contains" in str_mods and s_exp not in s_act:
+                return False
+            if "startswith" in str_mods and not s_act.startswith(s_exp):
+                return False
+            if "endswith" in str_mods and not s_act.endswith(s_exp):
+                return False
+
+        return True
 
     # Strict boolean vs integer separation (True != 1 in JSON/ECS!)
     if isinstance(expected, bool) or isinstance(actual, bool):
@@ -131,7 +180,7 @@ def _match_single_value(
 
     if isinstance(expected, str) and isinstance(actual, str):
         if "*" in expected or "?" in expected:
-            flags = 0 if cased else re.IGNORECASE
+            flags = re.DOTALL | (0 if cased else re.IGNORECASE)
             return re.search(_wildcard_to_regex(expected), actual, flags=flags) is not None
         return actual == expected if cased else actual.lower() == expected.lower()
 
@@ -147,6 +196,9 @@ def _match_field_predicate(
     parts = field_spec.split("|")
     field_path = parts[0]
     modifiers = [m.lower() for m in parts[1:]]
+    unknown_mods = [m for m in modifiers if m not in _SUPPORTED_MODIFIERS]
+    if unknown_mods:
+        raise ValueError(f"Unsupported Sigma field modifier(s): {unknown_mods!r}")
 
     found, actual = _lookup_field(doc, field_path)
 
@@ -174,20 +226,59 @@ def _match_field_predicate(
 def _eval_selection_block(doc: dict[str, Any], block: Any) -> bool:
     """Evaluate a named Sigma detection block (dict = AND, list = OR)."""
     if isinstance(block, dict):
+        if not block:
+            return False
         return all(_match_field_predicate(doc, str(k), v) for k, v in block.items())
     if isinstance(block, list):
         # Keyword list or list of sub-selection maps -> OR across entries
+        leaf_values: list[str] | None = None
         for item in block:
             if isinstance(item, dict):
                 if _eval_selection_block(doc, item):
                     return True
-            else:
-                # Bare keyword list matches anywhere across doc string values
-                needle = str(item).lower()
-                if needle in json.dumps(doc, ensure_ascii=False).lower():
-                    return True
+            elif item is not None:
+                # Bare keyword list matches strictly against scalar leaf values (never JSON keys)
+                if leaf_values is None:
+                    leaf_values = _iter_leaf_values(doc)
+                if isinstance(item, str) and ("*" in item or "?" in item):
+                    pat = _wildcard_to_regex(item)
+                    if any(
+                        re.search(pat, lv, flags=re.IGNORECASE | re.DOTALL) is not None
+                        for lv in leaf_values
+                    ):
+                        return True
+                else:
+                    needle = str(item).lower()
+                    if any(needle in lv.lower() for lv in leaf_values):
+                        return True
         return False
     return False
+
+
+def _tokenize_condition(condition: str) -> list[str]:
+    """Full-span Sigma condition tokenizer rejecting any unexpected characters."""
+    tokens: list[str] = []
+    pos = 0
+    length = len(condition)
+    while pos < length:
+        while pos < length and condition[pos].isspace():
+            pos += 1
+        if pos >= length:
+            break
+        ch = condition[pos]
+        if ch in ("(", ")"):
+            tokens.append(ch)
+            pos += 1
+            continue
+        match = _COND_WORD_RE.match(condition, pos)
+        if match is not None:
+            tokens.append(match.group(0))
+            pos = match.end()
+            continue
+        raise ValueError(f"Unexpected character in Sigma condition at offset {pos}: {ch!r}")
+    if not tokens:
+        raise ValueError(f"Empty/unparseable Sigma condition: {condition!r}")
+    return tokens
 
 
 class _ConditionParser:
@@ -259,6 +350,8 @@ class _ConditionParser:
             quant = self._consume().lower()
             self._consume()  # "of"
             target_pat = self._consume()
+            if target_pat in ("(", ")") or target_pat.lower() in ("and", "or", "not", "of"):
+                raise ValueError(f"Invalid Sigma quantifier target: {target_pat!r}")
             matched_keys = (
                 list(self._results.keys())
                 if target_pat.lower() == "them"
@@ -287,13 +380,12 @@ def evaluate_sigma_rule(rule: dict[str, Any], doc: dict[str, Any]) -> bool:
 
     sel_results: dict[str, bool] = {}
     for key, block in detection.items():
-        if key == "condition":
+        if key in ("condition", "timeframe"):
             continue
+        _validate_selection_modifiers(block)
         sel_results[str(key)] = _eval_selection_block(doc, block)
 
-    tokens = _COND_TOKEN_RE.findall(condition)
-    if not tokens:
-        raise ValueError(f"Empty/unparseable Sigma condition: {condition!r}")
+    tokens = _tokenize_condition(condition)
     return _ConditionParser(tokens, sel_results).parse()
 
 

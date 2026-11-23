@@ -338,14 +338,14 @@ def test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict() -> Non
     gain_pos = BootstrapCI(0.25, 0.05, 0.50, 8, 16, 10000)
     assert symmetric_verdict(c4_pos, gain_pos) == "Positive"
 
-    # Point estimate 0.39 < 0.40, but 95% upper bound 0.52 >= 0.40 -> Neutral (NOT Negative!)
+    # Point estimate 0.39 < 0.40, but 95% upper bound 0.52 >= 0.40 -> Inconclusive (NOT Negative!)
     c4_cliff = BootstrapCI(0.39, 0.27, 0.52, 8, 61, 10000)
-    gain_neutral = BootstrapCI(0.14, -0.02, 0.30, 8, 61, 10000)
-    assert symmetric_verdict(c4_cliff, gain_neutral) == "Neutral"
+    gain_inconclusive = BootstrapCI(0.14, -0.02, 0.30, 8, 61, 10000)
+    assert symmetric_verdict(c4_cliff, gain_inconclusive) == "Inconclusive"
 
     # Truly failing model: 95% upper bound < 0.40 -> Negative
     c4_neg = BootstrapCI(0.20, 0.08, 0.36, 8, 61, 10000)
-    assert symmetric_verdict(c4_neg, gain_neutral) == "Negative"
+    assert symmetric_verdict(c4_neg, gain_inconclusive) == "Negative"
 
 
 def test_run_paired_benchmark_16_cases_end_to_end(
@@ -499,7 +499,8 @@ def test_b1_dissect_skip_tokens_and_evaluator_retry_redos_and_down_branches(
     assert down_c4["reason_code"] == "dependency_error"
     # M7: b1_v1 uses OfflineTokenizerAdapter and STILL passes when LLM is down!
     assert down_b1["outcome"] == "passed"
-    assert sum_down.verdict == "Negative"
+    # ADR-033: single-case / single-cluster run (n_clusters=1 < 2) yields Inconclusive.
+    assert sum_down.verdict == "Inconclusive"
 
     # 3. dynamic_redos -> c4 fails closed with g6_overfit_or_redos & redos_risk
     cfg_redos = WorkbenchConfig(

@@ -130,7 +130,7 @@ class PairedEvalSummary:
     b1_rate: BootstrapCI
     paired_gain: BootstrapCI
     mde_80: float
-    verdict: Literal["Positive", "Neutral", "Negative"]
+    verdict: Literal["Positive", "Inconclusive", "Negative"]
     per_case_rows: list[dict[str, Any]]
     c4_wilson: WilsonCI | None = None
     b1_wilson: WilsonCI | None = None
@@ -307,10 +307,22 @@ def cluster_bootstrap_ci(
 
 
 def compute_mde_80(n_cases: int, baseline_rate: float) -> float:
-    """Compute two-sided 80%-power Minimum Detectable Effect (alpha=0.05) at `n_cases`."""
+    """Compute two-sided 80%-power Minimum Detectable Effect (alpha=0.05) at `n_cases`.
+
+    Clamps the returned MDE cleanly to `[0.0, max(0.0, 1.0 - p0)]` for `n_cases > 0`
+    so `p0 + mde_80` never exceeds `1.0`.
+    """
     if n_cases <= 0:
         return 1.0
-    p0 = min(max(float(baseline_rate), 0.05), 0.95)
+    raw_rate = float(baseline_rate)
+    if not math.isfinite(raw_rate):
+        return 1.0
+    raw_p0 = min(max(raw_rate, 0.0), 1.0)
+    max_feasible = max(0.0, 1.0 - raw_p0)
+    if max_feasible <= 0.0:
+        return 0.0
+
+    p0 = min(max(raw_p0, 0.05), 0.95)
     z_alpha = statistics.NormalDist().inv_cdf(0.975)
     z_beta = statistics.NormalDist().inv_cdf(0.80)
     z_sum = z_alpha + z_beta
@@ -324,19 +336,33 @@ def compute_mde_80(n_cases: int, baseline_rate: float) -> float:
             delta = next_delta
             break
         delta = next_delta
-    return round(delta, 6)
+    clamped = min(max(delta, 0.0), max_feasible)
+    return round(clamped, 6)
 
 
 def symmetric_verdict(
     c4_ci: BootstrapCI,
     gain_ci: BootstrapCI,
-) -> Literal["Positive", "Neutral", "Negative"]:
-    """Symmetric 3-way statistical decision rule eliminating the 51.39% false-Negative cliff."""
-    if c4_ci.ci_lo >= 0.40 and gain_ci.ci_lo > 0.0:
-        return "Positive"
-    if c4_ci.ci_hi < 0.40:
+) -> Literal["Positive", "Inconclusive", "Negative"]:
+    """ADR-033 symmetric 3-way decision rule (`PROPOSAL_FIXED.md §13.2` / `Table 21`).
+
+    - Unmet cluster/case prerequisites (`n_cases <= 0` or `n_clusters < 2`) -> `"Inconclusive"`.
+    - `"Negative"` iff `c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15`.
+    - `"Positive"` iff `c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0`.
+    - Otherwise `"Inconclusive"`.
+    """
+    if (
+        c4_ci.n_cases <= 0
+        or c4_ci.n_clusters < 2
+        or gain_ci.n_cases <= 0
+        or gain_ci.n_clusters < 2
+    ):
+        return "Inconclusive"
+    if c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15:
         return "Negative"
-    return "Neutral"
+    if c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0:
+        return "Positive"
+    return "Inconclusive"
 
 
 def write_eval_summary_json(summary: PairedEvalSummary, output_path: Path) -> Path:
@@ -510,10 +536,13 @@ def _execute_single_arm(
         hints: list[str] = []
         c3_ms = 0.0
     else:
+        raw_crit = bundle.oracle.get("critical_fields") if isinstance(bundle.oracle, dict) else None
+        crit_fields = [str(f) for f in raw_crit] if isinstance(raw_crit, list) else None
         loc = localize_suspects(
             pipeline=cleaned_base,
             shown_failing=bundle.shown_failing,
             es_read=es_read,
+            critical_fields=crit_fields,
         )
         suspects = loc.suspects
         hints = loc.hints
@@ -714,6 +743,8 @@ def _execute_single_arm(
                 model_sha_used = c4_out.model_sha256
                 tot_prefill += c4_out.completion.prefill_ms
                 tot_decode += c4_out.completion.decode_ms
+                c4_prefill_ms = round(tot_prefill, 3)
+                c4_decode_ms = round(tot_decode, 3)
                 prompt_tokens += c4_out.completion.prompt_tokens
                 completion_tokens += c4_out.completion.completion_tokens
                 total_tokens += c4_out.completion.total_tokens
@@ -879,10 +910,10 @@ def _execute_single_arm(
                     if held_gate.redos_timed_out:
                         reason_code = ReasonCode.REDOS_RISK.value
 
-            c4_prefill_ms = round(tot_prefill, 3) if attempts_used > 0 else None
-            c4_decode_ms = round(tot_decode, 3) if attempts_used > 0 else None
-
     except WorkbenchError as exc:
+        rc_sha = exc.context.get("repair_case_sha256")
+        if isinstance(rc_sha, str) and rc_sha:
+            cas_digests.append(rc_sha)
         outcome = "failed"
         final_job_state = "failed"
         reason_code = exc.reason_code.value
