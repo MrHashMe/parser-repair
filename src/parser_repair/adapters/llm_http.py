@@ -195,6 +195,56 @@ class _StreamState:
     done: bool = False
 
 
+_GBNF_STRIP_KEYS: frozenset[str] = frozenset(
+    {
+        "$schema",
+        "$id",
+        "$defs",
+        "title",
+        "description",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+    }
+)
+
+
+def normalize_gbnf_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Compile a Draft 2020-12 JSON schema into a llama.cpp/LM Studio GBNF-safe wire schema.
+
+    Live RTX 5090 testing against LM Studio's bundled `llama.cpp` GBNF compiler showed that
+    large `minLength`/`maxLength`/`minItems`/`maxItems` bounds (e.g., `maxLength: 2048`) cause
+    silent GBNF compilation fallback (HTTP 200 unconstrained output). Inlining `$defs` and
+    dropping only length/item bounds on the wire preserves 100% structural enforcement
+    (`oneOf`, `const`, `enum`, `pattern`, `required`, `additionalProperties: false`) while
+    `docs/specs/schemas/c4_raw_reply.v1.schema.json` remains immutable and `C5 Linter`
+    enforces all exact length/item bounds deterministically on raw reply bytes.
+    """
+    raw_defs = schema.get("$defs")
+    defs: dict[str, Any] = raw_defs if isinstance(raw_defs, dict) else {}
+
+    def _walk(node: Any, seen: frozenset[str]) -> Any:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                name = ref.split("/", 2)[-1]
+                if name in defs and name not in seen:
+                    return _walk(copy.deepcopy(defs[name]), seen | {name})
+            out: dict[str, Any] = {}
+            for k, v in node.items():
+                if k in _GBNF_STRIP_KEYS:
+                    continue
+                out[k] = _walk(v, seen)
+            return out
+        if isinstance(node, list):
+            return [_walk(item, seen) for item in node]
+        return node
+
+    result = _walk(schema, frozenset())
+    return result if isinstance(result, dict) else dict(schema)
+
+
 class HttpLLMAdapter:
     """Loopback-only HTTP client for local llama-server (`/health`, `/tokenize`, `/v1/chat/completions`)."""
 
@@ -207,6 +257,7 @@ class HttpLLMAdapter:
         model_name: str | None = None,
         disable_thinking: bool = True,
         tokenizer_json_path: Path | None = None,
+        gbnf_normalize: bool = True,
     ) -> None:
         scheme, host, port, base_path = validate_loopback_url(base_url, "LLM base_url")
         self.meta: AdapterMeta = AdapterMeta(
@@ -223,6 +274,7 @@ class HttpLLMAdapter:
         stripped_model = model_name.strip() if isinstance(model_name, str) else ""
         self.model_name: str | None = stripped_model or None
         self.disable_thinking: bool = bool(disable_thinking)
+        self.gbnf_normalize: bool = bool(gbnf_normalize)
         self._tokenizer_json_path = (
             Path(tokenizer_json_path) if tokenizer_json_path is not None else None
         )
@@ -373,7 +425,7 @@ class HttpLLMAdapter:
         in that case liveness falls back to an authenticated loopback `GET /v1/models`.
         """
         try:
-            status, _ = self._request_bounded(
+            status, raw_health = self._request_bounded(
                 "GET",
                 "/health",
                 None,
@@ -383,8 +435,9 @@ class HttpLLMAdapter:
             )
         except WorkbenchError:
             return False
-        if status in (404, 405):
-            logger.debug("LLM /health returned HTTP %d; falling back to GET /v1/models", status)
+        unexpected_200 = status == 200 and b"unexpected endpoint" in raw_health.lower()
+        if status in (404, 405) or unexpected_200:
+            logger.debug("LLM /health unavailable (HTTP %d); falling back to GET /v1/models", status)
             try:
                 self.list_models(timeout_s=3.0)
             except WorkbenchError:
@@ -520,6 +573,20 @@ class HttpLLMAdapter:
             if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
                 self.last_tokenize_source = "server"
                 return count
+            err_field = data.get("error")
+            err_msg = (
+                err_field
+                if isinstance(err_field, str)
+                else (
+                    str(err_field.get("message", ""))
+                    if isinstance(err_field, dict)
+                    else ""
+                )
+            ).lower()
+            if "unexpected endpoint" in err_msg or "not found" in err_msg:
+                self._tokenize_unsupported = True
+                logger.debug("LLM server lacks /tokenize (HTTP 200 error); using local token estimate")
+                return self._tokenize_fallback(text)
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
             "LLM /tokenize response missing valid tokens/count",
@@ -531,10 +598,16 @@ class HttpLLMAdapter:
     # ------------------------------------------------------------------
 
     def _prepare_payload(self, payload: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
-        """Deep-copy payload, apply model/thinking overrides; return (payload, injected_keys)."""
+        """Deep-copy payload, apply model/thinking/GBNF overrides; return (payload, injected_keys)."""
         prepared: dict[str, Any] = copy.deepcopy(payload)
         if self.model_name:
             prepared["model"] = self.model_name
+        if self.gbnf_normalize:
+            rf = prepared.get("response_format")
+            if isinstance(rf, dict) and rf.get("type") == "json_schema":
+                js = rf.get("json_schema")
+                if isinstance(js, dict) and isinstance(js.get("schema"), dict):
+                    js["schema"] = normalize_gbnf_schema(js["schema"])
         injected: list[str] = []
         if (
             self.disable_thinking

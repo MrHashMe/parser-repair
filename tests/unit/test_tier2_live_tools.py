@@ -1086,3 +1086,66 @@ def test_startup_mac_sh_dry_run_executes_nothing() -> None:
     assert "[dry-run] exec uvicorn parser_repair.api.app:app --host 127.0.0.1 --port 8000" in proc.stdout
     bad = subprocess.run([sh, STARTUP_SH.as_posix(), "--bogus"], capture_output=True, text=True, timeout=30, check=False)  # noqa: S603
     assert bad.returncode == 2
+
+
+
+def test_http_llm_adapter_lmstudio_200_error_fallback_and_gbnf_normalize(tmp_path: Path) -> None:
+    """LM Studio returns HTTP 200 with {'error': 'Unexpected endpoint...'} on /health & /tokenize,
+    and silently skips GBNF grammar if maxLength/minLength remain in response_format.json_schema."""
+    from parser_repair.adapters.llm_http import normalize_gbnf_schema
+
+    schema = json.loads((SPECS_DIR / "schemas" / "c4_raw_reply.v1.schema.json").read_text(encoding="utf-8"))
+    compiled = normalize_gbnf_schema(schema)
+    serialized = json.dumps(compiled)
+    assert '"$defs"' not in serialized
+    assert '"maxLength"' not in serialized
+    assert '"minLength"' not in serialized
+    assert '"maxItems"' not in serialized
+    assert '"oneOf"' in serialized
+    assert '"additionalProperties": false' in serialized
+    assert '"grok"' in serialized and '"abstention_reason"' in serialized
+
+    class _LMStudio200ErrorHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                body = json.dumps({"error": "Unexpected endpoint or method. (GET /health)"}).encode("utf-8")
+            elif self.path == "/v1/models":
+                body = json.dumps({"data": [{"id": "qwen2.5-coder-7b-instruct"}]}).encode("utf-8")
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body = json.dumps({"error": "Unexpected endpoint or method. (POST /tokenize)"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    key = tmp_path / "llm.key"
+    key.write_text("lm-key\n", encoding="utf-8")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LMStudio200ErrorHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        adapter = HttpLLMAdapter(f"http://127.0.0.1:{port}", key)
+        assert adapter.health() is True
+        tok = adapter.tokenize("Nov 21 2026 %FTD-6-302013: Built outbound TCP connection")
+        assert tok >= 1
+        assert adapter.last_tokenize_source == "byte_estimator"
+    finally:
+        srv.shutdown()
+        srv.server_close()

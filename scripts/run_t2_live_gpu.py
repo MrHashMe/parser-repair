@@ -402,8 +402,12 @@ def _pad_line(i: int) -> str:
 
 def build_sweep_messages(llm: HttpLLMAdapter, target_tokens: int) -> tuple[list[dict[str, str]], int]:
     """Build chat messages whose prompt is approximately `target_tokens` long."""
-    system = "You are a SIEM log-parsing assistant. Answer tersely in JSON."
-    instruction = "\n\nReturn a JSON array of the distinct vendor names that appear in the log excerpt above."
+    system = "You are a SIEM log-parsing assistant. Produce a thorough structured technical summary."
+    instruction = (
+        "\n\nWrite a detailed multi-line JSON summary (at least 100 tokens) covering every vendor "
+        "format, timestamp syntax, source/destination IP and port fields, protocol tokens, and "
+        "potential parser drift hazards observed in the log excerpt above."
+    )
     overhead = llm.tokenize(system + instruction) + 16
     sample = "\n".join(_pad_line(i) for i in range(48))
     per_line = max(1.0, llm.tokenize(sample) / 48.0)
@@ -1118,6 +1122,8 @@ def run_live_suite(
         except WorkbenchError:
             model_profile = {"model_id": model_id, "model_sha256": "sha256:" + "0" * 64, "max_input_tokens": 14336, "max_tokens": 2048}
         model_profile = {**model_profile, "model_id": model_id}
+        if not disable_thinking:
+            model_profile.pop("chat_template_kwargs", None)
 
         staged_dir = tmp / "cases"
         staged = stage_cases(resolved_dirs, staged_dir)
