@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:501ae0db-50d8-4a9a-b328-a901ea69f282",
+  "serialNumber": "urn:uuid:50e48ddf-0ad8-437a-aebe-6f8720d816d6",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-23T08:53:12Z",
+    "timestamp": "2026-11-23T11:58:04Z",
     "tools": [
       {
         "vendor": "MAAI-7102-002",

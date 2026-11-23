@@ -1,7 +1,7 @@
 {
   "ok": true,
   "strict": true,
-  "generated_at": "2026-11-23T08:53:24Z",
+  "generated_at": "2026-11-23T11:58:16Z",
   "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
   "checks": {
     "docs_specs_immutable": {
@@ -57,7 +57,7 @@
       "missing": false,
       "valid_pdf_header": true,
       "fitz_available": true,
-      "page_count": 10,
+      "page_count": 11,
       "matched_sections": [
         1,
         2,
