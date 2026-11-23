@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T05:38:19Z",
+  "generated_at": "2026-11-23T08:53:12Z",
   "audit_mode": "offline_policy_audit_only",
   "network_calls_made": false,
   "sbom_scope": "transitive_closure",
@@ -120,8 +120,8 @@
     },
     {
       "package": "setuptools",
-      "locked_version": "65.5.0",
-      "installed_version": "65.5.0",
+      "locked_version": "84.0.0",
+      "installed_version": "84.0.0",
       "matched": true
     },
     {
@@ -137,6 +137,45 @@
       "matched": true
     }
   ],
+  "api_lockfile_checks": [
+    {
+      "package": "fastapi",
+      "locked_version": "0.127.0",
+      "installed_version": "0.127.0",
+      "matched": true
+    },
+    {
+      "package": "httpx",
+      "locked_version": "0.28.1",
+      "installed_version": "0.28.1",
+      "matched": true
+    },
+    {
+      "package": "jsonschema",
+      "locked_version": "4.23.0",
+      "installed_version": "4.23.0",
+      "matched": true
+    },
+    {
+      "package": "pydantic",
+      "locked_version": "2.12.5",
+      "installed_version": "2.12.5",
+      "matched": true
+    },
+    {
+      "package": "pyyaml",
+      "locked_version": "6.0.2",
+      "installed_version": "6.0.2",
+      "matched": true
+    },
+    {
+      "package": "uvicorn",
+      "locked_version": "0.40.0",
+      "installed_version": "0.40.0",
+      "matched": true
+    }
+  ],
+  "api_lockfile_forbidden_found": [],
   "warnings": [],
   "errors": []
 }

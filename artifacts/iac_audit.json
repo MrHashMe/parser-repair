@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T05:38:32Z",
+  "generated_at": "2026-11-23T08:53:24Z",
   "terraform": {
     "ok": true,
     "errors": [],
@@ -12,6 +12,8 @@
         "versions.tf"
       ],
       "tfvars_example_present": true,
+      "tmpfs_mode_bound_to_var": true,
+      "es_digest_is_placeholder": true,
       "terraform_cli": "not_installed"
     }
   },
@@ -34,6 +36,9 @@
     "meta": {
       "stages": 2,
       "pip_installs": 3,
+      "lockfiles_used": [
+        "requirements-api.lock"
+      ],
       "has_healthcheck": true
     }
   },

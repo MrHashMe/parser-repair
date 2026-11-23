@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:e7096725-c91c-46ba-85b8-8f569b3a29a8",
+  "serialNumber": "urn:uuid:501ae0db-50d8-4a9a-b328-a901ea69f282",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-23T05:38:19Z",
+    "timestamp": "2026-11-23T08:53:12Z",
     "tools": [
       {
         "vendor": "MAAI-7102-002",
@@ -1095,27 +1095,25 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/setuptools@65.5.0",
+      "bom-ref": "pkg:pypi/setuptools@84.0.0",
       "name": "setuptools",
-      "version": "65.5.0",
-      "purl": "pkg:pypi/setuptools@65.5.0",
+      "version": "84.0.0",
+      "purl": "pkg:pypi/setuptools@84.0.0",
       "licenses": [
         {
-          "license": {
-            "name": "MIT License"
-          }
+          "expression": "MIT"
         }
       ],
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "466"
+          "value": "570"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "7cb487a46647dde6c36180af0bb59ca831ef95aed8da35e8f9cf68ae0d1c2d39"
+          "content": "d624fbbad5243c19f6b400c809a21f859150cf01afd61bcb38461626422e409f"
         }
       ]
     },

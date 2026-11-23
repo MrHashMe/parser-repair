@@ -1,17 +1,17 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T05:37:57Z",
+  "generated_at": "2026-11-23T08:52:53Z",
   "adapter_mode": "mock",
   "banner": "[TIER 1 SANDBOX CHAOS SUITE \u2014 MOCKED ADAPTERS]",
   "passed": 6,
   "total": 6,
-  "elapsed_s": 5.437,
+  "elapsed_s": 4.579,
   "scenarios": [
     {
       "scenario_id": 1,
       "name": "eval_es_down_dependency_error",
       "passed": true,
-      "elapsed_s": 0.469,
+      "elapsed_s": 0.438,
       "assertions": {
         "health_status_code": 503,
         "eval_es_ok": false,
@@ -26,7 +26,7 @@
       "scenario_id": 2,
       "name": "llm_down_b1_v1_fallback",
       "passed": true,
-      "elapsed_s": 0.687,
+      "elapsed_s": 0.656,
       "assertions": {
         "health_status_code": 503,
         "llm_ok": false,
@@ -42,7 +42,7 @@
       "scenario_id": 3,
       "name": "cas_tamper_refuse_run",
       "passed": true,
-      "elapsed_s": 0.765,
+      "elapsed_s": 0.687,
       "assertions": {
         "initial_job_state": "awaiting_review",
         "startup_check_ok": false,
@@ -57,7 +57,7 @@
       "scenario_id": 4,
       "name": "oob_write_reconcile_restore_ack",
       "passed": true,
-      "elapsed_s": 0.797,
+      "elapsed_s": 0.609,
       "assertions": {
         "reconcile_ok_on_oob": false,
         "reconcile_reason_code": "unapproved_write",
@@ -74,7 +74,7 @@
       "scenario_id": 5,
       "name": "readback_mismatch_t12b_reinstall",
       "passed": true,
-      "elapsed_s": 0.937,
+      "elapsed_s": 0.625,
       "assertions": {
         "caught_reason_code": "readback_mismatch",
         "job_state": "activation_failed",
@@ -101,7 +101,7 @@
       "scenario_id": 6,
       "name": "double_outcome_alarm_monotonic_rollback",
       "passed": true,
-      "elapsed_s": 1.656,
+      "elapsed_s": 1.421,
       "assertions": {
         "distinct_revisions": true,
         "first_restore_target_is_p1": true,
