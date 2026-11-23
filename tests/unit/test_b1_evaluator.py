@@ -24,9 +24,13 @@ from parser_repair.core.evaluator import (
     RUNS_CSV_COLUMNS,
     BootstrapCI,
     cluster_bootstrap_ci,
+    cluster_sign_test,
     compute_mde_80,
+    compute_mde_80_details,
+    mcnemar_exact_test,
     run_paired_benchmark,
     symmetric_verdict,
+    symmetric_verdict_reason,
     wilson_ci,
 )
 from parser_repair.core.repair_case import build_and_check_budget
@@ -325,25 +329,56 @@ def test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict() -> Non
     w_empty = wilson_ci(0, 0)
     assert w_empty.ci_lo == 0.0 and w_empty.ci_hi == 1.0
 
-    # 3. 80%-power MDE matches Appendix D.2 scale (~0.24 at n=61, ~0.34 at n=30)
-    mde_61 = compute_mde_80(61, 0.25)
-    mde_30 = compute_mde_80(30, 0.25)
-    assert 0.20 <= mde_61 <= 0.28
-    assert 0.30 <= mde_30 <= 0.40
+    # 3. 80%-power MDE matches Appendix D.2 scale (~0.24 at n=61, ~0.34 at n=30) + reachability
+    mde_61, unclamped_61, reach_61 = compute_mde_80_details(61, 0.25)
+    mde_30, unclamped_30, reach_30 = compute_mde_80_details(30, 0.25)
+    assert 0.20 <= mde_61 <= 0.28 and mde_61 == unclamped_61 and reach_61 is True
+    assert 0.30 <= mde_30 <= 0.40 and mde_30 == unclamped_30 and reach_30 is True
     assert mde_61 < mde_30
     assert compute_mde_80(0, 0.25) == 1.0
+    mde_16, unclamped_16, reach_16 = compute_mde_80_details(16, 11 / 16)
+    assert mde_16 == pytest.approx(0.3125, abs=1e-6)
+    assert unclamped_16 == pytest.approx(0.332038, abs=1e-6)
+    assert reach_16 is False
 
-    # 4. Symmetric Negative rule eliminates 51.39% false-Negative cliff at p=0.40
-    c4_pos = BootstrapCI(0.85, 0.70, 0.98, 8, 16, 10000)
-    gain_pos = BootstrapCI(0.25, 0.05, 0.50, 8, 16, 10000)
-    assert symmetric_verdict(c4_pos, gain_pos) == "Positive"
+    # 4. Exact non-parametric tests (McNemar & cluster sign test)
+    mc_4_0 = mcnemar_exact_test([1] * 15 + [0], [1] * 11 + [0] * 5)
+    assert mc_4_0 == {"b_c4_only": 4, "c_b1_only": 0, "p_value": 0.125}
+    assert mcnemar_exact_test([1, 1, 0], [1, 1, 0]) == {
+        "b_c4_only": 0,
+        "c_b1_only": 0,
+        "p_value": 1.0,
+    }
+    assert mcnemar_exact_test([1, 1, 0, 0], [0, 0, 1, 1]) == {
+        "b_c4_only": 2,
+        "c_b1_only": 2,
+        "p_value": 1.0,
+    }
+    cs_3_0 = cluster_sign_test(
+        {"a": [1.0, 0.0], "b": [1.0], "c": [1.0], "d": [0.0], "e": [0.0, 0.0]}
+    )
+    assert cs_3_0 == {"pos_clusters": 3, "neg_clusters": 0, "tied_clusters": 2, "p_value": 0.25}
+
+    # 5. ADR-033 pre-registered n >= 30 gate + directional smoke + check-set veto
+    c4_pos_16 = BootstrapCI(0.85, 0.70, 0.98, 8, 16, 10000)
+    gain_pos_16 = BootstrapCI(0.25, 0.05, 0.50, 8, 16, 10000)
+    assert symmetric_verdict(c4_pos_16, gain_pos_16) == "Inconclusive"
+    assert symmetric_verdict_reason(c4_pos_16, gain_pos_16) == "below_min_cases_n30"
+    assert symmetric_verdict(c4_pos_16, gain_pos_16, require_min_cases=1) == "Positive"
+
+    c4_pos_30 = BootstrapCI(0.85, 0.70, 0.98, 8, 30, 10000)
+    gain_pos_30 = BootstrapCI(0.25, 0.05, 0.50, 8, 30, 10000)
+    assert symmetric_verdict(c4_pos_30, gain_pos_30) == "Positive"
+    assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=0.10) == "Positive"
+    assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=0.0) == "Inconclusive"
+    assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=-0.05) == "Inconclusive"
 
     # Point estimate 0.39 < 0.40, but 95% upper bound 0.52 >= 0.40 -> Inconclusive (NOT Negative!)
     c4_cliff = BootstrapCI(0.39, 0.27, 0.52, 8, 61, 10000)
     gain_inconclusive = BootstrapCI(0.14, -0.02, 0.30, 8, 61, 10000)
     assert symmetric_verdict(c4_cliff, gain_inconclusive) == "Inconclusive"
 
-    # Truly failing model: 95% upper bound < 0.40 -> Negative
+    # Truly failing model: 95% upper bound < 0.40 -> Negative (at n >= 30)
     c4_neg = BootstrapCI(0.20, 0.08, 0.36, 8, 61, 10000)
     assert symmetric_verdict(c4_neg, gain_inconclusive) == "Negative"
 
@@ -377,7 +412,22 @@ def test_run_paired_benchmark_16_cases_end_to_end(
     assert summary.c4_rate.point == pytest.approx(15 / 16, abs=1e-5)
     assert summary.b1_rate.point == pytest.approx(11 / 16, abs=1e-5)
     assert summary.paired_gain.point == pytest.approx(4 / 16, abs=1e-5)
-    assert summary.verdict == "Positive"
+    # Formal ADR-033 verdict MUST be Inconclusive when n=16 < 30; directional smoke tracks harness signal!
+    assert summary.verdict == "Inconclusive"
+    assert summary.verdict_reason == "below_min_cases_n30"
+    assert summary.directional_smoke_verdict == "Positive"
+    assert summary.mde_80 == pytest.approx(0.3125, abs=1e-6)
+    assert summary.mde_80_unclamped == pytest.approx(0.332038, abs=1e-6)
+    assert summary.mde_80_reachable is False
+    assert summary.mcnemar_exact == {"b_c4_only": 4, "c_b1_only": 0, "p_value": 0.125}
+    assert summary.cluster_sign_test["pos_clusters"] == 3
+    assert summary.cluster_sign_test["neg_clusters"] == 0
+    assert summary.cluster_sign_test["p_value"] == pytest.approx(0.25, abs=1e-6)
+    assert set(summary.arm_bootstrap_cis.keys()) == {"c4", "b1_v1", "c4_no_c3", "c4_no_retry"}
+    assert all(ci.n_reps == 10000 for ci in summary.arm_bootstrap_cis.values())
+    assert summary.g6_rejected == 0
+    assert summary.human_audit_rejected is None
+    assert summary.human_audit_pending is True
     assert summary.c4_wilson is not None and summary.c4_wilson.k == 15
     assert summary.b1_wilson is not None and summary.b1_wilson.k == 11
     assert summary.ablation_summary["c4"]["passed_count"] == 15
@@ -413,7 +463,26 @@ def test_run_paired_benchmark_16_cases_end_to_end(
 
     # Verify eval_summary.json written & valid
     loaded_summary = json.loads(out_summary.read_text(encoding="utf-8"))
-    assert loaded_summary["verdict"] == "Positive"
+    assert loaded_summary["verdict"] == "Inconclusive"
+    assert loaded_summary["verdict_reason"] == "below_min_cases_n30"
+    assert loaded_summary["directional_smoke_verdict"] == "Positive"
+    assert loaded_summary["mde_80"] == pytest.approx(0.3125, abs=1e-6)
+    assert loaded_summary["mde_80_unclamped"] == pytest.approx(0.332038, abs=1e-6)
+    assert loaded_summary["mde_80_reachable"] is False
+    assert loaded_summary["mcnemar_exact"] == {"b_c4_only": 4, "c_b1_only": 0, "p_value": 0.125}
+    assert loaded_summary["cluster_sign_test"]["p_value"] == pytest.approx(0.25, abs=1e-6)
+    assert set(loaded_summary["arm_bootstrap_cis"].keys()) == {
+        "c4",
+        "b1_v1",
+        "c4_no_c3",
+        "c4_no_retry",
+    }
+    assert all(
+        v["n_reps"] == 10000 for v in loaded_summary["arm_bootstrap_cis"].values()
+    )
+    assert loaded_summary["g6_rejected"] == 0
+    assert loaded_summary["human_audit_rejected"] is None
+    assert loaded_summary["human_audit_pending"] is True
     assert loaded_summary["adapter_mode"] == "mock"
     assert len(loaded_summary["pareto_summary"]) == 4
 
@@ -521,3 +590,188 @@ def test_b1_dissect_skip_tokens_and_evaluator_retry_redos_and_down_branches(
     assert redos_c4["outcome"] == "gates_failed"
     assert redos_c4["failure_category"] == "g6_overfit_or_redos"
     assert redos_c4["reason_code"] == "redos_risk"
+
+
+def test_run_benchmark_nfr12_dirty_tree_guard_and_mock_recording(
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NFR-12: --mode live refuses dirty tracked trees unless --allow-dirty; --mode mock records git_dirty."""
+    import scripts.run_benchmark as rb_mod
+
+    single_dir = tmp_path / "single_nfr12"
+    single_dir.mkdir()
+    src_case = (
+        project_root
+        / "configs"
+        / "fixtures"
+        / "benchmark_cases"
+        / "case_01_asa_302013_ftd_prefix.json"
+    )
+    (single_dir / src_case.name).write_text(src_case.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # 1. Dirty tracked tree: --mode live MUST refuse cleanly!
+    monkeypatch.setattr(
+        rb_mod,
+        "check_git_dirty",
+        lambda _root: (True, [" M src/parser_repair/core/evaluator.py"], None),
+    )
+    with pytest.raises(RuntimeError, match="NFR-12 dirty-tree refusal"):
+        rb_mod.run_benchmark_cli(
+            mode="live",
+            cases_dir=single_dir,
+            output_csv=tmp_path / "live_runs.csv",
+            summary_json=tmp_path / "live_summary.json",
+            include_ablations=False,
+            project_root=project_root,
+        )
+    # CLI main() exits with code 1 on refusal
+    rc = rb_mod.main(
+        [
+            "--mode",
+            "live",
+            "--cases-dir",
+            str(single_dir),
+            "--out",
+            str(tmp_path / "live_runs2.csv"),
+            "--summary",
+            str(tmp_path / "live_summary2.json"),
+        ]
+    )
+    assert rc == 1
+
+    # 2. --mode mock succeeds on dirty tree and records git_dirty=True transparently!
+    mock_summary = tmp_path / "mock_dirty_summary.json"
+    payload = rb_mod.run_benchmark_cli(
+        mode="mock",
+        cases_dir=single_dir,
+        output_csv=tmp_path / "mock_dirty_runs.csv",
+        summary_json=mock_summary,
+        include_ablations=False,
+        project_root=project_root,
+    )
+    assert payload["git_dirty"] is True
+    assert payload["adapter_mode"] == "mock"
+    saved = json.loads(mock_summary.read_text(encoding="utf-8"))
+    assert saved["git_dirty"] is True
+
+    # 3. Clean tree + --allow-dirty dev override passes guard (stops cleanly if live adapter fails/stubbed)
+    called_live = False
+
+    def _stub_run_paired(**kwargs: Any) -> Any:
+        nonlocal called_live
+        called_live = True
+        raise StopIteration("reached_live_execution_past_nfr12_guard")
+
+    monkeypatch.setattr(rb_mod, "run_paired_benchmark", _stub_run_paired)
+    with pytest.raises(StopIteration, match="reached_live_execution_past_nfr12_guard"):
+        rb_mod.run_benchmark_cli(
+            mode="live",
+            cases_dir=single_dir,
+            output_csv=tmp_path / "live_override.csv",
+            summary_json=tmp_path / "live_override.json",
+            include_ablations=False,
+            allow_dirty=True,
+            project_root=project_root,
+        )
+    assert called_live is True
+
+
+def test_make_figures_uses_10k_summary_cis_and_honest_tier1_framing(tmp_path: Path) -> None:
+    """Verify Fig 1/3/4 framing, 2-decimal MDE(80%), Inconclusive n<30 verdict, and exact 10k CI table parity."""
+    import fitz
+    import pandas as pd
+
+    from scripts.make_figures import generate_all_figures_and_tables
+
+    rows = []
+    for i in range(1, 17):
+        fam = "fortinet_transfer" if i == 16 else f"cisco_asa_fam_{(i % 7) + 1}"
+        cid = f"case-{i:016x}"
+        for meth, passed in (
+            ("c4", i != 15),
+            ("b1_v1", i <= 10 or i == 16),
+            ("c4_no_c3", i <= 4),
+            ("c4_no_retry", i <= 13),
+        ):
+            rows.append(
+                {
+                    "case_id": cid,
+                    "family": fam,
+                    "arm": meth,
+                    "method": "b1_v1" if meth == "b1_v1" else "c4",
+                    "passed": 1 if passed else 0,
+                    "outcome": "passed" if passed else ("abstained" if i == 15 else "gates_failed"),
+                    "reason_code": "",
+                    "adapter_mode": "mock",
+                    "rsigma_mode": "mock",
+                    "total_ms": 180.0 + i * 10.0,
+                }
+            )
+    csv_path = tmp_path / "runs.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    # Inject distinctive sentinel 10k CIs for ALL 4 arms to prove zero 2k recomputation mismatch!
+    summary_doc = {
+        "schema": "EvalSummary v1",
+        "adapter_mode": "mock",
+        "seed": 42,
+        "verdict": "Inconclusive",
+        "verdict_reason": "below_min_cases_n30",
+        "directional_smoke_verdict": "Positive",
+        "require_min_cases": 30,
+        "mde_80": 0.3125,
+        "mde_80_unclamped": 0.332038,
+        "mde_80_reachable": False,
+        "human_audit_pending": True,
+        "c4_rate": {"point": 0.9375, "ci_lo": 0.785714, "ci_hi": 1.0, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+        "b1_rate": {"point": 0.6875, "ci_lo": 0.384615, "ci_hi": 0.923077, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+        "arm_bootstrap_cis": {
+            "c4": {"point": 0.9375, "ci_lo": 0.785714, "ci_hi": 1.0, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+            "b1_v1": {"point": 0.6875, "ci_lo": 0.384615, "ci_hi": 0.923077, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+            "c4_no_c3": {"point": 0.25, "ci_lo": 0.1111, "ci_hi": 0.4444, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+            "c4_no_retry": {"point": 0.8125, "ci_lo": 0.5555, "ci_hi": 0.9444, "n_clusters": 8, "n_cases": 16, "n_reps": 10000},
+        },
+    }
+    summary_path = tmp_path / "eval_summary.json"
+    summary_path.write_text(json.dumps(summary_doc), encoding="utf-8")
+
+    figs_dir = tmp_path / "figs"
+    tbls_dir = tmp_path / "tbls"
+    res = generate_all_figures_and_tables(
+        csv_path,
+        summary_json=summary_path,
+        out_dir=figs_dir,
+        tables_dir=tbls_dir,
+    )
+    assert res["ok"] is True
+
+    def _pdf_text(name: str) -> str:
+        doc = fitz.open(str(figs_dir / name))
+        try:
+            return str(doc[0].get_text())
+        finally:
+            doc.close()
+
+    f1 = _pdf_text("fig1_paired_pass_rate.pdf")
+    assert "MDE(80%)=31.25%" in f1
+    assert "Inconclusive (n=16 < 30)" in f1
+    assert "Smoke: Positive" in f1
+    assert "Automated Gate-Pass Rate (%; Unaudited — T11 Pending)" in f1
+    assert "[11.1%, 44.4%]" in f1
+    assert "[55.5%, 94.4%]" in f1
+
+    f3 = _pdf_text("fig3_latency_ecdf.pdf")
+    assert "Deterministic Harness Overhead (Mock LLM) vs Real-LLM NFR Caps" in f3
+    assert "Mock Harness Wall-Clock Latency (s, log10; Excludes Live LLM Inference)" in f3
+
+    f4 = _pdf_text("fig4_pareto_frontier.pdf")
+    assert "Mock harness timings only (live LLM latency pending Mac T2)" in f4
+    assert "Automated Gate-Pass Rate (%; Unaudited — T11 Pending)" in f4
+
+    md_text = (tbls_dir / "eval_summary.md").read_text(encoding="utf-8")
+    tex_text = (tbls_dir / "eval_summary.tex").read_text(encoding="utf-8")
+    for expected_ci in ("[78.6%, 100.0%]", "[38.5%, 92.3%]", "[11.1%, 44.4%]", "[55.5%, 94.4%]"):
+        assert expected_ci in md_text
+        assert expected_ci.replace("%", "\\%") in tex_text

@@ -24,6 +24,7 @@ class HealthResponse(BaseModel):
     adapter_mode: Literal["live", "mock"]
     rsigma_mode: Literal["live", "mock"]
     sqlite_ok: bool
+    api_token_ok: bool = True
     chain_head_seq: int
     refuse_run: bool
     eval_es_ok: bool
@@ -142,6 +143,20 @@ class ReAttemptRequest(BaseModel):
     """Request body for `POST /v1/jobs/{job_id}/re-attempt`."""
 
     reason: str | None = None
+    run_immediately: bool = False
+    manual_patch_json: dict[str, Any] | str | None = None
+
+    @field_validator("manual_patch_json")
+    @classmethod
+    def _validate_manual_patch_size(
+        cls,
+        value: dict[str, Any] | str | None,
+    ) -> dict[str, Any] | str | None:
+        if isinstance(value, str) and len(value.encode("utf-8")) > MAX_MANUAL_PATCH_BYTES:
+            raise ValueError(
+                f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes"
+            )
+        return value
 
 
 class ApproveRequest(BaseModel):
@@ -238,6 +253,7 @@ class AckRequest(BaseModel):
     pipeline_id: str = Field(min_length=1, max_length=128)
     reason: str = Field(min_length=1, max_length=500)
     operator: str = Field(min_length=1, max_length=128)
+    streams_to_pipelines: dict[str, str] | None = None
 
 
 class AckResponse(BaseModel):

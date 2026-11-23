@@ -42,6 +42,8 @@ import pandas as pd
 from reportlab.lib.colors import Color, HexColor
 from reportlab.pdfgen import canvas as rl_canvas
 
+from parser_repair.core.evaluator import cluster_bootstrap_ci
+
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 
 # Okabe-Ito color-blind-safe qualitative palette (Lecture 01 p. 116)
@@ -188,26 +190,39 @@ def _is_mock_dataset(df: pd.DataFrame) -> bool:
 
 def _cluster_bootstrap_method(
     df_method: pd.DataFrame,
-    n_reps: int = 2000,
+    n_reps: int = 10000,
     seed: int = 42,
 ) -> tuple[float, float, float]:
-    """Compute point estimate and 95% cluster-bootstrap CI over `family` clusters."""
-    vals = df_method["passed_bool"].astype(float).to_numpy()
-    if len(vals) == 0:
+    """Compute point estimate and 10,000-rep 95% cluster-bootstrap CI over `family` clusters."""
+    if len(df_method) == 0:
         return 0.0, 0.0, 0.0
-    point = float(np.mean(vals))
-    clusters = [grp["passed_bool"].astype(float).to_numpy() for _, grp in df_method.groupby("family")]
-    if len(clusters) <= 1:
-        return point, max(0.0, point - 0.05), min(1.0, point + 0.05)
+    work = df_method.sort_values("case_id") if "case_id" in df_method.columns else df_method
+    values_by_cluster: dict[str, list[float]] = {}
+    for fam, grp in work.groupby("family", sort=True):
+        values_by_cluster[str(fam)] = [float(v) for v in grp["passed_bool"].astype(float).tolist()]
+    ci = cluster_bootstrap_ci(values_by_cluster, n_reps=n_reps, seed=seed)
+    return ci.point, ci.ci_lo, ci.ci_hi
 
-    rng = np.random.default_rng(seed)
-    n_c = len(clusters)
-    means = np.empty(n_reps, dtype=float)
-    for i in range(n_reps):
-        idxs = rng.integers(0, n_c, size=n_c)
-        sample = np.concatenate([clusters[int(k)] for k in idxs])
-        means[i] = float(np.mean(sample))
-    return point, float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+def _lookup_arm_ci(
+    meth: str,
+    df_method: pd.DataFrame,
+    summary: dict[str, Any] | None,
+) -> tuple[float, float, float]:
+    """Read 10,000-rep cluster-bootstrap CI from `eval_summary.json` (fallback: 10k bootstrap)."""
+    if isinstance(summary, dict):
+        arm_cis = summary.get("arm_bootstrap_cis")
+        if isinstance(arm_cis, dict) and isinstance(arm_cis.get(meth), dict):
+            entry = arm_cis[meth]
+            return float(entry["point"]), float(entry["ci_lo"]), float(entry["ci_hi"])
+        if meth == "c4" and isinstance(summary.get("c4_rate"), dict):
+            entry = summary["c4_rate"]
+            return float(entry["point"]), float(entry["ci_lo"]), float(entry["ci_hi"])
+        if meth == "b1_v1" and isinstance(summary.get("b1_rate"), dict):
+            entry = summary["b1_rate"]
+            return float(entry["point"]), float(entry["ci_lo"]), float(entry["ci_hi"])
+    seed = int(summary.get("seed", 42)) if isinstance(summary, dict) else 42
+    return _cluster_bootstrap_method(df_method, n_reps=10000, seed=seed)
 
 
 def _rasterize_pdf_to_png(pdf_path: Path, png_path: Path, dpi: int = 300) -> None:
@@ -322,11 +337,20 @@ def _render_fig1_paired_pass_rate(
     n_cases = int(df["case_id"].nunique()) if "case_id" in df.columns else len(c4_df)
 
     verdict = str(summary.get("verdict", "N/A")) if summary else "N/A"
+    verdict_reason = str(summary.get("verdict_reason", "")) if summary else ""
+    req_min = int(summary.get("require_min_cases", 30)) if summary else 30
+    smoke_verdict = summary.get("directional_smoke_verdict") if summary else None
     mde = float(summary.get("mde_80", 0.0)) if summary else 0.0
+    if verdict == "Inconclusive" and (verdict_reason.startswith("below_min_cases") or n_cases < req_min):
+        verdict_lbl = f"Inconclusive (n={n_cases} < {req_min})"
+    else:
+        verdict_lbl = verdict
+    smoke_tag = f" | Smoke: {smoke_verdict}" if smoke_verdict else ""
+
     title = f"C4 Achieves {c4_pt:.1%} vs B1 v1 {b1_pt:.1%} Gate-Pass Rate Across n={n_cases} Cases"
     subtitle = (
-        f"Paired benchmark with 95% cluster-bootstrap CIs (y-axis anchored at 0%) "
-        f"| MDE(80%)={mde:.1%} | Verdict: {verdict}"
+        f"95% cluster-bootstrap CIs (10k reps, 0%-anchored) "
+        f"| MDE(80%)={mde:.2%} | Verdict: {verdict_lbl}{smoke_tag}"
     )
     _draw_chrome(c, w, h, title, subtitle, is_mock)
 
@@ -370,16 +394,7 @@ def _render_fig1_paired_pass_rate(
     for idx, meth in enumerate(methods):
         sub = df[df["method"] == meth]
         label, color_hex, shape = METHOD_STYLES.get(meth, (meth, OKABE_ITO["gray"], "circle"))
-        if summary and meth == "c4" and isinstance(summary.get("c4_rate"), dict):
-            pt = float(summary["c4_rate"]["point"])
-            lo = float(summary["c4_rate"]["ci_lo"])
-            hi = float(summary["c4_rate"]["ci_hi"])
-        elif summary and meth == "b1_v1" and isinstance(summary.get("b1_rate"), dict):
-            pt = float(summary["b1_rate"]["point"])
-            lo = float(summary["b1_rate"]["ci_lo"])
-            hi = float(summary["b1_rate"]["ci_hi"])
-        else:
-            pt, lo, hi = _cluster_bootstrap_method(sub)
+        pt, lo, hi = _lookup_arm_ci(meth, sub, summary)
 
         cx = px + (idx + 0.5) * slot_w
         bar_h = max(0.0, min(1.0, pt)) * ph
@@ -421,8 +436,8 @@ def _render_fig1_paired_pass_rate(
         c.setFont("Helvetica", 7.8)
         c.drawCentredString(cx, py - 15, label)
         c.setFillColor(HexColor(OKABE_ITO["gray"]))
-        c.setFont("Helvetica", 7.1)
-        c.drawCentredString(cx, py - 26, f"95% CI [{lo:.0%}, {hi:.0%}]")
+        c.setFont("Helvetica", 7.0)
+        c.drawCentredString(cx, py - 26, f"95% CI [{lo:.1%}, {hi:.1%}]")
 
     # Axes border
     c.setStrokeColor(HexColor(OKABE_ITO["ink"]))
@@ -435,8 +450,8 @@ def _render_fig1_paired_pass_rate(
     c.translate(22, py + ph / 2.0)
     c.rotate(90)
     c.setFillColor(HexColor(OKABE_ITO["ink"]))
-    c.setFont("Helvetica-Bold", 9.0)
-    c.drawCentredString(0, 0, "Held-Out Audited Gate-Pass Rate (%)")
+    c.setFont("Helvetica-Bold", 8.4)
+    c.drawCentredString(0, 0, "Automated Gate-Pass Rate (%; Unaudited — T11 Pending)")
     c.restoreState()
 
     # Legend note for dot shapes
@@ -636,13 +651,20 @@ def _render_fig3_latency_ecdf(
     p95_all = float(np.percentile(all_s, 95)) if len(all_s) else 0.0
     max_all = float(np.max(all_s)) if len(all_s) else 0.0
 
-    title = (
-        f"End-to-End Job Latency Stays Far Below NFR Caps "
-        f"(p50={_fmt_sec(p50_all)}, p95={_fmt_sec(p95_all)}, max={_fmt_sec(max_all)})"
-    )
-    subtitle = (
-        "Empirical CDF across benchmark runs (log10 x-axis) vs NFR-1 (200 s) & NFR-2 (900 s) ceilings"
-    )
+    if is_mock:
+        title = "Deterministic Harness Overhead (Mock LLM) vs Real-LLM NFR Caps"
+        subtitle = (
+            f"Mock-harness ECDF (p50={_fmt_sec(p50_all)}, p95={_fmt_sec(p95_all)}, "
+            f"max={_fmt_sec(max_all)}) vs NFR-1 (200 s) & NFR-2 (900 s) caps"
+        )
+    else:
+        title = (
+            f"End-to-End Job Latency Stays Far Below NFR Caps "
+            f"(p50={_fmt_sec(p50_all)}, p95={_fmt_sec(p95_all)}, max={_fmt_sec(max_all)})"
+        )
+        subtitle = (
+            "Empirical CDF across benchmark runs (log10 x-axis) vs NFR-1 (200 s) & NFR-2 (900 s) ceilings"
+        )
     _draw_chrome(c, w, h, title, subtitle, is_mock)
 
     px, py, pw, ph = 66.0, 74.0, 524.0, 240.0
@@ -780,8 +802,13 @@ def _render_fig3_latency_ecdf(
     c.line(px, py, px + pw, py)
 
     c.setFillColor(HexColor(OKABE_ITO["ink"]))
-    c.setFont("Helvetica-Bold", 8.8)
-    c.drawCentredString(px + pw / 2.0, py - 32, "Total Per-Job Latency (seconds, log10 scale)")
+    c.setFont("Helvetica-Bold", 8.5)
+    x_axis_lbl = (
+        "Mock Harness Wall-Clock Latency (s, log10; Excludes Live LLM Inference)"
+        if is_mock
+        else "Total Per-Job Latency (seconds, log10 scale)"
+    )
+    c.drawCentredString(px + pw / 2.0, py - 32, x_axis_lbl)
 
     c.saveState()
     c.translate(22, py + ph / 2.0)
@@ -903,7 +930,26 @@ def _render_fig4_pareto_frontier(
         top_rate = max(p.pass_rate for p in pts)
         top_leaders = sorted([p for p in pts if abs(p.pass_rate - top_rate) < 1e-9], key=lambda p: p.p95_s)
         fastest = min(pts, key=lambda p: p.p95_s)
-        if len(top_leaders) == 1:
+        if is_mock:
+            if len(top_leaders) == 1:
+                lead = top_leaders[0]
+                if len(frontier) == 1 and frontier[0].meth == lead.meth:
+                    title = (
+                        f"Mock-Harness Overhead Pareto: {lead.short} Leads "
+                        f"({lead.pass_rate:.1%} Pass Rate, {_fmt_sec(lead.p95_s)} Harness p95)"
+                    )
+                else:
+                    title = (
+                        f"Mock-Harness Overhead Pareto: {lead.short} ({lead.pass_rate:.1%}) "
+                        f"vs Fastest {fastest.short} ({_fmt_sec(fastest.p95_s)} Harness p95)"
+                    )
+            else:
+                leader_str = " & ".join(p.short for p in top_leaders[:2])
+                title = (
+                    f"Mock-Harness Overhead Pareto: {leader_str} Tie at {top_rate:.1%} "
+                    f"(Fastest Harness: {top_leaders[0].short} {_fmt_sec(top_leaders[0].p95_s)})"
+                )
+        elif len(top_leaders) == 1:
             lead = top_leaders[0]
             if len(frontier) == 1 and frontier[0].meth == lead.meth:
                 title = (
@@ -922,13 +968,23 @@ def _render_fig4_pareto_frontier(
                 f"(Fastest: {top_leaders[0].short} {_fmt_sec(top_leaders[0].p95_s)})"
             )
     else:
-        title = "Efficiency-Safety Pareto Comparison Across Benchmark Methods"
+        title = (
+            "Mock-Harness Overhead vs Automated Gate-Pass Rate Pareto Comparison"
+            if is_mock
+            else "Efficiency-Safety Pareto Comparison Across Benchmark Methods"
+        )
 
     frontier_str = ", ".join(p.short for p in frontier) if frontier else "none"
-    subtitle = (
-        f"p95 latency (x) vs audited pass rate (y, 0%-anchored) | "
-        f"Non-dominated Pareto set: {frontier_str}"
-    )
+    if is_mock:
+        subtitle = (
+            f"Mock harness timings only (live LLM latency pending Mac T2) "
+            f"| Non-dominated set: {frontier_str}"
+        )
+    else:
+        subtitle = (
+            f"p95 latency (x) vs automated gate-pass rate (y, 0%-anchored) | "
+            f"Non-dominated Pareto set: {frontier_str}"
+        )
     _draw_chrome(c, w, h, title, subtitle, is_mock)
 
     c.setFillColor(HexColor(OKABE_ITO["panel"]))
@@ -1108,14 +1164,19 @@ def _render_fig4_pareto_frontier(
     c.line(px, py, px + pw, py)
 
     c.setFillColor(HexColor(OKABE_ITO["ink"]))
-    c.setFont("Helvetica-Bold", 8.8)
-    c.drawCentredString(px + pw / 2.0, py - 32, "p95 Per-Job Latency (seconds; lower is better)")
+    c.setFont("Helvetica-Bold", 8.4)
+    p4_x_lbl = (
+        "p95 Mock Harness Wall-Clock Latency (s; Excludes Live LLM Inference)"
+        if is_mock
+        else "p95 Per-Job Latency (seconds; lower is better)"
+    )
+    c.drawCentredString(px + pw / 2.0, py - 32, p4_x_lbl)
 
     c.saveState()
     c.translate(22, py + ph / 2.0)
     c.rotate(90)
-    c.setFont("Helvetica-Bold", 8.8)
-    c.drawCentredString(0, 0, "Audited Gate-Pass Rate (%; higher is better)")
+    c.setFont("Helvetica-Bold", 8.2)
+    c.drawCentredString(0, 0, "Automated Gate-Pass Rate (%; Unaudited — T11 Pending)")
     c.restoreState()
 
     c.showPage()
@@ -1217,15 +1278,7 @@ def _generate_tables(
     for meth in methods:
         sub = df[df["method"] == meth]
         label = METHOD_STYLES.get(meth, (meth, "", ""))[0]
-        pt, lo, hi = _cluster_bootstrap_method(sub)
-        if summary and meth == "c4" and isinstance(summary.get("c4_rate"), dict):
-            pt = float(summary["c4_rate"]["point"])
-            lo = float(summary["c4_rate"]["ci_lo"])
-            hi = float(summary["c4_rate"]["ci_hi"])
-        elif summary and meth == "b1_v1" and isinstance(summary.get("b1_rate"), dict):
-            pt = float(summary["b1_rate"]["point"])
-            lo = float(summary["b1_rate"]["ci_lo"])
-            hi = float(summary["b1_rate"]["ci_hi"])
+        pt, lo, hi = _lookup_arm_ci(meth, sub, summary)
 
         lat_s = sub["total_ms"].to_numpy(dtype=float) / 1000.0
         n_pass = int(sub["passed_bool"].sum())

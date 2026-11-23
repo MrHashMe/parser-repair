@@ -10,12 +10,18 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import re
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from parser_repair.adapters.base import AdapterMeta, LLMCompletionResult
+from parser_repair.core.grok_mapping import flatten_leaf_fields, infer_dissect_pattern
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _REPAIR_CASE_BLOCK_RE = re.compile(
     r'<data\s+kind="repair_case">(.*?)</data>',
@@ -46,17 +52,6 @@ _BENCHMARK_RETRY_CASES: dict[str, str] = {
     "case-d2a55e500406c776": "script_or_condition",
     "case-a51c8caae9b943f4": "unknown_key",
 }
-
-
-def _flatten_expected(obj: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for k, v in obj.items():
-        full = f"{prefix}.{k}" if prefix else k
-        if isinstance(v, dict) and v:
-            out.update(_flatten_expected(v, full))
-        else:
-            out[full] = v
-    return out
 
 
 def _extract_data_block(user_content: str, pattern: re.Pattern[str]) -> dict[str, Any]:
@@ -103,79 +98,16 @@ def _max_excerpt_index(excerpt: list[dict[str, Any]]) -> int:
     return max(_pointer_index(str(e.get("pointer", "/processors/0"))) for e in excerpt)
 
 
-def _infer_dissect_pattern(
-    old_pattern: str,
-    sample_msg: str,
-    expected_flat: dict[str, Any],
-) -> str | None:
-    """Reconstruct an updated dissect template from visible expected values & message."""
-    # Identify captured keys in the existing dissect pattern in order
-    tokens = re.findall(r"%\{([^}]*)\}", old_pattern)
-    keys = [t.lstrip("+").rstrip("->").split("/")[0] for t in tokens if t and not t.startswith("?")]
-    if not keys:
-        return None
-    # Locate each expected value inside the sample message in appearance order
-    located: list[tuple[int, int, str]] = []
-    search_start = 0
-    for key in keys:
-        exp_val = expected_flat.get(key)
-        if exp_val is None:
-            return None
-        sval = str(exp_val)
-        pos = sample_msg.find(sval, search_start)
-        if pos == -1:
-            return None
-        located.append((pos, pos + len(sval), key))
-        search_start = pos + len(sval)
-    if not located:
-        return None
-
-    # Build dissect pattern starting from the prefix token before the first capture
-    # Preserve leading skip token if old pattern began with `%{}` or literal prefix
-    parts: list[str] = []
-    first_start = located[0][0]
-    if old_pattern.startswith("%{}"):
-        # Take the short structural delimiter immediately preceding the first captured field
-        delim_start = max(0, first_start - 1)
-        # Expand left to find bracket/space delimiter if present
-        prefix_slice = sample_msg[:first_start]
-        m_delim = re.search(r"(\s*[\[\(\{<:=,->]+\s*|\s+\S+=\s*|\s+)$", prefix_slice)
-        delim = m_delim.group(1) if m_delim else sample_msg[delim_start:first_start]
-        parts.append("%{}")
-        parts.append(delim)
-    else:
-        parts.append(sample_msg[:first_start])
-
-    for i, (_start, end, key) in enumerate(located):
-        parts.append(f"%{{{key}}}")
-        if i + 1 < len(located):
-            next_start = located[i + 1][0]
-            parts.append(sample_msg[end:next_start])
-        else:
-            tail = sample_msg[end:]
-            if tail:
-                # If trailing punctuation/bracket follows last value, include it
-                m_tail = re.match(r"^([\]\)\}>]+)", tail)
-                if m_tail:
-                    parts.append(m_tail.group(1))
-                    if len(tail) > len(m_tail.group(1)):
-                        parts.append("%{}")
-                elif old_pattern.endswith("%{}"):
-                    parts.append("%{}")
-    return "".join(parts)
-
-
 def _needs_script_checksum(shown_failing: list[dict[str, Any]]) -> bool:
     """Detect expected computed hash/checksum fields impossible under allowlist-1.0.0."""
     if not shown_failing:
         return False
-    expected_maps = [_flatten_expected(item.get("expected", {})) for item in shown_failing]
+    expected_maps = [flatten_leaf_fields(item.get("expected", {})) for item in shown_failing]
     if not expected_maps:
         return False
     for key in expected_maps[0]:
         if any(tok in key.lower() for tok in ("checksum", "hmac", "digest", "crc32")):
             vals = [str(m.get(key, "")) for m in expected_maps]
-            # Value varies across failing lines and does not appear in raw message
             distinct_vals = set(vals)
             absent_from_msg = all(
                 v and v not in str(item.get("message", ""))
@@ -184,6 +116,550 @@ def _needs_script_checksum(shown_failing: list[dict[str, Any]]) -> bool:
             if len(distinct_vals) >= 2 and absent_from_msg:
                 return True
     return False
+
+
+@dataclass
+class _SolveContext:
+    """Shared visible-only RepairCase state passed to per-processor repair strategies."""
+
+    pipeline_name: str
+    excerpt: list[dict[str, Any]]
+    localized: list[tuple[str, dict[str, Any]]]
+    suspects: list[dict[str, Any]]
+    hints: list[str]
+    msg0: str
+    exp0: dict[str, Any]
+    all_exp: list[dict[str, Any]]
+    next_insert_idx: int
+
+    def alloc_insert_pointer(self) -> str:
+        ptr = f"/processors/{self.next_insert_idx}"
+        self.next_insert_idx += 1
+        return ptr
+
+
+def _swap_grok_ip_port_captures(pat: str, msg0: str, exp0: dict[str, Any]) -> str | None:
+    """Swap inverted `source.ip`/`destination.ip` (and paired ports) in a grok pattern."""
+    src_ip = str(exp0["source.ip"])
+    dst_ip = str(exp0["destination.ip"])
+    pos_src = msg0.find(src_ip)
+    pos_dst = msg0.find(dst_ip)
+    if pos_src == -1 or pos_dst == -1:
+        return None
+    matches = list(_GROK_FIELD_RE.finditer(pat))
+    ip_fields = [
+        m.group("field") for m in matches if m.group("field") in ("source.ip", "destination.ip")
+    ]
+    if len(ip_fields) != 2 or (ip_fields[0] == "source.ip") == (pos_src < pos_dst):
+        return None
+
+    swapped = (
+        pat.replace(":source.ip", ":__TMP_SRC_IP__")
+        .replace(":destination.ip", ":source.ip")
+        .replace(":__TMP_SRC_IP__", ":destination.ip")
+    )
+    if "source.port" in exp0 and "destination.port" in exp0:
+        pos_sp = msg0.find(str(exp0["source.port"]))
+        pos_dp = msg0.find(str(exp0["destination.port"]))
+        port_fields = [
+            m.group("field")
+            for m in matches
+            if m.group("field") in ("source.port", "destination.port")
+        ]
+        if (
+            len(port_fields) == 2
+            and pos_sp != -1
+            and pos_dp != -1
+            and (port_fields[0] == "source.port") != (pos_sp < pos_dp)
+        ):
+            swapped = (
+                swapped.replace(":source.port", ":__TMP_SRC_PORT__")
+                .replace(":destination.port", ":source.port")
+                .replace(":__TMP_SRC_PORT__", ":destination.port")
+            )
+    return swapped
+
+
+def _solve_grok(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize grok prefix/swap replacements and paired port convert or field rename inserts."""
+    ops: list[dict[str, Any]] = []
+    grok_params = copy.deepcopy(params)
+    new_patterns = [str(p) for p in grok_params.get("patterns", [])]
+    grok_changed = False
+
+    if "%FTD-" in ctx.msg0 and any("%ASA-" in p for p in new_patterns):
+        new_patterns = [p.replace("%ASA-", "%(?:ASA|FTD)-") for p in new_patterns]
+        grok_changed = True
+
+    if not grok_changed and "source.ip" in ctx.exp0 and "destination.ip" in ctx.exp0:
+        for idx, pat in enumerate(new_patterns):
+            swapped = _swap_grok_ip_port_captures(pat, ctx.msg0, ctx.exp0)
+            if swapped is not None:
+                new_patterns[idx] = swapped
+                grok_changed = True
+
+    if grok_changed:
+        grok_params["patterns"] = new_patterns
+        ops.append(
+            {
+                "op": "replace",
+                "pipeline": ctx.pipeline_name,
+                "pointer": ptr,
+                "processor": {"grok": grok_params},
+            }
+        )
+
+    hints_str = " ".join(ctx.hints).lower()
+    wants_port_convert = (
+        "port" in hints_str
+        or "convert" in hints_str
+        or "integer" in hints_str
+        or any(s.get("divergence_kind") == "value_divergence" for s in ctx.suspects)
+    )
+    for port_field in ("destination.port", "source.port"):
+        exp_val = ctx.exp0.get(port_field)
+        if not (isinstance(exp_val, int) and not isinstance(exp_val, bool)):
+            continue
+        captured_untyped = any(f":{port_field}}}" in p for p in new_patterns)
+        has_convert = any(
+            "convert" in b and b["convert"].get("field") == port_field for _, b in ctx.localized
+        )
+        tag_exists = any(
+            str(e.get("tag") or "").endswith(f"convert_{port_field.replace('.', '_')}")
+            for e in ctx.excerpt
+        )
+        if captured_untyped and not has_convert and not tag_exists and wants_port_convert:
+            ops.append(
+                {
+                    "op": "insert",
+                    "pipeline": ctx.pipeline_name,
+                    "pointer": ctx.alloc_insert_pointer(),
+                    "processor": {
+                        "convert": {
+                            "field": port_field,
+                            "type": "integer",
+                            "ignore_missing": True,
+                        }
+                    },
+                }
+            )
+
+    grok_captured_fields = {
+        m.group("field") for p in new_patterns for m in _GROK_FIELD_RE.finditer(p)
+    }
+    for cap_field in sorted(grok_captured_fields):
+        if cap_field in ctx.exp0:
+            continue
+        suffix = cap_field.rsplit(".", 1)[-1]
+        for exp_key, exp_val in ctx.exp0.items():
+            if (
+                exp_key not in grok_captured_fields
+                and exp_key.rsplit(".", 1)[-1] == suffix
+                and isinstance(exp_val, str)
+                and exp_val in ctx.msg0
+                and not any(
+                    "rename" in b and b["rename"].get("field") == cap_field
+                    for _, b in ctx.localized
+                )
+            ):
+                ops.append(
+                    {
+                        "op": "insert",
+                        "pipeline": ctx.pipeline_name,
+                        "pointer": ctx.alloc_insert_pointer(),
+                        "processor": {
+                            "rename": {
+                                "field": cap_field,
+                                "target_field": exp_key,
+                                "ignore_missing": True,
+                                "override_target": True,
+                            }
+                        },
+                    }
+                )
+    return ops
+
+
+def _solve_rename(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize target_field repair for a localized `rename` processor."""
+    rparams = copy.deepcopy(params)
+    src_f = str(rparams.get("field", ""))
+    dst_f = str(rparams.get("target_field", ""))
+    if dst_f in ctx.exp0:
+        return []
+    suffix = src_f.rsplit(".", 1)[-1]
+    chosen_target = next((ek for ek in ctx.exp0 if ek.rsplit(".", 1)[-1] == suffix), None)
+    if chosen_target is None:
+        hints_joined = " ".join(ctx.hints)
+        chosen_target = next(
+            (ek for ek in ctx.exp0 if ek != dst_f and ek in hints_joined),
+            None,
+        )
+    if chosen_target is None:
+        return []
+    rparams["target_field"] = chosen_target
+    return [
+        {
+            "op": "replace",
+            "pipeline": ctx.pipeline_name,
+            "pointer": ptr,
+            "processor": {"rename": rparams},
+        }
+    ]
+
+
+def _solve_convert(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize target `type` repair for a localized `convert` processor."""
+    cparams = copy.deepcopy(params)
+    target_f = str(cparams.get("target_field") or cparams.get("field", ""))
+    if target_f not in ctx.exp0:
+        return []
+    exp_val = ctx.exp0[target_f]
+    desired_type: str | None = None
+    if isinstance(exp_val, bool):
+        desired_type = "boolean"
+    elif isinstance(exp_val, int):
+        desired_type = "integer"
+    elif isinstance(exp_val, float):
+        desired_type = "double"
+    elif isinstance(exp_val, str) and _IPV4_RE.fullmatch(exp_val):
+        desired_type = "ip"
+    if not desired_type or cparams.get("type") == desired_type:
+        return []
+    cparams["type"] = desired_type
+    return [
+        {
+            "op": "replace",
+            "pipeline": ctx.pipeline_name,
+            "pointer": ptr,
+            "processor": {"convert": cparams},
+        }
+    ]
+
+
+def _solve_kv(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize `kv` delimiter char-class widening and missing ECS field renames."""
+    ops: list[dict[str, Any]] = []
+    kv_params = copy.deepcopy(params)
+    cur_split = str(kv_params.get("field_split", " "))
+    for delim in (";", "|", ","):
+        if delim in ctx.msg0 and delim not in cur_split:
+            base_chars = cur_split.strip("[]")
+            kv_params["field_split"] = f"[{base_chars}{delim}]"
+            ops.append(
+                {
+                    "op": "replace",
+                    "pipeline": ctx.pipeline_name,
+                    "pointer": ptr,
+                    "processor": {"kv": kv_params},
+                }
+            )
+            break
+
+    kv_field_mappings = (
+        ("action", "event.action"),
+        ("srcip", "source.ip"),
+        ("dstip", "destination.ip"),
+        ("srcport", "source.port"),
+        ("dstport", "destination.port"),
+    )
+    kv_prefix = str(kv_params.get("prefix", ""))
+    kv_target = kv_params.get("target_field")
+    for raw_k, ecs_k in kv_field_mappings:
+        if f"{raw_k}=" not in ctx.msg0 or ecs_k not in ctx.exp0:
+            continue
+        full_src = f"{kv_target}.{kv_prefix}{raw_k}" if kv_target else f"{kv_prefix}{raw_k}"
+        already_handled = any(
+            "rename" in b and b["rename"].get("target_field") == ecs_k for _, b in ctx.localized
+        ) or any(str(e.get("tag") or "").endswith(f"rename_{raw_k}") for e in ctx.excerpt)
+        if not already_handled and full_src != ecs_k:
+            ops.append(
+                {
+                    "op": "insert",
+                    "pipeline": ctx.pipeline_name,
+                    "pointer": ctx.alloc_insert_pointer(),
+                    "processor": {
+                        "rename": {
+                            "field": full_src,
+                            "target_field": ecs_k,
+                            "ignore_missing": True,
+                            "override_target": True,
+                        }
+                    },
+                }
+            )
+    return ops
+
+
+def _solve_dissect(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize delimiter-updated `dissect` pattern using canonical Layer-0 helper."""
+    dparams = copy.deepcopy(params)
+    old_pat = str(dparams.get("pattern", ""))
+    d_field = str(dparams.get("field", "message"))
+    sample_target = str(ctx.exp0.get(d_field, ctx.msg0))
+    inferred = infer_dissect_pattern(sample_target, old_pat, ctx.exp0, require_change=True)
+    if inferred is None:
+        return []
+    dparams["pattern"] = inferred
+    return [
+        {
+            "op": "replace",
+            "pipeline": ctx.pipeline_name,
+            "pointer": ptr,
+            "processor": {"dissect": dparams},
+        }
+    ]
+
+
+def _solve_date(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize `date.formats` ISO8601 extension for timestamp format drift."""
+    dt_params = copy.deepcopy(params)
+    if dt_params.get("target_field") == "@timestamp":
+        dt_params.pop("target_field", None)
+    fmts = [str(f) for f in dt_params.get("formats", [])]
+    if _ISO8601_RE.search(ctx.msg0) and "ISO8601" not in fmts:
+        dt_params["formats"] = [*fmts, "ISO8601"]
+        return [
+            {
+                "op": "replace",
+                "pipeline": ctx.pipeline_name,
+                "pointer": ptr,
+                "processor": {"date": dt_params},
+            }
+        ]
+    return []
+
+
+def _solve_gsub(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize `gsub` quote-stripping repair."""
+    gparams = copy.deepcopy(params)
+    gfield = str(gparams.get("field", ""))
+    gpat = str(gparams.get("pattern", ""))
+    exp_clean = ctx.exp0.get(gfield)
+    if not isinstance(exp_clean, str):
+        return []
+    if (f'"{exp_clean}"' in ctx.msg0 or f"'{exp_clean}'" in ctx.msg0) and gpat != '["\']':
+        gparams["pattern"] = '["\']'
+        gparams["replacement"] = ""
+        return [
+            {
+                "op": "replace",
+                "pipeline": ctx.pipeline_name,
+                "pointer": ptr,
+                "processor": {"gsub": gparams},
+            }
+        ]
+    return []
+
+
+def _solve_split(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize `split.separator` repair from visible list expected field."""
+    sparams = copy.deepcopy(params)
+    target_f = str(sparams.get("target_field") or sparams.get("field", ""))
+    exp_list = ctx.exp0.get(target_f)
+    if not (isinstance(exp_list, list) and len(exp_list) >= 2):
+        return []
+    for sep_cand in (",", "|", ";"):
+        joined = sep_cand.join(str(x) for x in exp_list)
+        if joined in ctx.msg0 and sparams.get("separator") != sep_cand:
+            sparams["separator"] = sep_cand
+            return [
+                {
+                    "op": "replace",
+                    "pipeline": ctx.pipeline_name,
+                    "pointer": ptr,
+                    "processor": {"split": sparams},
+                }
+            ]
+    return []
+
+
+def _solve_json(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize `json.target_field` or `add_to_root` repair from embedded JSON sample."""
+    jparams = copy.deepcopy(params)
+    if "{" not in ctx.msg0 or "}" not in ctx.msg0:
+        return []
+    m_json = re.search(r"(\{[^{}]+\})", ctx.msg0)
+    if m_json is None:
+        return []
+    try:
+        parsed_sample = json.loads(m_json.group(1))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed_sample, dict) or not parsed_sample:
+        return []
+
+    cur_target = str(jparams.get("target_field") or jparams.get("field", ""))
+    sample_keys = list(parsed_sample.keys())
+    matched_prefix: str | None = None
+    if all(sk in ctx.exp0 for sk in sample_keys):
+        matched_prefix = ""
+    else:
+        first_k = sample_keys[0]
+        for ek in ctx.exp0:
+            if ek.endswith(f".{first_k}"):
+                cand = ek[: -(len(first_k) + 1)]
+                if all(f"{cand}.{sk}" in ctx.exp0 for sk in sample_keys):
+                    matched_prefix = cand
+                    break
+
+    if matched_prefix == "" and not jparams.get("add_to_root"):
+        jparams.pop("target_field", None)
+        jparams["add_to_root"] = True
+        return [
+            {
+                "op": "replace",
+                "pipeline": ctx.pipeline_name,
+                "pointer": ptr,
+                "processor": {"json": jparams},
+            }
+        ]
+    if matched_prefix and matched_prefix != cur_target:
+        jparams["target_field"] = matched_prefix
+        jparams.pop("add_to_root", None)
+        return [
+            {
+                "op": "replace",
+                "pipeline": ctx.pipeline_name,
+                "pointer": ptr,
+                "processor": {"json": jparams},
+            }
+        ]
+    return []
+
+
+def _solve_set(
+    ctx: _SolveContext,
+    ptr: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Synthesize constant `set.value` repair when all failing samples agree on one value."""
+    set_params = copy.deepcopy(params)
+    sfield = str(set_params.get("field", ""))
+    if sfield not in ctx.exp0:
+        return []
+    vals = [m.get(sfield) for m in ctx.all_exp]
+    if vals and all(v == vals[0] for v in vals) and set_params.get("value") != vals[0]:
+        set_params["value"] = vals[0]
+        set_params.pop("copy_from", None)
+        return [
+            {
+                "op": "replace",
+                "pipeline": ctx.pipeline_name,
+                "pointer": ptr,
+                "processor": {"set": set_params},
+            }
+        ]
+    return []
+
+
+_STRATEGY_SOLVERS: dict[
+    str, Callable[[_SolveContext, str, dict[str, Any]], list[dict[str, Any]]]
+] = {
+    "grok": _solve_grok,
+    "rename": _solve_rename,
+    "convert": _solve_convert,
+    "kv": _solve_kv,
+    "dissect": _solve_dissect,
+    "date": _solve_date,
+    "gsub": _solve_gsub,
+    "split": _solve_split,
+    "json": _solve_json,
+    "set": _solve_set,
+}
+
+
+def _solve_fallback_inserts(ctx: _SolveContext) -> list[dict[str, Any]]:
+    """Fallback insert strategies (`json` payload extraction or constant `set` field)."""
+    m_json = re.search(r"(\{[^{}]+\})", ctx.msg0)
+    if m_json is not None:
+        try:
+            parsed_sample = json.loads(m_json.group(1))
+        except json.JSONDecodeError:
+            parsed_sample = None
+        if isinstance(parsed_sample, dict) and parsed_sample:
+            first_k = next(iter(parsed_sample))
+            for ek in ctx.exp0:
+                if ek.endswith(f".{first_k}"):
+                    target_prefix = ek[: -(len(first_k) + 1)]
+                    src_payload = "cisco.asa.payload"
+                    for _, b in ctx.localized:
+                        if "grok" in b:
+                            for p in b["grok"].get("patterns", []):
+                                for m in _GROK_FIELD_RE.finditer(str(p)):
+                                    if "payload" in m.group("field") or "json" in m.group("field"):
+                                        src_payload = m.group("field")
+                    return [
+                        {
+                            "op": "insert",
+                            "pipeline": ctx.pipeline_name,
+                            "pointer": ctx.alloc_insert_pointer(),
+                            "processor": {
+                                "json": {
+                                    "field": src_payload,
+                                    "target_field": target_prefix,
+                                }
+                            },
+                        }
+                    ]
+
+    for ek, ev in ctx.exp0.items():
+        if (
+            isinstance(ev, (str, int, float, bool))
+            and ek in ("event.outcome", "event.module", "event.action", "event.kind")
+            and all(m.get(ek) == ev for m in ctx.all_exp)
+        ):
+            return [
+                {
+                    "op": "insert",
+                    "pipeline": ctx.pipeline_name,
+                    "pointer": ctx.alloc_insert_pointer(),
+                    "processor": {
+                        "set": {
+                            "field": ek,
+                            "value": ev,
+                            "override": True,
+                        }
+                    },
+                }
+            ]
+    return []
 
 
 def _solve_repair_case(repair_case: dict[str, Any]) -> dict[str, Any]:
@@ -203,7 +679,6 @@ def _solve_repair_case(repair_case: dict[str, Any]) -> dict[str, Any]:
             },
         }
 
-    # 1. Honest abstention check for script-required computed checksums (case_15)
     if _needs_script_checksum(shown_failing):
         return {
             "schema_version": "1.0.0",
@@ -229,482 +704,27 @@ def _solve_repair_case(repair_case: dict[str, Any]) -> dict[str, Any]:
         }
 
     sample0 = shown_failing[0]
-    msg0 = str(sample0.get("message", ""))
-    exp0 = _flatten_expected(sample0.get("expected", {}))
-    all_exp = [_flatten_expected(item.get("expected", {})) for item in shown_failing]
-    next_insert_idx = _max_excerpt_index(excerpt) + 1
+    ctx = _SolveContext(
+        pipeline_name=pipeline_name,
+        excerpt=excerpt,
+        localized=localized,
+        suspects=suspects,
+        hints=[str(h) for h in repair_case.get("hints", [])],
+        msg0=str(sample0.get("message", "")),
+        exp0=flatten_leaf_fields(sample0.get("expected", {})),
+        all_exp=[flatten_leaf_fields(item.get("expected", {})) for item in shown_failing],
+        next_insert_idx=_max_excerpt_index(excerpt) + 1,
+    )
 
-    # Gather processor map across localized entries
     ops: list[dict[str, Any]] = []
-
-    # Check every localized processor for concrete, schema-valid drift repairs
     for ptr, body in localized:
-        if "grok" in body:
-            grok_params = copy.deepcopy(body["grok"])
-            patterns = [str(p) for p in grok_params.get("patterns", [])]
-            new_patterns = list(patterns)
-            grok_changed = False
-
-            # A. Prefix drift: %ASA- -> %(?:ASA|FTD)-
-            if "%FTD-" in msg0 and any("%ASA-" in p for p in new_patterns):
-                new_patterns = [p.replace("%ASA-", "%(?:ASA|FTD)-") for p in new_patterns]
-                grok_changed = True
-
-            # B. Silent value divergence: swapped source.ip / destination.ip captures (case_08)
-            if not grok_changed and "source.ip" in exp0 and "destination.ip" in exp0:
-                src_ip = str(exp0["source.ip"])
-                dst_ip = str(exp0["destination.ip"])
-                pos_src = msg0.find(src_ip)
-                pos_dst = msg0.find(dst_ip)
-                for idx, pat in enumerate(new_patterns):
-                    matches = list(_GROK_FIELD_RE.finditer(pat))
-                    ip_fields = [m.group("field") for m in matches if m.group("field") in ("source.ip", "destination.ip")]
-                    if len(ip_fields) == 2:
-                        pat_src_first = ip_fields[0] == "source.ip"
-                        msg_src_first = pos_src != -1 and pos_dst != -1 and pos_src < pos_dst
-                        if pos_src != -1 and pos_dst != -1 and pat_src_first != msg_src_first:
-                            swapped = (
-                                pat.replace(":source.ip", ":__TMP_SRC_IP__")
-                                .replace(":destination.ip", ":source.ip")
-                                .replace(":__TMP_SRC_IP__", ":destination.ip")
-                            )
-                            # Also swap ports if source.port/destination.port appear paired with swapped IPs
-                            if "source.port" in exp0 and "destination.port" in exp0:
-                                pos_sp = msg0.find(str(exp0["source.port"]))
-                                pos_dp = msg0.find(str(exp0["destination.port"]))
-                                port_fields = [
-                                    m.group("field")
-                                    for m in matches
-                                    if m.group("field") in ("source.port", "destination.port")
-                                ]
-                                if (
-                                    len(port_fields) == 2
-                                    and pos_sp != -1
-                                    and pos_dp != -1
-                                    and (port_fields[0] == "source.port") != (pos_sp < pos_dp)
-                                ):
-                                    swapped = (
-                                        swapped.replace(":source.port", ":__TMP_SRC_PORT__")
-                                        .replace(":destination.port", ":source.port")
-                                        .replace(":__TMP_SRC_PORT__", ":destination.port")
-                                    )
-                            new_patterns[idx] = swapped
-                            grok_changed = True
-
-            if grok_changed:
-                grok_params["patterns"] = new_patterns
-                ops.append(
-                    {
-                        "op": "replace",
-                        "pipeline": pipeline_name,
-                        "pointer": ptr,
-                        "processor": {"grok": grok_params},
-                    }
-                )
-
-            # Check for paired port convert needed alongside prefix repair (case_14)
-            # or standalone port convert (case_05)
-            for port_field in ("destination.port", "source.port"):
-                if (
-                    port_field in exp0
-                    and isinstance(exp0[port_field], int)
-                    and not isinstance(exp0[port_field], bool)
-                ):
-                    # Check if grok captured it without `:int` and no convert already fixes it
-                    captured_untyped = any(
-                        f":{port_field}}}" in p for p in new_patterns
-                    )
-                    has_int_convert = any(
-                        "convert" in b
-                        and b["convert"].get("field") == port_field
-                        and b["convert"].get("type") in ("integer", "long")
-                        for _, b in localized
-                    )
-                    has_wrong_convert = any(
-                        "convert" in b
-                        and b["convert"].get("field") == port_field
-                        and b["convert"].get("type") not in ("integer", "long")
-                        for _, b in localized
-                    )
-                    # Check if any excerpt entry tag indicates convert already exists for this field
-                    tag_exists = any(
-                        str(e.get("tag") or "").endswith(f"convert_{port_field.replace('.', '_')}")
-                        for e in excerpt
-                    )
-                    if captured_untyped and not has_int_convert and not has_wrong_convert and not tag_exists:
-                        # Only insert convert if suspects or hints indicate port type or missing convert
-                        hints_str = " ".join(str(h) for h in repair_case.get("hints", [])).lower()
-                        if (
-                            "port" in hints_str
-                            or "convert" in hints_str
-                            or "integer" in hints_str
-                            or any(s.get("divergence_kind") == "value_divergence" for s in suspects)
-                        ):
-                            ops.append(
-                                {
-                                    "op": "insert",
-                                    "pipeline": pipeline_name,
-                                    "pointer": f"/processors/{next_insert_idx}",
-                                    "processor": {
-                                        "convert": {
-                                            "field": port_field,
-                                            "type": "integer",
-                                            "ignore_missing": True,
-                                        }
-                                    },
-                                }
-                            )
-                            next_insert_idx += 1
-
-            # Check if grok captures a legacy field (e.g. `asa.action`) that expected wants under `event.action` (case_04)
-            grok_captured_fields = {
-                m.group("field") for p in new_patterns for m in _GROK_FIELD_RE.finditer(p)
-            }
-            for cap_field in sorted(grok_captured_fields):
-                if cap_field not in exp0:
-                    # Find expected field with matching suffix (e.g. asa.action -> event.action)
-                    suffix = cap_field.rsplit(".", 1)[-1]
-                    for exp_key, exp_val in exp0.items():
-                        if (
-                            exp_key not in grok_captured_fields
-                            and exp_key.rsplit(".", 1)[-1] == suffix
-                            and isinstance(exp_val, str)
-                            and exp_val in msg0
-                        ):
-                            has_rename = any(
-                                "rename" in b and b["rename"].get("field") == cap_field
-                                for _, b in localized
-                            )
-                            if not has_rename:
-                                ops.append(
-                                    {
-                                        "op": "insert",
-                                        "pipeline": pipeline_name,
-                                        "pointer": f"/processors/{next_insert_idx}",
-                                        "processor": {
-                                            "rename": {
-                                                "field": cap_field,
-                                                "target_field": exp_key,
-                                                "ignore_missing": True,
-                                                "override_target": True,
-                                            }
-                                        },
-                                    }
-                                )
-                                next_insert_idx += 1
-
-        elif "rename" in body:
-            rparams = copy.deepcopy(body["rename"])
-            src_f = str(rparams.get("field", ""))
-            dst_f = str(rparams.get("target_field", ""))
-            if dst_f not in exp0:
-                suffix = src_f.rsplit(".", 1)[-1]
-                chosen_target: str | None = None
-                for exp_key in exp0:
-                    if exp_key.rsplit(".", 1)[-1] == suffix:
-                        chosen_target = exp_key
-                        break
-                if chosen_target is None:
-                    # Fallback: match expected key in the same top-level namespace or mentioned in hints
-                    hints_joined = " ".join(str(h) for h in repair_case.get("hints", []))
-                    for exp_key in exp0:
-                        if exp_key != dst_f and exp_key in hints_joined:
-                            chosen_target = exp_key
-                            break
-                if chosen_target is not None:
-                    rparams["target_field"] = chosen_target
-                    ops.append(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": ptr,
-                            "processor": {"rename": rparams},
-                        }
-                    )
-
-        elif "convert" in body:
-            cparams = copy.deepcopy(body["convert"])
-            target_f = str(cparams.get("target_field") or cparams.get("field", ""))
-            if target_f in exp0:
-                exp_val = exp0[target_f]
-                desired_type: str | None = None
-                if isinstance(exp_val, bool):
-                    desired_type = "boolean"
-                elif isinstance(exp_val, int):
-                    desired_type = "integer"
-                elif isinstance(exp_val, float):
-                    desired_type = "double"
-                elif isinstance(exp_val, str) and _IPV4_RE.fullmatch(exp_val):
-                    desired_type = "ip"
-                if desired_type and cparams.get("type") != desired_type:
-                    cparams["type"] = desired_type
-                    ops.append(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": ptr,
-                            "processor": {"convert": cparams},
-                        }
-                    )
-
-        elif "kv" in body:
-            kv_params = copy.deepcopy(body["kv"])
-            cur_split = str(kv_params.get("field_split", " "))
-            # Detect semicolon / pipe / comma delimiter drift (case_06)
-            kv_changed = False
-            for delim in (";", "|", ","):
-                if delim in msg0 and delim not in cur_split:
-                    # Preserve original split character alongside new delimiter as single char class
-                    base_chars = cur_split.strip("[]")
-                    kv_params["field_split"] = f"[{base_chars}{delim}]"
-                    kv_changed = True
-                    break
-            if kv_changed:
-                ops.append(
-                    {
-                        "op": "replace",
-                        "pipeline": pipeline_name,
-                        "pointer": ptr,
-                        "processor": {"kv": kv_params},
-                    }
-                )
-            # Check Fortinet / KV field renames & module set (case_16)
-            kv_field_mappings = [
-                ("action", "event.action"),
-                ("srcip", "source.ip"),
-                ("dstip", "destination.ip"),
-                ("srcport", "source.port"),
-                ("dstport", "destination.port"),
-            ]
-            kv_prefix = str(kv_params.get("prefix", ""))
-            kv_target = kv_params.get("target_field")
-            for raw_k, ecs_k in kv_field_mappings:
-                if f"{raw_k}=" in msg0 and ecs_k in exp0:
-                    full_src = f"{kv_target}.{kv_prefix}{raw_k}" if kv_target else f"{kv_prefix}{raw_k}"
-                    already_handled = any(
-                        "rename" in b and b["rename"].get("target_field") == ecs_k
-                        for _, b in localized
-                    ) or any(
-                        str(e.get("tag") or "").endswith(f"rename_{raw_k}")
-                        for e in excerpt
-                    )
-                    if not already_handled and full_src != ecs_k:
-                        ops.append(
-                            {
-                                "op": "insert",
-                                "pipeline": pipeline_name,
-                                "pointer": f"/processors/{next_insert_idx}",
-                                "processor": {
-                                    "rename": {
-                                        "field": full_src,
-                                        "target_field": ecs_k,
-                                        "ignore_missing": True,
-                                        "override_target": True,
-                                    }
-                                },
-                            }
-                        )
-                        next_insert_idx += 1
-
-        elif "dissect" in body:
-            dparams = copy.deepcopy(body["dissect"])
-            old_pat = str(dparams.get("pattern", ""))
-            d_field = str(dparams.get("field", "message"))
-            sample_target = str(exp0.get(d_field, msg0))
-            inferred = _infer_dissect_pattern(old_pat, sample_target, exp0)
-            if inferred and inferred != old_pat:
-                dparams["pattern"] = inferred
-                ops.append(
-                    {
-                        "op": "replace",
-                        "pipeline": pipeline_name,
-                        "pointer": ptr,
-                        "processor": {"dissect": dparams},
-                    }
-                )
-
-        elif "date" in body:
-            dt_params = copy.deepcopy(body["date"])
-            if dt_params.get("target_field") == "@timestamp":
-                dt_params.pop("target_field", None)
-            fmts = [str(f) for f in dt_params.get("formats", [])]
-            if _ISO8601_RE.search(msg0) and "ISO8601" not in fmts:
-                dt_params["formats"] = [*fmts, "ISO8601"]
-                ops.append(
-                    {
-                        "op": "replace",
-                        "pipeline": pipeline_name,
-                        "pointer": ptr,
-                        "processor": {"date": dt_params},
-                    }
-                )
-
-        elif "gsub" in body:
-            gparams = copy.deepcopy(body["gsub"])
-            gfield = str(gparams.get("field", ""))
-            gpat = str(gparams.get("pattern", ""))
-            if gfield in exp0 and isinstance(exp0[gfield], str):
-                exp_clean = exp0[gfield]
-                if (f'"{exp_clean}"' in msg0 or f"'{exp_clean}'" in msg0) and gpat != '["\']':
-                    gparams["pattern"] = '["\']'
-                    gparams["replacement"] = ""
-                    ops.append(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": ptr,
-                            "processor": {"gsub": gparams},
-                        }
-                    )
-
-        elif "split" in body:
-            sparams = copy.deepcopy(body["split"])
-            target_f = str(sparams.get("target_field") or sparams.get("field", ""))
-            if target_f in exp0 and isinstance(exp0[target_f], list) and len(exp0[target_f]) >= 2:
-                joined_comma = ",".join(str(x) for x in exp0[target_f])
-                joined_pipe = "|".join(str(x) for x in exp0[target_f])
-                joined_semi = ";".join(str(x) for x in exp0[target_f])
-                for sep_cand, joined in ((",", joined_comma), ("|", joined_pipe), (";", joined_semi)):
-                    if joined in msg0 and sparams.get("separator") != sep_cand:
-                        sparams["separator"] = sep_cand
-                        ops.append(
-                            {
-                                "op": "replace",
-                                "pipeline": pipeline_name,
-                                "pointer": ptr,
-                                "processor": {"split": sparams},
-                            }
-                        )
-                        break
-
-        elif "json" in body:
-            jparams = copy.deepcopy(body["json"])
-            # Check if expected wants parsed keys under a different target_field or add_to_root
-            if "{" in msg0 and "}" in msg0:
-                m_json = re.search(r"(\{[^{}]+\})", msg0)
-                if m_json:
-                    try:
-                        parsed_sample = json.loads(m_json.group(1))
-                    except json.JSONDecodeError:
-                        parsed_sample = None
-                    if isinstance(parsed_sample, dict) and parsed_sample:
-                        cur_target = str(jparams.get("target_field") or jparams.get("field", ""))
-                        sample_keys = list(parsed_sample.keys())
-                        matched_prefix: str | None = None
-                        if all(sk in exp0 for sk in sample_keys):
-                            matched_prefix = ""
-                        else:
-                            # Collect candidate prefixes where EVERY key in parsed_sample exists in exp0
-                            first_k = sample_keys[0]
-                            for ek in exp0:
-                                if ek.endswith(f".{first_k}"):
-                                    cand = ek[: -(len(first_k) + 1)]
-                                    if all(f"{cand}.{sk}" in exp0 for sk in sample_keys):
-                                        matched_prefix = cand
-                                        break
-                        if matched_prefix == "" and not jparams.get("add_to_root"):
-                            jparams.pop("target_field", None)
-                            jparams["add_to_root"] = True
-                            ops.append(
-                                {
-                                    "op": "replace",
-                                    "pipeline": pipeline_name,
-                                    "pointer": ptr,
-                                    "processor": {"json": jparams},
-                                }
-                            )
-                        elif matched_prefix and matched_prefix != cur_target:
-                            jparams["target_field"] = matched_prefix
-                            jparams.pop("add_to_root", None)
-                            ops.append(
-                                {
-                                    "op": "replace",
-                                    "pipeline": pipeline_name,
-                                    "pointer": ptr,
-                                    "processor": {"json": jparams},
-                                }
-                            )
-
-        elif "set" in body:
-            set_params = copy.deepcopy(body["set"])
-            sfield = str(set_params.get("field", ""))
-            if sfield in exp0:
-                vals = [m.get(sfield) for m in all_exp]
-                if vals and all(v == vals[0] for v in vals) and set_params.get("value") != vals[0]:
-                    set_params["value"] = vals[0]
-                    set_params.pop("copy_from", None)
-                    ops.append(
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": ptr,
-                            "processor": {"set": set_params},
-                        }
-                    )
-
-    # Fallback: if no in-place processor edit was emitted, check if an insert of
-    # `json`, `split`, `gsub`, `convert`, `rename`, or `set` resolves missing/wrong expected fields
-    if not ops:
-        # Check for JSON payload field to parse (case_12)
-        m_json = re.search(r"(\{[^{}]+\})", msg0)
-        if m_json:
-            try:
-                parsed_sample = json.loads(m_json.group(1))
-            except json.JSONDecodeError:
-                parsed_sample = None
-            if isinstance(parsed_sample, dict) and parsed_sample:
-                first_k = next(iter(parsed_sample))
-                for ek in exp0:
-                    if ek.endswith(f".{first_k}"):
-                        target_prefix = ek[: -(len(first_k) + 1)]
-                        # Infer source payload field from localized grok if present
-                        src_payload = "cisco.asa.payload"
-                        for _, b in localized:
-                            if "grok" in b:
-                                for p in b["grok"].get("patterns", []):
-                                    for m in _GROK_FIELD_RE.finditer(str(p)):
-                                        if "payload" in m.group("field") or "json" in m.group("field"):
-                                            src_payload = m.group("field")
-                        ops.append(
-                            {
-                                "op": "insert",
-                                "pipeline": pipeline_name,
-                                "pointer": f"/processors/{next_insert_idx}",
-                                "processor": {
-                                    "json": {
-                                        "field": src_payload,
-                                        "target_field": target_prefix,
-                                    }
-                                },
-                            }
-                        )
-                        next_insert_idx += 1
-                        break
-
-    if not ops:
-        # Check for constant expected field needing `set` (case_13)
-        for ek, ev in exp0.items():
-            if (
-                isinstance(ev, (str, int, float, bool))
-                and ek in ("event.outcome", "event.module", "event.action", "event.kind")
-                and all(m.get(ek) == ev for m in all_exp)
-            ):
-                ops.append(
-                    {
-                        "op": "insert",
-                        "pipeline": pipeline_name,
-                        "pointer": f"/processors/{next_insert_idx}",
-                        "processor": {
-                            "set": {
-                                "field": ek,
-                                "value": ev,
-                                "override": True,
-                            }
-                        },
-                    }
-                )
-                next_insert_idx += 1
+        for proc_type, solver in _STRATEGY_SOLVERS.items():
+            if proc_type in body and isinstance(body[proc_type], dict):
+                ops.extend(solver(ctx, ptr, body[proc_type]))
                 break
+
+    if not ops:
+        ops = _solve_fallback_inserts(ctx)
 
     if not ops:
         return {
@@ -720,7 +740,6 @@ def _solve_repair_case(repair_case: dict[str, Any]) -> dict[str, Any]:
     # order whenever >1 op targets the same pipeline with any insert/delete op!
     ops = ops[:5]
     if len(ops) > 1 and any(op["op"] in ("insert", "delete") for op in ops):
-        # Deduplicate pointer targets and sort strictly descending by numeric index
         seen_ptrs: set[str] = set()
         deduped: list[dict[str, Any]] = []
         for op in ops:

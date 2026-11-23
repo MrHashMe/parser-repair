@@ -2,11 +2,12 @@
 
 NEVER modifies `src/` in-place! Copies `src/parser_repair/` into an isolated
 `tempfile.TemporaryDirectory()`, applies curated high-value decision mutations
-(`34` balanced core FSM/gate/persistence mutants + `8` surgical Rounds 1–4 security
-and concurrency guard mutants = `42` total mutants), runs targeted fast pytest suites
-in parallel subprocesses (`timeout=15 s`) with `PYTHONPATH` + pytest `pythonpath`
-override pointing strictly to the mutated copy, writes `artifacts/mutation_report.json`,
-and exits `0` iff `kill_rate >= --min-kill` (default `0.85`).
+(`34` balanced core FSM/gate/persistence mutants + `16` surgical security,
+concurrency, and pipeline guard mutants = `50` total mutants across 19 modules),
+runs targeted fast pytest suites in parallel subprocesses (`timeout=45 s`) with
+`PYTHONPATH` + pytest `pythonpath` override pointing strictly to the mutated copy,
+writes `artifacts/mutation_report.json`, and exits `0` iff `timed_out == 0` AND
+strict `kill_rate = killed / total >= --min-kill` (default `0.85`).
 """
 
 from __future__ import annotations
@@ -36,15 +37,24 @@ MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
         "tests/unit/test_gates_c6_c7.py",
     ),
     "core/c8_report.py": (
-        "tests/unit/test_c8_c9_ops.py",
-        "tests/e2e/test_e2e_asa_lifecycle.py",
+        "tests/unit/test_c8_c9_ops.py::test_c8_escape_html_bidi_and_control_chars",
+        "tests/unit/test_c8_c9_ops.py::test_c8_render_csp_mock_banner_and_strips_llm_rationale",
+        "tests/unit/test_c8_c9_ops.py::test_c8_approve_reject_superseded_and_revoke",
+        "tests/unit/test_c8_c9_ops.py::test_c8_kill_m014_stale_voided_receipt_rejected_without_superseding_job",
     ),
     "core/c9_release.py": (
-        "tests/unit/test_c8_c9_ops.py",
+        "tests/unit/test_c8_c9_ops.py::test_c9_t12b_readback_mismatch_reinstall_order",
+        "tests/unit/test_c8_c9_ops.py::test_c9_monotonic_outcome_alarm_restore_p2_p1_p0_manual_recovery",
+        "tests/unit/test_c8_c9_ops.py::test_c9_recover_interrupted_activations_all_branches",
+        "tests/unit/test_c8_c9_ops.py::test_c9_superseded_branches_es_down_and_ack_refusals",
+        "tests/unit/test_c8_c9_ops.py::test_c9_multi_stream_ack_alarms_blocks_refuse_run_bypass",
+        "tests/unit/test_c8_c9_ops.py::test_h2_ack_alarms_refuses_when_required_cas_blob_missing_without_tombstone",
+        "tests/unit/test_c8_c9_ops.py::test_h3_activate_job_commits_superseded_on_concurrent_revocation",
+        "tests/unit/test_c8_c9_ops.py::test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards",
     ),
     "core/db.py": (
         "tests/unit/test_storage_spine.py",
-        "tests/contract/test_schema_sql_89.py",
+        "tests/unit/test_c8_c9_ops.py::test_c9_monotonic_outcome_alarm_restore_p2_p1_p0_manual_recovery",
     ),
     "core/reconcile.py": (
         "tests/integration/test_reconcile_t6.py",
@@ -99,14 +109,14 @@ class TargetedGuardSpec:
     guard_key: str
     rel_module: str
     function_name: str
-    mode: Literal["disable_if", "force_if_true", "disable_unary_not"]
+    mode: Literal["disable_if", "force_if_true", "disable_unary_not", "bypass_method_call"]
     test_substr: str
     body_substr: str | None
     description: str
     test_files: tuple[str, ...]
 
 
-# 8 surgical AST mutants covering critical Rounds 1–4 hardening guards across all layers
+# 16 surgical AST mutants covering critical security, concurrency, and pipeline guards across 16 modules
 TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
     TargetedGuardSpec(
         guard_key="c5_underscore_prefix",
@@ -202,6 +212,102 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         description="guard: disable DockerESAdapter non-2xx HTTP fail-closed check (if -> False)",
         test_files=(
             "tests/stress/test_rt4_live_e2e_torture.py::test_rt4_04_docker_es_adapter_non_2xx_flag_injection_curl_flags_and_rbac",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="worker_refuse_run_guard",
+        rel_module="core/worker.py",
+        function_name="_require_not_refuse_run",
+        mode="disable_if",
+        test_substr="alarm_state.refuse_run",
+        body_substr="ReasonCode.REFUSE_RUN",
+        description="guard: disable worker refuse_run execution lock check (if alarm_state.refuse_run -> False)",
+        test_files=(
+            "tests/integration/test_reconcile_t6.py::test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="b1_deadline_budget_guard",
+        rel_module="core/b1_baseline.py",
+        function_name="run_b1_search",
+        mode="disable_if",
+        test_substr="deadline_monotonic is not None",
+        body_substr="break",
+        description="guard: disable B1 v1 search deadline abstention guard (if deadline_monotonic -> False)",
+        test_files=(
+            "tests/unit/test_b1_evaluator.py::test_b1_v1_abstains_on_needs_script_budget_and_deadline",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c1_fill_rate_drop_threshold",
+        rel_module="core/c1_monitor.py",
+        function_name="detect_fill_rate_drops",
+        mode="disable_if",
+        test_substr="drop >= min_drop - _FILL_RATE_EPSILON",
+        body_substr="drops[field_name]",
+        description="guard: disable C1 batch fill-rate >= 5 pp drift threshold (if drop >= min_drop -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_c1_fill_rate_drop_rule_20_events_5pp_threshold",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c2_heldout_quarantine_guard",
+        rel_module="core/c2_store.py",
+        function_name="create_case_bundle",
+        mode="disable_if",
+        test_substr="len(norm_failing) >= _MIN_HELDOUT_LINES + 1",
+        body_substr="from_tail=True",
+        description="guard: disable C2 held-out-first quarantine stratification branch (if -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_c2_reserves_heldout_first_with_device_stratification",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c3_ignore_failure_trace_guard",
+        rel_module="core/c3_localizer.py",
+        function_name="localize_suspects",
+        mode="disable_if",
+        test_substr="ignore_failure",
+        body_substr="executed_indices.append(step_idx)",
+        description="guard: disable C3 ignore_failure downstream tracing continuation (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_pipeline_eval.py::test_high9_c3_continues_past_ignore_failure_to_localize_downstream_culprits",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c4_xml_delimiter_escape_guard",
+        rel_module="core/c4_adapter.py",
+        function_name="escape_data_json",
+        mode="bypass_method_call",
+        test_substr="raw.translate(_DATA_JSON_ESCAPE_MAP)",
+        body_substr=None,
+        description="guard: bypass C4 XML/Bidi delimiter escaping (raw.translate(...) -> raw)",
+        test_files=(
+            "tests/unit/test_c4_c5.py::test_c4_escape_data_json_and_render_user_prompt",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="startup_cas_refuse_run_guard",
+        rel_module="core/startup_check.py",
+        function_name="run_startup_check",
+        mode="disable_if",
+        test_substr="not cas_res.ok",
+        body_substr="ReasonCode.REFUSE_RUN",
+        description="guard: disable startup CAS integrity failure refuse_run alarm guard (if not cas_res.ok -> False)",
+        test_files=(
+            "tests/unit/test_c8_c9_ops.py::test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_errors",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="api_bearer_compare_digest_guard",
+        rel_module="api/app.py",
+        function_name="_validate_bearer_headers_raw",
+        mode="disable_if",
+        test_substr="hmac.compare_digest",
+        body_substr="Invalid bearer token",
+        description="guard: disable constant-time Bearer token comparison (if not hmac.compare_digest -> False)",
+        test_files=(
+            "tests/integration/test_api_fastapi.py::test_api_auth_boundaries_and_health_degradation",
         ),
     ),
 )
@@ -324,6 +430,17 @@ def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> in
                 matched_lines.append(node.lineno)
             self.generic_visit(node)
 
+        def visit_Call(self, node: ast.Call) -> None:
+            if (
+                spec.mode == "bypass_method_call"
+                and isinstance(node.func, ast.Attribute)
+                and self.func_stack
+                and self.func_stack[-1] == spec.function_name
+                and spec.test_substr in ast.unparse(node)
+            ):
+                matched_lines.append(node.lineno)
+            self.generic_visit(node)
+
     _Finder().visit(tree)
     if len(matched_lines) != 1:
         raise RuntimeError(
@@ -375,6 +492,18 @@ def _apply_targeted_guard_mutation(tree: ast.Module, spec: TargetedGuardSpec) ->
             ):
                 self.applied_count += 1
                 return ast.Constant(value=True)
+            return self.generic_visit(node)
+
+        def visit_Call(self, node: ast.Call) -> ast.AST:
+            if (
+                spec.mode == "bypass_method_call"
+                and isinstance(node.func, ast.Attribute)
+                and self.func_stack
+                and self.func_stack[-1] == spec.function_name
+                and spec.test_substr in ast.unparse(node)
+            ):
+                self.applied_count += 1
+                return node.func.value
             return self.generic_visit(node)
 
     mutator = _GuardMutator()
@@ -614,7 +743,7 @@ def apply_single_mutation(source: str, target_kind_key: str) -> str:
 def select_curated_mutants(
     project_root: Path,
     *,
-    max_mutants: int = 42,
+    max_mutants: int = 50,
     module_filter: list[str] | None = None,
 ) -> list[MutantSpec]:
     """Deterministically select balanced decision mutants + Rounds 1–4 targeted guard mutants."""
@@ -812,8 +941,8 @@ def run_mutation_check(
     project_root: Path,
     *,
     min_kill: float = 0.85,
-    max_mutants: int = 42,
-    timeout_s: float = 15.0,
+    max_mutants: int = 50,
+    timeout_s: float = 45.0,
     workers: int | None = None,
     module_filter: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -832,9 +961,11 @@ def run_mutation_check(
             "total_mutants": 0,
             "killed": 0,
             "survived": 0,
+            "timed_out": 0,
             "timeout": 0,
             "kill_rate": 0.0,
             "min_kill": min_kill,
+            "modules_covered": 0,
             "elapsed_s": round(time.monotonic() - t_start, 3),
             "mutants": [],
             "error": "No eligible target modules/tests found for mutation testing",
@@ -874,20 +1005,22 @@ def run_mutation_check(
     killed = sum(1 for o in outcomes if o.status == "killed")
     timed_out = sum(1 for o in outcomes if o.status == "timeout")
     survived = sum(1 for o in outcomes if o.status == "survived")
-    # Timeouts count as killed mutants (infinite loop / hang caught by timeout guard)
-    effective_killed = killed + timed_out
-    kill_rate = round(effective_killed / total, 4) if total > 0 else 0.0
+    # Strict kill rate: NEVER mask timeouts as kills!
+    kill_rate = round(killed / total, 4) if total > 0 else 0.0
+    modules_covered = len({o.rel_module for o in outcomes})
     elapsed_s = round(time.monotonic() - t_start, 3)
 
     return {
-        "ok": kill_rate >= min_kill,
+        "ok": (timed_out == 0) and (kill_rate >= min_kill),
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "total_mutants": total,
         "killed": killed,
         "survived": survived,
+        "timed_out": timed_out,
         "timeout": timed_out,
         "kill_rate": kill_rate,
         "min_kill": min_kill,
+        "modules_covered": modules_covered,
         "elapsed_s": elapsed_s,
         "src_modified_in_place": False,
         "mutants": [asdict(o) for o in outcomes],
@@ -913,14 +1046,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-mutants",
         type=int,
-        default=42,
-        help="Curated mutant budget across trusted modules (default: 42).",
+        default=50,
+        help="Curated mutant budget across trusted modules (default: 50).",
     )
     parser.add_argument(
         "--timeout",
         type=float,
-        default=15.0,
-        help="Per-mutant pytest timeout in seconds (default: 15.0).",
+        default=45.0,
+        help="Per-mutant pytest timeout in seconds (default: 45.0).",
     )
     parser.add_argument(
         "--workers",
@@ -958,15 +1091,16 @@ def main(argv: list[str] | None = None) -> int:
 
     status = "PASS" if report["ok"] else "FAIL"
     print(
-        f"[mutate_check] {status}: {report['killed']} killed + {report['timeout']} timeout / "
-        f"{report['total_mutants']} total = {report['kill_rate']:.1%} "
+        f"[mutate_check] {status}: {report['killed']} killed, {report['timed_out']} timed_out, "
+        f"{report['survived']} survived / {report['total_mutants']} total "
+        f"({report['modules_covered']} modules) = {report['kill_rate']:.1%} "
         f"(min {report['min_kill']:.1%}) in {report['elapsed_s']:.2f}s"
     )
-    if report["survived"] > 0:
+    for bad_status, prefix in (("survived", "~ survived"), ("timeout", "! timed_out")):
         for m in report["mutants"]:
-            if m["status"] == "survived":
+            if m["status"] == bad_status:
                 print(
-                    f"  ~ survived {m['mutant_id']}: {m['rel_module']}:{m['line']} "
+                    f"  {prefix} {m['mutant_id']}: {m['rel_module']}:{m['line']} "
                     f"in {m['function_name']} ({m['description']})"
                 )
     return 0 if report["ok"] else 1

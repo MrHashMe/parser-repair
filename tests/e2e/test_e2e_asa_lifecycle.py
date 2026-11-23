@@ -891,7 +891,10 @@ def test_e2e_cli_api_dispatch_mode(
         path: str,
         body: dict[str, Any] | None = None,
         query: dict[str, Any] | None = None,
+        *,
+        timeout_s: float = 30.0,
     ) -> tuple[int, dict[str, Any]]:
+        assert timeout_s > 0.0
         params = {k: v for k, v in (query or {}).items() if v is not None}
         resp = client.request(
             method,
@@ -1006,7 +1009,7 @@ def test_e2e_cli_api_dispatch_mode(
     assert cli_main(["--var-dir", var_arg, "--json", "job", job_id]) == 0
     receipt_sha = json.loads(capsys.readouterr().out)["latest_receipt_sha256"]
 
-    assert cli_main(["--var-dir", var_arg, "--json", "re-attempt", job_id]) == 0
+    assert cli_main(["--var-dir", var_arg, "--json", "re-attempt", job_id, "--run"]) == 0
     capsys.readouterr()
 
     assert cli_main(["--var-dir", var_arg, "--json", "job", job_id]) == 0
@@ -1145,5 +1148,83 @@ def test_e2e_cli_api_dispatch_mode(
         == 0
     )
     assert json.loads(capsys.readouterr().out)["deleted_count"] == 1
+
+
+def test_e2e_worker_charge_attempt_propagates_session_locked_and_refuse_run(
+    workbench_config: WorkbenchConfig,
+    project_root: Path,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from parser_repair.errors import WorkbenchError
+
+    fx = _load_asa_fixtures(project_root)
+    es_adapter = MockESAdapter(
+        initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
+        index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    es_read = ESReadClient(es_adapter)
+    rsigma = RSigmaRunner(rsigma_bin=workbench_config.rsigma_bin)
+    _, bundle, _ = _bootstrap_case(
+        project_root=project_root,
+        config=workbench_config,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        es_adapter=es_adapter,
+    )
+    worker = RepairWorker(
+        config=workbench_config,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        es_adapter=es_adapter,
+        es_read=es_read,
+        llm=MockLLMAdapter(scenario="valid_asa_patch"),
+        rsigma=rsigma,
+    )
+
+    for idx, (rc_enum, http_st) in enumerate(
+        (
+            (ReasonCode.SESSION_LOCKED, 409),
+            (ReasonCode.REFUSE_RUN, 503),
+        ),
+        start=1,
+    ):
+        jid = f"job-charge-prop-{idx}"
+        db.enqueue_job(
+            job_id=jid,
+            stream=_STREAM,
+            case_id=bundle.case_id,
+            method="c4",
+            mode="benchmark",
+        )
+
+        def _raise_err(
+            _job_id: str,
+            _attempt_no: int,
+            *,
+            _rc: ReasonCode = rc_enum,
+            _st: int = http_st,
+        ) -> None:
+            raise WorkbenchError(_rc, f"injected {_rc.value}", http_status=_st)
+
+        monkeypatch.setattr(db, "charge_attempt", _raise_err)
+        with pytest.raises(WorkbenchError) as exc_info:
+            worker.run_job_by_id(jid)
+        assert exc_info.value.reason_code == rc_enum
+        # Job MUST NOT be misclassified as gates_failed/attempt_cap_reached nor left running!
+        row = db.get_job(jid)
+        assert row is not None
+        assert row.state == "failed"
+        assert row.state != "gates_failed"
+        assert db.list_jobs(state="running") == []
+        monkeypatch.undo()
+
 
 

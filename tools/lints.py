@@ -120,7 +120,7 @@ def check_specs_integrity(specs_dir: Path) -> tuple[bool, list[str], dict[str, A
             try:
                 doc = json.loads(path.read_text(encoding="utf-8"))
                 Draft202012Validator.check_schema(doc)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errors.append(f"Invalid Draft 2020-12 schema {rel}: {exc}")
 
     # Validate schema.sql live in-memory SQLite execution

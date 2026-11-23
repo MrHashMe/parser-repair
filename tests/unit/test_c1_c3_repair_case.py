@@ -685,3 +685,103 @@ def test_c2_seeded_variants_iso_and_short_syslog_timestamps() -> None:
         assert isinstance(v["expected"]["source"]["port"], int)
         assert 1024 <= v["expected"]["source"]["port"] <= 65535
 
+
+def test_c1_fill_rate_drop_rule_20_events_5pp_threshold(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    from parser_repair.core.c1_monitor import detect_fill_rate_drops
+
+    # Pipeline extracts event.code always, and user.name only when `user=...` is present
+    pipe = {
+        "processors": [
+            {"set": {"field": "event.code", "value": "302013"}},
+            {
+                "grok": {
+                    "field": "message",
+                    "patterns": [r"user=%{USERNAME:user.name}"],
+                    "ignore_failure": True,
+                }
+            },
+        ]
+    }
+    es = MockESAdapter(initial_pipelines={"fill-pipe": pipe})
+    es_read = ESReadClient(es)
+
+    def _make_events(n_total: int, n_missing_user: int) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for i in range(n_total):
+            suffix = " no_user_token" if i < n_missing_user else f" user=alice{i}"
+            out.append(
+                {
+                    "event_id": sha256_hex(f"fill-{n_total}-{n_missing_user}-{i}".encode()),
+                    "device": "asa-fw-01",
+                    "message": f"Nov 20 2026 10:15:{i % 60:02d} asa-fw-01 %ASA-6-302013:{suffix}",
+                }
+            )
+        return out
+
+    # 1. Pure helper checks: <20 events ignored; <5pp drop ignored; >=20 & >=5pp triggered
+    assert detect_fill_rate_drops({"user.name": 17}, 19, {"user.name": 1.0}) == {}
+    assert detect_fill_rate_drops({"user.name": 18}, 20, {"user.name": 0.94}) == {}
+    assert detect_fill_rate_drops({"user.name": 19}, 20, {"user.name": 1.0}) == {"user.name": 0.05}
+
+    # 2. 19 events (< 20) with 2 missing (10.5 pp drop) -> NO incident (below 20-event floor)
+    res_under_20 = scan_batch(
+        stream="cisco-asa",
+        pipeline_id="fill-pipe",
+        events=_make_events(19, 2),
+        oracle=None,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        baseline_fill_rates={"user.name": 1.0},
+    )
+    assert res_under_20.incidents == []
+
+    # 3. 20 events with 4 pp drop (baseline 0.94, observed 18/20 = 0.90) -> NO incident
+    res_small_drop = scan_batch(
+        stream="cisco-asa",
+        pipeline_id="fill-pipe",
+        events=_make_events(20, 2),
+        oracle=None,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        baseline_fill_rates={"user.name": 0.94},
+    )
+    assert res_small_drop.incidents == []
+
+    # 4. 20 events with exact 5 pp drop (baseline 0.95, observed 18/20 = 0.90 via oracle) -> TRIGGERS!
+    ev_20_drop = _make_events(20, 2)
+    res_drop = scan_batch(
+        stream="cisco-asa",
+        pipeline_id="fill-pipe",
+        events=ev_20_drop,
+        oracle={"baseline_fill_rates": {"user.name": 0.95}},
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    assert res_drop.reason_code is None
+    assert len(res_drop.incidents) == 1
+    inc = res_drop.incidents[0]
+    schemas.validate("DriftIncident v1", inc)
+    assert inc["total_events_seen"] == 20
+    assert inc["oracle_free_violation_count"] == 2
+    assert inc["failing_event_ids"] == [ev_20_drop[0]["event_id"], ev_20_drop[1]["event_id"]]
+    assert outbox.iter_records()[-1]["metrics"]["fill_rate_drop_alerts"] == 1
+
+

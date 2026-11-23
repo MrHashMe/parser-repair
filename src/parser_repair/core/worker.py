@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -38,7 +40,10 @@ from parser_repair.core.rsigma_runner import RSigmaRunner
 from parser_repair.core.schemas import SchemaRegistry, sha256_prefixed
 from parser_repair.errors import FAILED_JOB_REASON_CODES, ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+
 _WATCHDOG_INTERVAL_S: float = 5.0
+_MAX_MANUAL_PATCH_BYTES: int = 65_536
 
 
 class _ProcessMemoryCounters(ctypes.Structure):
@@ -76,7 +81,8 @@ def _sample_process_memory() -> MemorySample:
 
             raw_rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
             rss = raw_rss if sys.platform == "darwin" else raw_rss * 1024
-    except Exception:  # noqa: BLE001
+    except Exception as exc:
+        logger.debug("Process RSS sample unavailable (%s); defaulting to 0", exc.__class__.__name__)
         rss = 0
     return MemorySample(
         used_bytes=rss,
@@ -255,10 +261,11 @@ class RepairWorker:
                 mp = _manual_patch_path(self.config, job.job_id)
                 if mp.is_file():
                     manual_bytes = mp.read_bytes()
+            start_attempt = self.db.count_job_attempts(job.job_id) + 1
             return self._execute_claimed_job(
                 job,
                 manual_patch_bytes=manual_bytes,
-                start_attempt_no=1,
+                start_attempt_no=start_attempt,
             )
 
     def run_job_by_id(
@@ -280,6 +287,7 @@ class RepairWorker:
                     )
                 self.db.transition_job(job_id, "queued", "running", None, conn=conn)
                 running_job = self.db.get_job(job_id, conn=conn)
+                start_attempt = self.db.count_job_attempts(job_id, conn=conn) + 1
             if running_job is None:
                 raise WorkbenchError(
                     ReasonCode.ILLEGAL_TRANSITION,
@@ -294,17 +302,36 @@ class RepairWorker:
             return self._execute_claimed_job(
                 running_job,
                 manual_patch_bytes=resolved_manual,
-                start_attempt_no=1,
+                start_attempt_no=start_attempt,
             )
 
-    def re_attempt(self, job_id: str) -> JobRow:
-        """Void latest receipt on an `awaiting_review` job and execute attempt `k + 1` (< 3)."""
-        with FileLock(self.config.worker_lock_path, blocking=False):
+    def re_attempt(
+        self,
+        job_id: str,
+        *,
+        run_immediately: bool = True,
+        manual_patch_bytes: bytes | None = None,
+    ) -> JobRow:
+        """Void latest receipt on an `awaiting_review` job and queue or run attempt `k + 1` (< 3)."""
+        lock_ctx = (
+            FileLock(self.config.worker_lock_path, blocking=False)
+            if run_immediately
+            else nullcontext()
+        )
+        with lock_ctx:
             self._require_not_refuse_run()
             env_sha = c6_c7_gates.resolve_environment_sha256(self.config)
             bun_sha = c6_c7_gates.compute_bundle_sha256(self.config, self.schemas)
             commit_sha = self.config.resolve_commit_sha()
 
+            if manual_patch_bytes is not None and len(manual_patch_bytes) > _MAX_MANUAL_PATCH_BYTES:
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    f"manual_patch_json exceeds maximum allowed {_MAX_MANUAL_PATCH_BYTES} bytes",
+                    http_status=422,
+                )
+
+            target_state = "running" if run_immediately else "queued"
             with self.db.write_tx() as conn:
                 job = self.db.get_job(job_id, conn=conn)
                 if job is None:
@@ -317,6 +344,13 @@ class RepairWorker:
                     raise WorkbenchError(
                         ReasonCode.ILLEGAL_TRANSITION,
                         f"Job {job_id} must be in 'awaiting_review' for re-attempt, got {job.state!r}",
+                        http_status=409,
+                    )
+                # Guard manual jobs BEFORE voiding any valid receipt!
+                if job.method == "manual" and manual_patch_bytes is None:
+                    raise WorkbenchError(
+                        ReasonCode.ILLEGAL_TRANSITION,
+                        "manual jobs cannot be re-attempted without new patch bytes",
                         http_status=409,
                     )
                 used = self.db.count_job_attempts(job_id, conn=conn)
@@ -337,13 +371,18 @@ class RepairWorker:
                         http_status=409,
                     )
 
+                if job.method == "manual" and manual_patch_bytes is not None:
+                    mp = _manual_patch_path(self.config, job_id)
+                    mp.parent.mkdir(parents=True, exist_ok=True)
+                    mp.write_bytes(manual_patch_bytes)
+
                 latest_receipt = self.db.get_latest_receipt_for_job(job_id, conn=conn)
                 voided_digests: list[str] = []
                 if latest_receipt is not None and latest_receipt["voided_at"] is None:
                     self.db.void_receipt(latest_receipt["receipt_sha256"], conn=conn)
                     voided_digests.append(str(latest_receipt["receipt_sha256"]))
 
-                self.db.transition_job(job_id, "awaiting_review", "running", None, conn=conn)
+                self.db.transition_job(job_id, "awaiting_review", target_state, None, conn=conn)
                 self.outbox.append_in_tx(
                     conn,
                     {
@@ -360,20 +399,25 @@ class RepairWorker:
                         "reason_code": None,
                         "cas_digests": voided_digests,
                         "timings_ms": empty_timings_ms(),
-                        "metrics": {"previous_attempts": used},
+                        "metrics": {
+                            "previous_attempts": used,
+                            "run_immediately": run_immediately,
+                        },
                     },
                 )
-                running_job = self.db.get_job(job_id, conn=conn)
+                updated_job = self.db.get_job(job_id, conn=conn)
             self.outbox.flush_pending()
-            if running_job is None:
+            if updated_job is None:
                 raise WorkbenchError(
                     ReasonCode.ILLEGAL_TRANSITION,
                     f"Job disappeared during re-attempt: {job_id}",
                     http_status=404,
                 )
+            if not run_immediately:
+                return updated_job
             return self._execute_claimed_job(
-                running_job,
-                manual_patch_bytes=None,
+                updated_job,
+                manual_patch_bytes=manual_patch_bytes,
                 start_attempt_no=used + 1,
             )
 
@@ -495,6 +539,945 @@ class RepairWorker:
             )
         self.outbox.flush_pending()
 
+    def _persist_search_or_heldout_result(
+        self,
+        *,
+        job: JobRow,
+        gate_res: c6_c7_gates.GateEvalResult,
+        base_pipeline_body: dict[str, Any],
+        candidate_pipeline: dict[str, Any],
+        proposal_sha256: str,
+        env_sha: str,
+        bun_sha: str,
+        model_sha: str | None,
+        cas_digests: list[str],
+        tokens: dict[str, int] | None,
+        timings_ms: dict[str, float | None],
+        adapter_is_mock: bool,
+        extra_metrics: dict[str, Any] | None = None,
+    ) -> JobRow:
+        """Persist held-out gate outcome (`inconclusive`, `awaiting_review`, or `gates_failed`)."""
+        base_metrics: dict[str, Any] = {
+            "adapter_is_mock": adapter_is_mock,
+            "rsigma_is_mock": gate_res.rsigma_is_mock,
+        }
+        if extra_metrics:
+            base_metrics.update(extra_metrics)
+        deduped_digests = list(dict.fromkeys(cas_digests))
+
+        if gate_res.inconclusive:
+            return self._finish_job(
+                job=job,
+                to_state="failed",
+                reason_code=ReasonCode.INCONCLUSIVE,
+                step="gates_inconclusive",
+                outcome="failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                model_sha=model_sha,
+                cas_digests=deduped_digests,
+                tokens=tokens,
+                timings_ms=timings_ms,
+                metrics={**base_metrics, "overall_pass": False},
+            )
+
+        if (
+            gate_res.overall_pass
+            and gate_res.receipt is not None
+            and gate_res.receipt_sha256 is not None
+        ):
+            c8_report.render_c8_report(
+                job_id=job.job_id,
+                base_pipeline=base_pipeline_body,
+                candidate_pipeline=candidate_pipeline,
+                gate_report=gate_res.gate_report,
+                receipt=gate_res.receipt,
+                receipt_sha256=gate_res.receipt_sha256,
+                adapter_is_mock=adapter_is_mock,
+                rsigma_is_mock=gate_res.rsigma_is_mock,
+                reports_dir=self.config.reports_dir,
+            )
+            return self._finish_job(
+                job=job,
+                to_state="awaiting_review",
+                reason_code=None,
+                step="awaiting_review",
+                outcome="ok",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                model_sha=model_sha,
+                cas_digests=list(dict.fromkeys([*deduped_digests, gate_res.receipt_sha256])),
+                tokens=tokens,
+                timings_ms=timings_ms,
+                metrics={**base_metrics, "overall_pass": True},
+                receipt_to_record=(gate_res.receipt_sha256, proposal_sha256),
+            )
+
+        return self._finish_job(
+            job=job,
+            to_state="gates_failed",
+            reason_code=ReasonCode.REDOS_RISK if gate_res.redos_timed_out else None,
+            step="gates_failed",
+            outcome="gates_failed",
+            env_sha=env_sha,
+            bun_sha=bun_sha,
+            model_sha=model_sha,
+            cas_digests=deduped_digests,
+            tokens=tokens,
+            timings_ms=timings_ms,
+            metrics={**base_metrics, "overall_pass": False},
+        )
+
+    def _run_manual_job(
+        self,
+        *,
+        job: JobRow,
+        bundle: c2_store.CaseBundle,
+        base_pipeline_body: dict[str, Any],
+        manual_patch_bytes: bytes | None,
+        start_attempt_no: int,
+        env_sha: str,
+        bun_sha: str,
+        job_t0: float,
+        c2_ms: float,
+        c3_ms: float,
+        adapter_is_mock: bool,
+    ) -> JobRow:
+        if manual_patch_bytes is None:
+            return self._finish_job(
+                job=job,
+                to_state="failed",
+                reason_code=ReasonCode.DEPENDENCY_ERROR,
+                step="manual_patch_missing",
+                outcome="failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                timings_ms=_build_consistent_timings_ms(job_t0, c2_ms=c2_ms, c3_ms=c3_ms),
+                metrics={"adapter_is_mock": adapter_is_mock},
+            )
+
+        attempt_no = start_attempt_no
+        self.db.charge_attempt(job.job_id, attempt_no)
+
+        t_c5 = time.perf_counter()
+        lint_res = c5_linter.lint_raw_reply(
+            manual_patch_bytes,
+            job_id=job.job_id,
+            case_id=job.case_id,
+            attempt=attempt_no,
+            producer="CLI manual",
+            repairer="manual",
+            model_id=None,
+            request_digest=None,
+            base_pipelines={bundle.base_pipeline: base_pipeline_body},
+            schemas=self.schemas,
+            cas=self.cas,
+        )
+        c5_ms = round((time.perf_counter() - t_c5) * 1000.0, 3)
+
+        if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
+            rej_code = (
+                ReasonCode(lint_res.rejection["findings"][0]["code"])
+                if lint_res.rejection and lint_res.rejection.get("findings")
+                else ReasonCode.SCHEMA_VIOLATION
+            )
+            rej_digests = [lint_res.rejection_sha256] if lint_res.rejection_sha256 else []
+            return self._finish_job(
+                job=job,
+                to_state="gates_failed",
+                reason_code=rej_code,
+                step="c5_rejected",
+                outcome="gates_failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                cas_digests=rej_digests,
+                timings_ms=_build_consistent_timings_ms(
+                    job_t0,
+                    c2_ms=c2_ms,
+                    c3_ms=c3_ms,
+                    c5_ms=c5_ms,
+                ),
+                metrics={"adapter_is_mock": adapter_is_mock, "overall_pass": False},
+            )
+
+        self.db.record_proposal(lint_res.proposal_sha256, job.job_id, attempt_no)
+        if lint_res.proposal.get("kind") == "abstain":
+            return self._finish_job(
+                job=job,
+                to_state="abstained",
+                reason_code=None,
+                step="abstained",
+                outcome="abstained",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                cas_digests=[lint_res.proposal_sha256],
+                timings_ms=_build_consistent_timings_ms(
+                    job_t0,
+                    c2_ms=c2_ms,
+                    c3_ms=c3_ms,
+                    c5_ms=c5_ms,
+                ),
+                metrics={"adapter_is_mock": adapter_is_mock},
+            )
+
+        if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "C5 passed patch proposal without candidate pipeline",
+                http_status=500,
+            )
+        cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
+        return self._evaluate_and_finalize_single(
+            job=job,
+            attempt_no=attempt_no,
+            bundle=bundle,
+            base_pipeline_body=base_pipeline_body,
+            proposal=lint_res.proposal,
+            proposal_sha256=lint_res.proposal_sha256,
+            candidate_pipeline=cand_pipe,
+            candidate_sha256=lint_res.candidate_sha256,
+            env_sha=env_sha,
+            bun_sha=bun_sha,
+            model_sha=None,
+            prompt_sha=None,
+            job_t0=job_t0,
+            c2_ms=c2_ms,
+            c3_ms=c3_ms,
+            c5_ms=c5_ms,
+            adapter_is_mock=self.es_read.meta.is_mock,
+        )
+
+    def _run_b1_job(
+        self,
+        *,
+        job: JobRow,
+        bundle: c2_store.CaseBundle,
+        base_pipeline_body: dict[str, Any],
+        c3_res: c3_localizer.LocalizationResult,
+        system_prompt_text: str,
+        start_attempt_no: int,
+        env_sha: str,
+        bun_sha: str,
+        job_t0: float,
+        deadline: float,
+        c2_ms: float,
+        c3_ms: float,
+        check_limits: Callable[[], ReasonCode | None],
+    ) -> JobRow:
+        offline_tok = OfflineTokenizerAdapter()
+        built = repair_case.build_and_check_budget(
+            job_id=job.job_id,
+            bundle=cast(Any, bundle),
+            base_pipeline_body=base_pipeline_body,
+            suspects=c3_res.suspects,
+            hints=c3_res.hints,
+            system_prompt_text=system_prompt_text,
+            llm=offline_tok,
+            max_input_tokens=14336,
+            schemas=self.schemas,
+            cas=self.cas,
+            config=self.config,
+            attempt_no=start_attempt_no,
+            raise_on_exceeded=False,
+        )
+        attempt_no = start_attempt_no
+        self.db.charge_attempt(job.job_id, attempt_no)
+
+        remaining_s = max(0.0, deadline - time.perf_counter())
+        try:
+            b1_res = b1_baseline.run_b1_search(
+                job_id=job.job_id,
+                attempt_no=attempt_no,
+                bundle=bundle,
+                repair_case=built.repair_case,
+                base_pipeline_body=base_pipeline_body,
+                es_read=self.es_read,
+                rsigma=self.rsigma,
+                schemas=self.schemas,
+                cas=self.cas,
+                config=self.config,
+                deadline_monotonic=time.monotonic() + remaining_s,
+            )
+        except WorkbenchError as exc:
+            fail_rc = (
+                exc.reason_code
+                if exc.reason_code in FAILED_JOB_REASON_CODES
+                else ReasonCode.DEPENDENCY_ERROR
+            )
+            return self._finish_job(
+                job=job,
+                to_state="failed",
+                reason_code=fail_rc,
+                step="b1_failed",
+                outcome="failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                cas_digests=[built.repair_case_sha256],
+                timings_ms=_build_consistent_timings_ms(job_t0, c2_ms=c2_ms, c3_ms=c3_ms),
+                metrics={"adapter_is_mock": self.es_read.meta.is_mock},
+            )
+
+        limit_rc = check_limits()
+        if limit_rc is not None:
+            return self._finish_job(
+                job=job,
+                to_state="failed",
+                reason_code=limit_rc,
+                step="job_limit_exceeded",
+                outcome="failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                timings_ms=_build_consistent_timings_ms(
+                    job_t0,
+                    c2_ms=c2_ms,
+                    c3_ms=c3_ms,
+                    c5_ms=b1_res.elapsed_ms,
+                ),
+                metrics={"adapter_is_mock": self.es_read.meta.is_mock},
+            )
+
+        lint_res = b1_res.lint_result
+        if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
+            return self._finish_job(
+                job=job,
+                to_state="gates_failed",
+                reason_code=None,
+                step="b1_no_valid_patch",
+                outcome="gates_failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                cas_digests=[built.repair_case_sha256],
+                timings_ms=_build_consistent_timings_ms(
+                    job_t0,
+                    c2_ms=c2_ms,
+                    c3_ms=c3_ms,
+                    c5_ms=b1_res.elapsed_ms,
+                ),
+                metrics={
+                    "adapter_is_mock": self.es_read.meta.is_mock,
+                    "b1_evaluations": b1_res.evaluations_used,
+                    "overall_pass": False,
+                },
+            )
+
+        self.db.record_proposal(lint_res.proposal_sha256, job.job_id, attempt_no)
+        if lint_res.proposal.get("kind") == "abstain":
+            return self._finish_job(
+                job=job,
+                to_state="abstained",
+                reason_code=None,
+                step="abstained",
+                outcome="abstained",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                cas_digests=[built.repair_case_sha256, lint_res.proposal_sha256],
+                timings_ms=_build_consistent_timings_ms(
+                    job_t0,
+                    c2_ms=c2_ms,
+                    c3_ms=c3_ms,
+                    c5_ms=b1_res.elapsed_ms,
+                ),
+                metrics={
+                    "adapter_is_mock": self.es_read.meta.is_mock,
+                    "b1_evaluations": b1_res.evaluations_used,
+                },
+            )
+
+        if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "C5 passed patch proposal without candidate pipeline",
+                http_status=500,
+            )
+        cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
+        return self._evaluate_and_finalize_single(
+            job=job,
+            attempt_no=attempt_no,
+            bundle=bundle,
+            base_pipeline_body=base_pipeline_body,
+            proposal=lint_res.proposal,
+            proposal_sha256=lint_res.proposal_sha256,
+            candidate_pipeline=cand_pipe,
+            candidate_sha256=lint_res.candidate_sha256,
+            env_sha=env_sha,
+            bun_sha=bun_sha,
+            model_sha=None,
+            prompt_sha=None,
+            job_t0=job_t0,
+            c2_ms=c2_ms,
+            c3_ms=c3_ms,
+            c5_ms=round(b1_res.elapsed_ms, 3),
+            adapter_is_mock=self.es_read.meta.is_mock,
+            extra_cas_digests=[built.repair_case_sha256],
+        )
+
+    def _run_c4_job(
+        self,
+        *,
+        job: JobRow,
+        bundle: c2_store.CaseBundle,
+        base_pipeline_body: dict[str, Any],
+        c3_res: c3_localizer.LocalizationResult,
+        system_prompt_text: str,
+        default_prompt_sha: str,
+        model_profile: dict[str, Any],
+        start_attempt_no: int,
+        env_sha: str,
+        bun_sha: str,
+        job_t0: float,
+        c2_ms: float,
+        c3_ms: float,
+        adapter_is_mock: bool,
+        check_limits: Callable[[], ReasonCode | None],
+    ) -> JobRow:
+        prior_feedback: list[tuple[str, str]] | None = None
+        max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
+
+        tot_prefill_ms = 0.0
+        tot_decode_ms = 0.0
+        tot_c5_ms = 0.0
+        tot_c6_sim_ms: float | None = None
+        tot_c6_g5_ms: float | None = None
+        tot_c6_rsigma_ms: float | None = None
+        tot_prompt_tokens = 0
+        tot_completion_tokens = 0
+        tot_total_tokens = 0
+        any_llm_attempt = False
+        last_model_sha: str | None = None
+        last_cas_digests: list[str] = []
+        last_rsigma_is_mock = True
+        last_redos_timed_out = False
+        winning_candidate: (
+            tuple[
+                int,
+                dict[str, Any],
+                str,
+                dict[str, Any],
+                str,
+                c4_adapter.C4CallOutcome,
+                str,
+            ]
+            | None
+        ) = None
+
+        def _accumulated_tokens() -> dict[str, int] | None:
+            if not any_llm_attempt:
+                return None
+            return {
+                "prompt_tokens": tot_prompt_tokens,
+                "completion_tokens": tot_completion_tokens,
+                "total_tokens": tot_total_tokens,
+            }
+
+        def _accumulated_timings() -> dict[str, float | None]:
+            return _build_consistent_timings_ms(
+                job_t0,
+                c2_ms=c2_ms,
+                c3_ms=c3_ms,
+                c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
+                c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
+                c5_ms=tot_c5_ms if any_llm_attempt else None,
+                c6_sim_ms=tot_c6_sim_ms,
+                c6_g5_ms=tot_c6_g5_ms,
+                c6_rsigma_ms=tot_c6_rsigma_ms,
+            )
+
+        for attempt_no in range(start_attempt_no, 4):
+            limit_rc = check_limits()
+            if limit_rc is not None:
+                return self._finish_job(
+                    job=job,
+                    to_state="failed",
+                    reason_code=limit_rc,
+                    step="job_limit_exceeded",
+                    outcome="failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=last_model_sha,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=_accumulated_tokens(),
+                    timings_ms=_accumulated_timings(),
+                    metrics={"adapter_is_mock": adapter_is_mock},
+                )
+
+            # Pre-charge RepairCase build + /tokenize budget gate.
+            try:
+                built = repair_case.build_and_check_budget(
+                    job_id=job.job_id,
+                    bundle=cast(Any, bundle),
+                    base_pipeline_body=base_pipeline_body,
+                    suspects=c3_res.suspects,
+                    hints=c3_res.hints,
+                    system_prompt_text=system_prompt_text,
+                    llm=self.llm,
+                    max_input_tokens=max_input_tokens,
+                    schemas=self.schemas,
+                    cas=self.cas,
+                    config=self.config,
+                    attempt_feedback=prior_feedback,
+                    attempt_no=attempt_no,
+                    raise_on_exceeded=False,
+                )
+            except WorkbenchError as exc:
+                fail_rc = (
+                    exc.reason_code
+                    if exc.reason_code in FAILED_JOB_REASON_CODES
+                    else ReasonCode.DEPENDENCY_ERROR
+                )
+                return self._finish_job(
+                    job=job,
+                    to_state="failed",
+                    reason_code=fail_rc,
+                    step="tokenize_failed",
+                    outcome="failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=last_model_sha,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=_accumulated_tokens(),
+                    timings_ms=_accumulated_timings(),
+                    metrics={"adapter_is_mock": adapter_is_mock},
+                )
+
+            last_cas_digests.append(built.repair_case_sha256)
+
+            if not built.within_budget:
+                # Strictly pre-charge: ZERO attempt row inserted for this attempt,
+                # while preserving all accumulated telemetry/digests from prior attempts.
+                return self._finish_job(
+                    job=job,
+                    to_state="failed",
+                    reason_code=ReasonCode.CASE_TOO_LONG,
+                    step="case_too_long",
+                    outcome="failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=last_model_sha,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=_accumulated_tokens(),
+                    timings_ms=_accumulated_timings(),
+                    metrics={
+                        "adapter_is_mock": adapter_is_mock,
+                        "input_tokens": built.input_tokens,
+                        "max_input_tokens": built.max_input_tokens,
+                    },
+                )
+
+            # Charge attempt strictly AFTER budget pass and BEFORE I2 model call!
+            try:
+                self.db.charge_attempt(job.job_id, attempt_no)
+            except WorkbenchError as exc:
+                if exc.reason_code in (ReasonCode.SESSION_LOCKED, ReasonCode.REFUSE_RUN):
+                    raise
+                if exc.reason_code != ReasonCode.ILLEGAL_TRANSITION:
+                    raise
+                return self._finish_job(
+                    job=job,
+                    to_state="gates_failed",
+                    reason_code=None,
+                    step="attempt_cap_reached",
+                    outcome="gates_failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=last_model_sha,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=_accumulated_tokens(),
+                    timings_ms=_accumulated_timings(),
+                    metrics={"adapter_is_mock": adapter_is_mock, "overall_pass": False},
+                )
+
+            # Invoke I2 C4 proposer; route HTTP >64 KiB OVERSIZE sentinel into C5 for retry!
+            try:
+                c4_out = c4_adapter.invoke_c4(
+                    repair_case=built.repair_case,
+                    attempt_no=attempt_no,
+                    prior_feedback=prior_feedback,
+                    llm=self.llm,
+                    schemas=self.schemas,
+                    config=self.config,
+                    model_profile=model_profile,
+                )
+            except WorkbenchError as exc:
+                if exc.reason_code == ReasonCode.OVERSIZE:
+                    sentinel_bytes = b"X" * 8193
+                    req_digest = str(
+                        exc.context.get("request_digest")
+                        or sha256_prefixed(built.rendered_user_prompt.encode("utf-8"))
+                    )
+                    c4_out = c4_adapter.C4CallOutcome(
+                        raw_bytes=sentinel_bytes,
+                        request_digest=req_digest,
+                        model_id=str(
+                            exc.context.get("model_id")
+                            or model_profile.get("model_id", "unknown")
+                        ),
+                        model_sha256=str(
+                            exc.context.get("model_sha256")
+                            or model_profile.get("model_sha256", ZERO_SHA256_PREFIXED)
+                        ),
+                        prompt_sha256=str(exc.context.get("prompt_sha256") or default_prompt_sha),
+                        completion=LLMCompletionResult(
+                            raw_bytes=sentinel_bytes,
+                            prefill_ms=0.0,
+                            decode_ms=0.0,
+                            prompt_tokens=built.input_tokens,
+                            completion_tokens=0,
+                            total_tokens=built.input_tokens,
+                            finish_reason="length",
+                            tokens_per_second=0.0,
+                        ),
+                    )
+                else:
+                    fail_rc = (
+                        exc.reason_code
+                        if exc.reason_code in FAILED_JOB_REASON_CODES
+                        else ReasonCode.DEPENDENCY_ERROR
+                    )
+                    return self._finish_job(
+                        job=job,
+                        to_state="failed",
+                        reason_code=fail_rc,
+                        step="c4_call_failed",
+                        outcome="failed",
+                        env_sha=env_sha,
+                        bun_sha=bun_sha,
+                        model_sha=last_model_sha,
+                        cas_digests=list(dict.fromkeys(last_cas_digests)),
+                        tokens=_accumulated_tokens(),
+                        timings_ms=_accumulated_timings(),
+                        metrics={"adapter_is_mock": adapter_is_mock},
+                    )
+
+            any_llm_attempt = True
+            last_model_sha = c4_out.model_sha256
+            comp = c4_out.completion
+            tot_prefill_ms = round(tot_prefill_ms + float(comp.prefill_ms), 3)
+            tot_decode_ms = round(tot_decode_ms + float(comp.decode_ms), 3)
+            tot_prompt_tokens += int(comp.prompt_tokens)
+            tot_completion_tokens += int(comp.completion_tokens)
+            tot_total_tokens += int(comp.total_tokens)
+            tokens_obj = {
+                "prompt_tokens": int(comp.prompt_tokens),
+                "completion_tokens": int(comp.completion_tokens),
+                "total_tokens": int(comp.total_tokens),
+            }
+            ttft_ms = round(float(comp.prefill_ms), 3)
+            itl_ms = round(
+                float(comp.decode_ms) / max(1, int(comp.completion_tokens)),
+                3,
+            )
+
+            # C5 strict raw-bytes linter.
+            t_c5 = time.perf_counter()
+            lint_res = c5_linter.lint_raw_reply(
+                c4_out.raw_bytes,
+                job_id=job.job_id,
+                case_id=job.case_id,
+                attempt=attempt_no,
+                producer="C4 Proposer",
+                repairer="c4",
+                model_id=c4_out.model_id,
+                request_digest=c4_out.request_digest,
+                base_pipelines={bundle.base_pipeline: base_pipeline_body},
+                schemas=self.schemas,
+                cas=self.cas,
+            )
+            c5_ms = round((time.perf_counter() - t_c5) * 1000.0, 3)
+            tot_c5_ms = round(tot_c5_ms + c5_ms, 3)
+
+            if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
+                rej_code = (
+                    ReasonCode(lint_res.rejection["findings"][0]["code"])
+                    if lint_res.rejection and lint_res.rejection.get("findings")
+                    else ReasonCode.SCHEMA_VIOLATION
+                )
+                rej_digests = [built.repair_case_sha256]
+                if lint_res.rejection_sha256:
+                    rej_digests.append(lint_res.rejection_sha256)
+                    last_cas_digests.append(lint_res.rejection_sha256)
+                self._log_step(
+                    job=job,
+                    step="c5_rejected",
+                    outcome="rejected",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    reason_code=rej_code,
+                    model_sha=c4_out.model_sha256,
+                    cas_digests=rej_digests,
+                    tokens=tokens_obj,
+                    timings_ms=_build_consistent_timings_ms(
+                        job_t0,
+                        c2_ms=c2_ms,
+                        c3_ms=c3_ms,
+                        c4_prefill_ms=comp.prefill_ms,
+                        c4_decode_ms=comp.decode_ms,
+                        c5_ms=c5_ms,
+                    ),
+                    metrics={
+                        "adapter_is_mock": adapter_is_mock,
+                        "attempt_no": attempt_no,
+                        "ttft_ms": ttft_ms,
+                        "itl_ms": itl_ms,
+                        "overall_pass": False,
+                    },
+                )
+                prior_feedback = list(lint_res.retry_feedback)
+                continue
+
+            last_cas_digests.append(lint_res.proposal_sha256)
+            self.db.record_proposal(lint_res.proposal_sha256, job.job_id, attempt_no)
+
+            if lint_res.proposal.get("kind") == "abstain":
+                return self._finish_job(
+                    job=job,
+                    to_state="abstained",
+                    reason_code=None,
+                    step="abstained",
+                    outcome="abstained",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=c4_out.model_sha256,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=_accumulated_tokens(),
+                    timings_ms=_accumulated_timings(),
+                    metrics={
+                        "adapter_is_mock": adapter_is_mock,
+                        "attempt_no": attempt_no,
+                        "ttft_ms": ttft_ms,
+                        "itl_ms": itl_ms,
+                    },
+                )
+
+            if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "C5 passed patch proposal without candidate pipeline",
+                    http_status=500,
+                )
+            cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
+
+            # C6 search_pass ONLY inside retry loop (strict zero held-out feedback leak!).
+            try:
+                search_res = c6_c7_gates.evaluate_candidate(
+                    job_id=job.job_id,
+                    attempt_no=attempt_no,
+                    method="c4",
+                    scope="search_pass",
+                    bundle=bundle,
+                    proposal=lint_res.proposal,
+                    proposal_sha256=lint_res.proposal_sha256,
+                    candidate_pipeline=cand_pipe,
+                    candidate_sha256=lint_res.candidate_sha256,
+                    es_read=self.es_read,
+                    rsigma=self.rsigma,
+                    schemas=self.schemas,
+                    cas=self.cas,
+                    config=self.config,
+                    model_sha256=c4_out.model_sha256,
+                    prompt_sha256=c4_out.prompt_sha256 or default_prompt_sha,
+                )
+            except WorkbenchError as exc:
+                fail_rc = (
+                    exc.reason_code
+                    if exc.reason_code in FAILED_JOB_REASON_CODES
+                    else ReasonCode.DEPENDENCY_ERROR
+                )
+                return self._finish_job(
+                    job=job,
+                    to_state="failed",
+                    reason_code=fail_rc,
+                    step="c6_dependency_error",
+                    outcome="failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=c4_out.model_sha256,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=_accumulated_tokens(),
+                    timings_ms=_accumulated_timings(),
+                    metrics={"adapter_is_mock": adapter_is_mock},
+                )
+
+            last_rsigma_is_mock = search_res.rsigma_is_mock
+            last_redos_timed_out = search_res.redos_timed_out
+            tot_c6_sim_ms = _add_opt_ms(tot_c6_sim_ms, search_res.timings_ms.get("c6_sim_ms"))
+            tot_c6_g5_ms = _add_opt_ms(tot_c6_g5_ms, search_res.timings_ms.get("c6_g5_ms"))
+            tot_c6_rsigma_ms = _add_opt_ms(
+                tot_c6_rsigma_ms, search_res.timings_ms.get("c6_rsigma_ms")
+            )
+            last_cas_digests.extend(
+                [search_res.replay_report_sha256, search_res.gate_report_sha256]
+            )
+
+            if search_res.overall_pass:
+                winning_candidate = (
+                    attempt_no,
+                    lint_res.proposal,
+                    lint_res.proposal_sha256,
+                    cand_pipe,
+                    lint_res.candidate_sha256,
+                    c4_out,
+                    built.repair_case_sha256,
+                )
+                break
+
+            # search_pass failed on this attempt -> log sanitized feedback and retry if budget remains.
+            step_rc = ReasonCode.REDOS_RISK if search_res.redos_timed_out else None
+            search_timings = _build_consistent_timings_ms(
+                job_t0,
+                c2_ms=c2_ms,
+                c3_ms=c3_ms,
+                c4_prefill_ms=comp.prefill_ms,
+                c4_decode_ms=comp.decode_ms,
+                c5_ms=c5_ms,
+                c6_sim_ms=search_res.timings_ms.get("c6_sim_ms"),
+                c6_g5_ms=search_res.timings_ms.get("c6_g5_ms"),
+                c6_rsigma_ms=search_res.timings_ms.get("c6_rsigma_ms"),
+            )
+            self._log_step(
+                job=job,
+                step="gates_failed_attempt",
+                outcome="gates_failed",
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                reason_code=step_rc,
+                model_sha=c4_out.model_sha256,
+                cas_digests=[
+                    built.repair_case_sha256,
+                    lint_res.proposal_sha256,
+                    search_res.replay_report_sha256,
+                    search_res.gate_report_sha256,
+                ],
+                tokens=tokens_obj,
+                timings_ms=search_timings,
+                metrics={
+                    "adapter_is_mock": adapter_is_mock,
+                    "rsigma_is_mock": search_res.rsigma_is_mock,
+                    "attempt_no": attempt_no,
+                    "ttft_ms": ttft_ms,
+                    "itl_ms": itl_ms,
+                    "overall_pass": False,
+                },
+            )
+            if search_res.redos_timed_out:
+                prior_feedback = [(ReasonCode.REDOS_RISK.value, "/ops/0")]
+            else:
+                failed_gates = [
+                    (f"gate_{gk}_failed", f"/gates/{gk}")
+                    for gk, gval in search_res.gate_report.get("gates", {}).items()
+                    if isinstance(gval, dict) and gval.get("status") == "False"
+                ]
+                prior_feedback = failed_gates or [("schema_violation", "/ops/0")]
+
+        final_tokens_obj = _accumulated_tokens()
+        final_ttft_ms = round(tot_prefill_ms, 3) if any_llm_attempt else 0.0
+        final_itl_ms = (
+            round(tot_decode_ms / max(1, tot_completion_tokens), 3)
+            if any_llm_attempt and tot_completion_tokens > 0
+            else 0.0
+        )
+
+        # Evaluate held_out ONCE on the search_pass winner (never retry on held-out failure!).
+        if winning_candidate is not None:
+            (
+                win_attempt,
+                win_proposal,
+                win_proposal_sha,
+                win_cand_pipe,
+                win_cand_sha,
+                win_c4_out,
+                _win_rc_sha,
+            ) = winning_candidate
+            try:
+                held_res = c6_c7_gates.evaluate_candidate(
+                    job_id=job.job_id,
+                    attempt_no=win_attempt,
+                    method="c4",
+                    scope="held_out",
+                    bundle=bundle,
+                    proposal=win_proposal,
+                    proposal_sha256=win_proposal_sha,
+                    candidate_pipeline=win_cand_pipe,
+                    candidate_sha256=win_cand_sha,
+                    es_read=self.es_read,
+                    rsigma=self.rsigma,
+                    schemas=self.schemas,
+                    cas=self.cas,
+                    config=self.config,
+                    model_sha256=win_c4_out.model_sha256,
+                    prompt_sha256=win_c4_out.prompt_sha256 or default_prompt_sha,
+                )
+            except WorkbenchError as exc:
+                fail_rc = (
+                    exc.reason_code
+                    if exc.reason_code in FAILED_JOB_REASON_CODES
+                    else ReasonCode.DEPENDENCY_ERROR
+                )
+                return self._finish_job(
+                    job=job,
+                    to_state="failed",
+                    reason_code=fail_rc,
+                    step="c6_dependency_error",
+                    outcome="failed",
+                    env_sha=env_sha,
+                    bun_sha=bun_sha,
+                    model_sha=win_c4_out.model_sha256,
+                    cas_digests=list(dict.fromkeys(last_cas_digests)),
+                    tokens=final_tokens_obj,
+                    timings_ms=_accumulated_timings(),
+                    metrics={"adapter_is_mock": adapter_is_mock},
+                )
+
+            tot_c6_sim_ms = _add_opt_ms(tot_c6_sim_ms, held_res.timings_ms.get("c6_sim_ms"))
+            tot_c6_g5_ms = _add_opt_ms(tot_c6_g5_ms, held_res.timings_ms.get("c6_g5_ms"))
+            tot_c6_rsigma_ms = _add_opt_ms(
+                tot_c6_rsigma_ms, held_res.timings_ms.get("c6_rsigma_ms")
+            )
+            last_cas_digests.extend(
+                [held_res.replay_report_sha256, held_res.gate_report_sha256]
+            )
+            held_timings = _accumulated_timings()
+            return self._persist_search_or_heldout_result(
+                job=job,
+                gate_res=held_res,
+                base_pipeline_body=base_pipeline_body,
+                candidate_pipeline=win_cand_pipe,
+                proposal_sha256=win_proposal_sha,
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                model_sha=win_c4_out.model_sha256,
+                cas_digests=last_cas_digests,
+                tokens=final_tokens_obj,
+                timings_ms=held_timings,
+                adapter_is_mock=adapter_is_mock,
+                extra_metrics={
+                    "attempt_no": win_attempt,
+                    "ttft_ms": final_ttft_ms,
+                    "itl_ms": final_itl_ms,
+                },
+            )
+
+        # All 3 attempts exhausted without passing search_pass (preserve timings, tokens & digests!).
+        return self._finish_job(
+            job=job,
+            to_state="gates_failed",
+            reason_code=ReasonCode.REDOS_RISK if last_redos_timed_out else None,
+            step="gates_failed",
+            outcome="gates_failed",
+            env_sha=env_sha,
+            bun_sha=bun_sha,
+            model_sha=last_model_sha,
+            cas_digests=list(dict.fromkeys(last_cas_digests)),
+            tokens=final_tokens_obj,
+            timings_ms=_accumulated_timings(),
+            metrics={
+                "adapter_is_mock": adapter_is_mock,
+                "rsigma_is_mock": last_rsigma_is_mock,
+                "ttft_ms": final_ttft_ms,
+                "itl_ms": final_itl_ms,
+                "overall_pass": False,
+            },
+        )
+
     def _execute_claimed_job(
         self,
         job: JobRow,
@@ -593,7 +1576,9 @@ class RepairWorker:
             c2_ms = round((time.perf_counter() - t_c2) * 1000.0, 3)
 
             # 2. C3 Localization on eval-es.
-            raw_crit = bundle.oracle.get("critical_fields") if isinstance(bundle.oracle, dict) else None
+            raw_crit = (
+                bundle.oracle.get("critical_fields") if isinstance(bundle.oracle, dict) else None
+            )
             crit_fields = [str(f) for f in raw_crit] if isinstance(raw_crit, list) else None
             try:
                 c3_res = c3_localizer.localize_suspects(
@@ -638,1048 +1623,104 @@ class RepairWorker:
             system_prompt_text, default_prompt_sha = _load_system_prompt(self.config)
             model_profile = _load_model_profile(self.config)
 
-            # -----------------------------------------------------------------
-            # MANUAL METHOD FLOW
-            # -----------------------------------------------------------------
             if job.method == "manual":
-                if manual_patch_bytes is None:
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=ReasonCode.DEPENDENCY_ERROR,
-                        step="manual_patch_missing",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        timings_ms=_build_consistent_timings_ms(job_t0, c2_ms=c2_ms, c3_ms=c3_ms),
-                        metrics={"adapter_is_mock": adapter_is_mock},
-                    )
-
-                attempt_no = start_attempt_no
-                self.db.charge_attempt(job.job_id, attempt_no)
-
-                t_c5 = time.perf_counter()
-                lint_res = c5_linter.lint_raw_reply(
-                    manual_patch_bytes,
-                    job_id=job.job_id,
-                    case_id=job.case_id,
-                    attempt=attempt_no,
-                    producer="CLI manual",
-                    repairer="manual",
-                    model_id=None,
-                    request_digest=None,
-                    base_pipelines={bundle.base_pipeline: base_pipeline_body},
-                    schemas=self.schemas,
-                    cas=self.cas,
-                )
-                c5_ms = round((time.perf_counter() - t_c5) * 1000.0, 3)
-
-                if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
-                    rej_code = (
-                        ReasonCode(lint_res.rejection["findings"][0]["code"])
-                        if lint_res.rejection and lint_res.rejection.get("findings")
-                        else ReasonCode.SCHEMA_VIOLATION
-                    )
-                    rej_digests = [lint_res.rejection_sha256] if lint_res.rejection_sha256 else []
-                    return self._finish_job(
-                        job=job,
-                        to_state="gates_failed",
-                        reason_code=rej_code,
-                        step="c5_rejected",
-                        outcome="gates_failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        cas_digests=rej_digests,
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c5_ms=c5_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock, "overall_pass": False},
-                    )
-
-                self.db.record_proposal(lint_res.proposal_sha256, job.job_id, attempt_no)
-                if lint_res.proposal.get("kind") == "abstain":
-                    return self._finish_job(
-                        job=job,
-                        to_state="abstained",
-                        reason_code=None,
-                        step="abstained",
-                        outcome="abstained",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        cas_digests=[lint_res.proposal_sha256],
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c5_ms=c5_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock},
-                    )
-
-                if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
-                    raise WorkbenchError(
-                        ReasonCode.SCHEMA_VIOLATION,
-                        "C5 passed patch proposal without candidate pipeline",
-                        http_status=500,
-                    )
-                cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-                return self._evaluate_and_finalize_single(
+                return self._run_manual_job(
                     job=job,
-                    attempt_no=attempt_no,
                     bundle=bundle,
                     base_pipeline_body=base_pipeline_body,
-                    proposal=lint_res.proposal,
-                    proposal_sha256=lint_res.proposal_sha256,
-                    candidate_pipeline=cand_pipe,
-                    candidate_sha256=lint_res.candidate_sha256,
+                    manual_patch_bytes=manual_patch_bytes,
+                    start_attempt_no=start_attempt_no,
                     env_sha=env_sha,
                     bun_sha=bun_sha,
-                    model_sha=None,
-                    prompt_sha=None,
                     job_t0=job_t0,
                     c2_ms=c2_ms,
                     c3_ms=c3_ms,
-                    c5_ms=c5_ms,
-                    adapter_is_mock=self.es_read.meta.is_mock,
+                    adapter_is_mock=adapter_is_mock,
                 )
 
-            # -----------------------------------------------------------------
-            # B1 v1 DETERMINISTIC BASELINE FLOW (zero LLM dependency!)
-            # -----------------------------------------------------------------
             if job.method == "b1_v1":
-                offline_tok = OfflineTokenizerAdapter()
-                built = repair_case.build_and_check_budget(
-                    job_id=job.job_id,
-                    bundle=cast(Any, bundle),
-                    base_pipeline_body=base_pipeline_body,
-                    suspects=c3_res.suspects,
-                    hints=c3_res.hints,
-                    system_prompt_text=system_prompt_text,
-                    llm=offline_tok,
-                    max_input_tokens=14336,
-                    schemas=self.schemas,
-                    cas=self.cas,
-                    config=self.config,
-                    attempt_no=start_attempt_no,
-                    raise_on_exceeded=False,
-                )
-                attempt_no = start_attempt_no
-                self.db.charge_attempt(job.job_id, attempt_no)
-
-                remaining_s = max(0.0, deadline - time.perf_counter())
-                try:
-                    b1_res = b1_baseline.run_b1_search(
-                        job_id=job.job_id,
-                        attempt_no=attempt_no,
-                        bundle=bundle,
-                        repair_case=built.repair_case,
-                        base_pipeline_body=base_pipeline_body,
-                        es_read=self.es_read,
-                        rsigma=self.rsigma,
-                        schemas=self.schemas,
-                        cas=self.cas,
-                        config=self.config,
-                        deadline_monotonic=time.monotonic() + remaining_s,
-                    )
-                except WorkbenchError as exc:
-                    fail_rc = (
-                        exc.reason_code
-                        if exc.reason_code in FAILED_JOB_REASON_CODES
-                        else ReasonCode.DEPENDENCY_ERROR
-                    )
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=fail_rc,
-                        step="b1_failed",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        cas_digests=[built.repair_case_sha256],
-                        timings_ms=_build_consistent_timings_ms(job_t0, c2_ms=c2_ms, c3_ms=c3_ms),
-                        metrics={"adapter_is_mock": self.es_read.meta.is_mock},
-                    )
-
-                limit_rc = _check_limits()
-                if limit_rc is not None:
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=limit_rc,
-                        step="job_limit_exceeded",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c5_ms=b1_res.elapsed_ms,
-                        ),
-                        metrics={"adapter_is_mock": self.es_read.meta.is_mock},
-                    )
-
-                lint_res = b1_res.lint_result
-                if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
-                    return self._finish_job(
-                        job=job,
-                        to_state="gates_failed",
-                        reason_code=None,
-                        step="b1_no_valid_patch",
-                        outcome="gates_failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        cas_digests=[built.repair_case_sha256],
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c5_ms=b1_res.elapsed_ms,
-                        ),
-                        metrics={
-                            "adapter_is_mock": self.es_read.meta.is_mock,
-                            "b1_evaluations": b1_res.evaluations_used,
-                            "overall_pass": False,
-                        },
-                    )
-
-                self.db.record_proposal(lint_res.proposal_sha256, job.job_id, attempt_no)
-                if lint_res.proposal.get("kind") == "abstain":
-                    return self._finish_job(
-                        job=job,
-                        to_state="abstained",
-                        reason_code=None,
-                        step="abstained",
-                        outcome="abstained",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        cas_digests=[built.repair_case_sha256, lint_res.proposal_sha256],
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c5_ms=b1_res.elapsed_ms,
-                        ),
-                        metrics={
-                            "adapter_is_mock": self.es_read.meta.is_mock,
-                            "b1_evaluations": b1_res.evaluations_used,
-                        },
-                    )
-
-                if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
-                    raise WorkbenchError(
-                        ReasonCode.SCHEMA_VIOLATION,
-                        "C5 passed patch proposal without candidate pipeline",
-                        http_status=500,
-                    )
-                cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-                return self._evaluate_and_finalize_single(
+                return self._run_b1_job(
                     job=job,
-                    attempt_no=attempt_no,
                     bundle=bundle,
                     base_pipeline_body=base_pipeline_body,
-                    proposal=lint_res.proposal,
-                    proposal_sha256=lint_res.proposal_sha256,
-                    candidate_pipeline=cand_pipe,
-                    candidate_sha256=lint_res.candidate_sha256,
+                    c3_res=c3_res,
+                    system_prompt_text=system_prompt_text,
+                    start_attempt_no=start_attempt_no,
                     env_sha=env_sha,
                     bun_sha=bun_sha,
-                    model_sha=None,
-                    prompt_sha=None,
                     job_t0=job_t0,
+                    deadline=deadline,
                     c2_ms=c2_ms,
                     c3_ms=c3_ms,
-                    c5_ms=round(b1_res.elapsed_ms, 3),
-                    adapter_is_mock=self.es_read.meta.is_mock,
-                    extra_cas_digests=[built.repair_case_sha256],
+                    check_limits=_check_limits,
                 )
 
-            # -----------------------------------------------------------------
-            # C4 LLM PROPOSER RETRY LOOP (up to 3 attempts; search_pass only!)
-            # -----------------------------------------------------------------
-            prior_feedback: list[tuple[str, str]] | None = None
-            max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
-
-            tot_prefill_ms = 0.0
-            tot_decode_ms = 0.0
-            tot_c5_ms = 0.0
-            tot_c6_sim_ms: float | None = None
-            tot_c6_g5_ms: float | None = None
-            tot_c6_rsigma_ms: float | None = None
-            tot_prompt_tokens = 0
-            tot_completion_tokens = 0
-            tot_total_tokens = 0
-            any_llm_attempt = False
-            last_model_sha: str | None = None
-            last_cas_digests: list[str] = []
-            last_rsigma_is_mock = True
-            last_redos_timed_out = False
-            winning_candidate: (
-                tuple[
-                    int,
-                    dict[str, Any],
-                    str,
-                    dict[str, Any],
-                    str,
-                    c4_adapter.C4CallOutcome,
-                    str,
-                ]
-                | None
-            ) = None
-
-            for attempt_no in range(start_attempt_no, 4):
-                limit_rc = _check_limits()
-                if limit_rc is not None:
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=limit_rc,
-                        step="job_limit_exceeded",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=last_model_sha,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=(
-                            {
-                                "prompt_tokens": tot_prompt_tokens,
-                                "completion_tokens": tot_completion_tokens,
-                                "total_tokens": tot_total_tokens,
-                            }
-                            if any_llm_attempt
-                            else None
-                        ),
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
-                            c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
-                            c5_ms=tot_c5_ms if any_llm_attempt else None,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock},
-                    )
-
-                # Pre-charge RepairCase build + /tokenize budget gate.
-                try:
-                    built = repair_case.build_and_check_budget(
-                        job_id=job.job_id,
-                        bundle=cast(Any, bundle),
-                        base_pipeline_body=base_pipeline_body,
-                        suspects=c3_res.suspects,
-                        hints=c3_res.hints,
-                        system_prompt_text=system_prompt_text,
-                        llm=self.llm,
-                        max_input_tokens=max_input_tokens,
-                        schemas=self.schemas,
-                        cas=self.cas,
-                        config=self.config,
-                        attempt_feedback=prior_feedback,
-                        attempt_no=attempt_no,
-                        raise_on_exceeded=False,
-                    )
-                except WorkbenchError as exc:
-                    fail_rc = (
-                        exc.reason_code
-                        if exc.reason_code in FAILED_JOB_REASON_CODES
-                        else ReasonCode.DEPENDENCY_ERROR
-                    )
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=fail_rc,
-                        step="tokenize_failed",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=last_model_sha,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=(
-                            {
-                                "prompt_tokens": tot_prompt_tokens,
-                                "completion_tokens": tot_completion_tokens,
-                                "total_tokens": tot_total_tokens,
-                            }
-                            if any_llm_attempt
-                            else None
-                        ),
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
-                            c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
-                            c5_ms=tot_c5_ms if any_llm_attempt else None,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock},
-                    )
-
-                last_cas_digests.append(built.repair_case_sha256)
-
-                if not built.within_budget:
-                    # Strictly pre-charge: ZERO attempt row inserted for this attempt,
-                    # while preserving all accumulated telemetry/digests from prior attempts!
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=ReasonCode.CASE_TOO_LONG,
-                        step="case_too_long",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=last_model_sha,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=(
-                            {
-                                "prompt_tokens": tot_prompt_tokens,
-                                "completion_tokens": tot_completion_tokens,
-                                "total_tokens": tot_total_tokens,
-                            }
-                            if any_llm_attempt
-                            else None
-                        ),
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
-                            c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
-                            c5_ms=tot_c5_ms if any_llm_attempt else None,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={
-                            "adapter_is_mock": adapter_is_mock,
-                            "input_tokens": built.input_tokens,
-                            "max_input_tokens": built.max_input_tokens,
-                        },
-                    )
-
-                # Charge attempt strictly AFTER budget pass and BEFORE I2 model call!
-                try:
-                    self.db.charge_attempt(job.job_id, attempt_no)
-                except WorkbenchError:
-                    return self._finish_job(
-                        job=job,
-                        to_state="gates_failed",
-                        reason_code=None,
-                        step="attempt_cap_reached",
-                        outcome="gates_failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=last_model_sha,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=(
-                            {
-                                "prompt_tokens": tot_prompt_tokens,
-                                "completion_tokens": tot_completion_tokens,
-                                "total_tokens": tot_total_tokens,
-                            }
-                            if any_llm_attempt
-                            else None
-                        ),
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
-                            c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
-                            c5_ms=tot_c5_ms if any_llm_attempt else None,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock, "overall_pass": False},
-                    )
-
-                # Invoke I2 C4 proposer; route HTTP >64 KiB OVERSIZE sentinel into C5 for retry!
-                try:
-                    c4_out = c4_adapter.invoke_c4(
-                        repair_case=built.repair_case,
-                        attempt_no=attempt_no,
-                        prior_feedback=prior_feedback,
-                        llm=self.llm,
-                        schemas=self.schemas,
-                        config=self.config,
-                        model_profile=model_profile,
-                    )
-                except WorkbenchError as exc:
-                    if exc.reason_code == ReasonCode.OVERSIZE:
-                        sentinel_bytes = b"X" * 8193
-                        req_digest = str(
-                            exc.context.get("request_digest")
-                            or sha256_prefixed(built.rendered_user_prompt.encode("utf-8"))
-                        )
-                        c4_out = c4_adapter.C4CallOutcome(
-                            raw_bytes=sentinel_bytes,
-                            request_digest=req_digest,
-                            model_id=str(
-                                exc.context.get("model_id")
-                                or model_profile.get("model_id", "unknown")
-                            ),
-                            model_sha256=str(
-                                exc.context.get("model_sha256")
-                                or model_profile.get("model_sha256", ZERO_SHA256_PREFIXED)
-                            ),
-                            prompt_sha256=str(
-                                exc.context.get("prompt_sha256") or default_prompt_sha
-                            ),
-                            completion=LLMCompletionResult(
-                                raw_bytes=sentinel_bytes,
-                                prefill_ms=0.0,
-                                decode_ms=0.0,
-                                prompt_tokens=built.input_tokens,
-                                completion_tokens=0,
-                                total_tokens=built.input_tokens,
-                                finish_reason="length",
-                                tokens_per_second=0.0,
-                            ),
-                        )
-                    else:
-                        fail_rc = (
-                            exc.reason_code
-                            if exc.reason_code in FAILED_JOB_REASON_CODES
-                            else ReasonCode.DEPENDENCY_ERROR
-                        )
-                        return self._finish_job(
-                            job=job,
+            return self._run_c4_job(
+                job=job,
+                bundle=bundle,
+                base_pipeline_body=base_pipeline_body,
+                c3_res=c3_res,
+                system_prompt_text=system_prompt_text,
+                default_prompt_sha=default_prompt_sha,
+                model_profile=model_profile,
+                start_attempt_no=start_attempt_no,
+                env_sha=env_sha,
+                bun_sha=bun_sha,
+                job_t0=job_t0,
+                c2_ms=c2_ms,
+                c3_ms=c3_ms,
+                adapter_is_mock=adapter_is_mock,
+                check_limits=_check_limits,
+            )
+        except WorkbenchError as exc:
+            if exc.reason_code in (ReasonCode.SESSION_LOCKED, ReasonCode.REFUSE_RUN):
+                logger.error(
+                    "Worker aborting job=%s due to storage/lock error reason=%s",
+                    job.job_id,
+                    exc.reason_code.value,
+                )
+                with suppress(WorkbenchError, OSError):
+                    cur_job = self.db.get_job(job.job_id)
+                    if cur_job is not None and cur_job.state == "running":
+                        self._finish_job(
+                            job=cur_job,
                             to_state="failed",
-                            reason_code=fail_rc,
-                            step="c4_call_failed",
+                            reason_code=ReasonCode.INTERRUPTED,
+                            step="worker_storage_error",
                             outcome="failed",
                             env_sha=env_sha,
                             bun_sha=bun_sha,
-                            model_sha=last_model_sha,
-                            cas_digests=list(dict.fromkeys(last_cas_digests)),
-                            tokens=(
-                                {
-                                    "prompt_tokens": tot_prompt_tokens,
-                                    "completion_tokens": tot_completion_tokens,
-                                    "total_tokens": tot_total_tokens,
-                                }
-                                if any_llm_attempt
-                                else None
-                            ),
-                            timings_ms=_build_consistent_timings_ms(
-                                job_t0,
-                                c2_ms=c2_ms,
-                                c3_ms=c3_ms,
-                                c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
-                                c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
-                                c5_ms=tot_c5_ms if any_llm_attempt else None,
-                                c6_sim_ms=tot_c6_sim_ms,
-                                c6_g5_ms=tot_c6_g5_ms,
-                                c6_rsigma_ms=tot_c6_rsigma_ms,
-                            ),
+                            timings_ms=_build_consistent_timings_ms(job_t0),
                             metrics={"adapter_is_mock": adapter_is_mock},
                         )
-
-                any_llm_attempt = True
-                last_model_sha = c4_out.model_sha256
-                comp = c4_out.completion
-                tot_prefill_ms = round(tot_prefill_ms + float(comp.prefill_ms), 3)
-                tot_decode_ms = round(tot_decode_ms + float(comp.decode_ms), 3)
-                tot_prompt_tokens += int(comp.prompt_tokens)
-                tot_completion_tokens += int(comp.completion_tokens)
-                tot_total_tokens += int(comp.total_tokens)
-                tokens_obj = {
-                    "prompt_tokens": int(comp.prompt_tokens),
-                    "completion_tokens": int(comp.completion_tokens),
-                    "total_tokens": int(comp.total_tokens),
-                }
-                ttft_ms = round(float(comp.prefill_ms), 3)
-                itl_ms = round(
-                    float(comp.decode_ms) / max(1, int(comp.completion_tokens)),
-                    3,
-                )
-
-                # C5 strict raw-bytes linter.
-                t_c5 = time.perf_counter()
-                lint_res = c5_linter.lint_raw_reply(
-                    c4_out.raw_bytes,
-                    job_id=job.job_id,
-                    case_id=job.case_id,
-                    attempt=attempt_no,
-                    producer="C4 Proposer",
-                    repairer="c4",
-                    model_id=c4_out.model_id,
-                    request_digest=c4_out.request_digest,
-                    base_pipelines={bundle.base_pipeline: base_pipeline_body},
-                    schemas=self.schemas,
-                    cas=self.cas,
-                )
-                c5_ms = round((time.perf_counter() - t_c5) * 1000.0, 3)
-                tot_c5_ms = round(tot_c5_ms + c5_ms, 3)
-
-                if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
-                    rej_code = (
-                        ReasonCode(lint_res.rejection["findings"][0]["code"])
-                        if lint_res.rejection and lint_res.rejection.get("findings")
-                        else ReasonCode.SCHEMA_VIOLATION
-                    )
-                    rej_digests = [built.repair_case_sha256]
-                    if lint_res.rejection_sha256:
-                        rej_digests.append(lint_res.rejection_sha256)
-                        last_cas_digests.append(lint_res.rejection_sha256)
-                    self._log_step(
-                        job=job,
-                        step="c5_rejected",
-                        outcome="rejected",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        reason_code=rej_code,
-                        model_sha=c4_out.model_sha256,
-                        cas_digests=rej_digests,
-                        tokens=tokens_obj,
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=comp.prefill_ms,
-                            c4_decode_ms=comp.decode_ms,
-                            c5_ms=c5_ms,
-                        ),
-                        metrics={
-                            "adapter_is_mock": adapter_is_mock,
-                            "attempt_no": attempt_no,
-                            "ttft_ms": ttft_ms,
-                            "itl_ms": itl_ms,
-                            "overall_pass": False,
-                        },
-                    )
-                    prior_feedback = list(lint_res.retry_feedback)
-                    continue
-
-                last_cas_digests.append(lint_res.proposal_sha256)
-                self.db.record_proposal(lint_res.proposal_sha256, job.job_id, attempt_no)
-
-                if lint_res.proposal.get("kind") == "abstain":
-                    return self._finish_job(
-                        job=job,
-                        to_state="abstained",
-                        reason_code=None,
-                        step="abstained",
-                        outcome="abstained",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=c4_out.model_sha256,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens={
-                            "prompt_tokens": tot_prompt_tokens,
-                            "completion_tokens": tot_completion_tokens,
-                            "total_tokens": tot_total_tokens,
-                        },
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms,
-                            c4_decode_ms=tot_decode_ms,
-                            c5_ms=tot_c5_ms,
-                        ),
-                        metrics={
-                            "adapter_is_mock": adapter_is_mock,
-                            "attempt_no": attempt_no,
-                            "ttft_ms": ttft_ms,
-                            "itl_ms": itl_ms,
-                        },
-                    )
-
-                if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
-                    raise WorkbenchError(
-                        ReasonCode.SCHEMA_VIOLATION,
-                        "C5 passed patch proposal without candidate pipeline",
-                        http_status=500,
-                    )
-                cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-
-                # C6 search_pass ONLY inside retry loop (strict zero held-out feedback leak!).
-                try:
-                    search_res = c6_c7_gates.evaluate_candidate(
-                        job_id=job.job_id,
-                        attempt_no=attempt_no,
-                        method="c4",
-                        scope="search_pass",
-                        bundle=bundle,
-                        proposal=lint_res.proposal,
-                        proposal_sha256=lint_res.proposal_sha256,
-                        candidate_pipeline=cand_pipe,
-                        candidate_sha256=lint_res.candidate_sha256,
-                        es_read=self.es_read,
-                        rsigma=self.rsigma,
-                        schemas=self.schemas,
-                        cas=self.cas,
-                        config=self.config,
-                        model_sha256=c4_out.model_sha256,
-                        prompt_sha256=c4_out.prompt_sha256 or default_prompt_sha,
-                    )
-                except WorkbenchError as exc:
-                    fail_rc = (
-                        exc.reason_code
-                        if exc.reason_code in FAILED_JOB_REASON_CODES
-                        else ReasonCode.DEPENDENCY_ERROR
-                    )
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=fail_rc,
-                        step="c6_dependency_error",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=c4_out.model_sha256,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens={
-                            "prompt_tokens": tot_prompt_tokens,
-                            "completion_tokens": tot_completion_tokens,
-                            "total_tokens": tot_total_tokens,
-                        },
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms,
-                            c4_decode_ms=tot_decode_ms,
-                            c5_ms=tot_c5_ms,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock},
-                    )
-
-                last_rsigma_is_mock = search_res.rsigma_is_mock
-                last_redos_timed_out = search_res.redos_timed_out
-                tot_c6_sim_ms = _add_opt_ms(tot_c6_sim_ms, search_res.timings_ms.get("c6_sim_ms"))
-                tot_c6_g5_ms = _add_opt_ms(tot_c6_g5_ms, search_res.timings_ms.get("c6_g5_ms"))
-                tot_c6_rsigma_ms = _add_opt_ms(
-                    tot_c6_rsigma_ms, search_res.timings_ms.get("c6_rsigma_ms")
-                )
-                last_cas_digests.extend(
-                    [search_res.replay_report_sha256, search_res.gate_report_sha256]
-                )
-
-                if search_res.inconclusive:
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=ReasonCode.INCONCLUSIVE,
-                        step="gates_inconclusive",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=c4_out.model_sha256,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens={
-                            "prompt_tokens": tot_prompt_tokens,
-                            "completion_tokens": tot_completion_tokens,
-                            "total_tokens": tot_total_tokens,
-                        },
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms,
-                            c4_decode_ms=tot_decode_ms,
-                            c5_ms=tot_c5_ms,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={
-                            "adapter_is_mock": adapter_is_mock,
-                            "rsigma_is_mock": search_res.rsigma_is_mock,
-                            "ttft_ms": ttft_ms,
-                            "itl_ms": itl_ms,
-                            "overall_pass": False,
-                        },
-                    )
-
-                if search_res.overall_pass:
-                    winning_candidate = (
-                        attempt_no,
-                        lint_res.proposal,
-                        lint_res.proposal_sha256,
-                        cand_pipe,
-                        lint_res.candidate_sha256,
-                        c4_out,
-                        built.repair_case_sha256,
-                    )
-                    break
-
-                # search_pass failed on this attempt -> log sanitized feedback and retry if budget remains.
-                step_rc = ReasonCode.REDOS_RISK if search_res.redos_timed_out else None
-                search_timings = _build_consistent_timings_ms(
-                    job_t0,
-                    c2_ms=c2_ms,
-                    c3_ms=c3_ms,
-                    c4_prefill_ms=comp.prefill_ms,
-                    c4_decode_ms=comp.decode_ms,
-                    c5_ms=c5_ms,
-                    c6_sim_ms=search_res.timings_ms.get("c6_sim_ms"),
-                    c6_g5_ms=search_res.timings_ms.get("c6_g5_ms"),
-                    c6_rsigma_ms=search_res.timings_ms.get("c6_rsigma_ms"),
-                )
-                self._log_step(
-                    job=job,
-                    step="gates_failed_attempt",
-                    outcome="gates_failed",
-                    env_sha=env_sha,
-                    bun_sha=bun_sha,
-                    reason_code=step_rc,
-                    model_sha=c4_out.model_sha256,
-                    cas_digests=[
-                        built.repair_case_sha256,
-                        lint_res.proposal_sha256,
-                        search_res.replay_report_sha256,
-                        search_res.gate_report_sha256,
-                    ],
-                    tokens=tokens_obj,
-                    timings_ms=search_timings,
-                    metrics={
-                        "adapter_is_mock": adapter_is_mock,
-                        "rsigma_is_mock": search_res.rsigma_is_mock,
-                        "attempt_no": attempt_no,
-                        "ttft_ms": ttft_ms,
-                        "itl_ms": itl_ms,
-                        "overall_pass": False,
-                    },
-                )
-                if search_res.redos_timed_out:
-                    prior_feedback = [(ReasonCode.REDOS_RISK.value, "/ops/0")]
-                else:
-                    failed_gates = [
-                        (f"gate_{gk}_failed", f"/gates/{gk}")
-                        for gk, gval in search_res.gate_report.get("gates", {}).items()
-                        if isinstance(gval, dict) and gval.get("status") == "False"
-                    ]
-                    prior_feedback = failed_gates or [("schema_violation", "/ops/0")]
-
-            final_tokens_obj = (
-                {
-                    "prompt_tokens": tot_prompt_tokens,
-                    "completion_tokens": tot_completion_tokens,
-                    "total_tokens": tot_total_tokens,
-                }
-                if any_llm_attempt
-                else None
+                raise
+            logger.error(
+                "Worker caught unexpected WorkbenchError for job=%s reason=%s",
+                job.job_id,
+                exc.reason_code.value,
             )
-            final_ttft_ms = round(tot_prefill_ms, 3) if any_llm_attempt else 0.0
-            final_itl_ms = (
-                round(tot_decode_ms / max(1, tot_completion_tokens), 3)
-                if any_llm_attempt and tot_completion_tokens > 0
-                else 0.0
-            )
-
-            # Evaluate held_out ONCE on the search_pass winner (never retry on held-out failure!).
-            if winning_candidate is not None:
-                (
-                    win_attempt,
-                    win_proposal,
-                    win_proposal_sha,
-                    win_cand_pipe,
-                    win_cand_sha,
-                    win_c4_out,
-                    _win_rc_sha,
-                ) = winning_candidate
-                try:
-                    held_res = c6_c7_gates.evaluate_candidate(
-                        job_id=job.job_id,
-                        attempt_no=win_attempt,
-                        method="c4",
-                        scope="held_out",
-                        bundle=bundle,
-                        proposal=win_proposal,
-                        proposal_sha256=win_proposal_sha,
-                        candidate_pipeline=win_cand_pipe,
-                        candidate_sha256=win_cand_sha,
-                        es_read=self.es_read,
-                        rsigma=self.rsigma,
-                        schemas=self.schemas,
-                        cas=self.cas,
-                        config=self.config,
-                        model_sha256=win_c4_out.model_sha256,
-                        prompt_sha256=win_c4_out.prompt_sha256 or default_prompt_sha,
-                    )
-                except WorkbenchError as exc:
-                    fail_rc = (
-                        exc.reason_code
-                        if exc.reason_code in FAILED_JOB_REASON_CODES
-                        else ReasonCode.DEPENDENCY_ERROR
-                    )
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=fail_rc,
-                        step="c6_dependency_error",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=win_c4_out.model_sha256,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=final_tokens_obj,
-                        timings_ms=_build_consistent_timings_ms(
-                            job_t0,
-                            c2_ms=c2_ms,
-                            c3_ms=c3_ms,
-                            c4_prefill_ms=tot_prefill_ms,
-                            c4_decode_ms=tot_decode_ms,
-                            c5_ms=tot_c5_ms,
-                            c6_sim_ms=tot_c6_sim_ms,
-                            c6_g5_ms=tot_c6_g5_ms,
-                            c6_rsigma_ms=tot_c6_rsigma_ms,
-                        ),
-                        metrics={"adapter_is_mock": adapter_is_mock},
-                    )
-
-                tot_c6_sim_ms = _add_opt_ms(tot_c6_sim_ms, held_res.timings_ms.get("c6_sim_ms"))
-                tot_c6_g5_ms = _add_opt_ms(tot_c6_g5_ms, held_res.timings_ms.get("c6_g5_ms"))
-                tot_c6_rsigma_ms = _add_opt_ms(
-                    tot_c6_rsigma_ms, held_res.timings_ms.get("c6_rsigma_ms")
-                )
-                last_cas_digests.extend(
-                    [held_res.replay_report_sha256, held_res.gate_report_sha256]
-                )
-                held_timings = _build_consistent_timings_ms(
-                    job_t0,
-                    c2_ms=c2_ms,
-                    c3_ms=c3_ms,
-                    c4_prefill_ms=tot_prefill_ms,
-                    c4_decode_ms=tot_decode_ms,
-                    c5_ms=tot_c5_ms,
-                    c6_sim_ms=tot_c6_sim_ms,
-                    c6_g5_ms=tot_c6_g5_ms,
-                    c6_rsigma_ms=tot_c6_rsigma_ms,
-                )
-
-                if held_res.inconclusive:
-                    return self._finish_job(
-                        job=job,
-                        to_state="failed",
-                        reason_code=ReasonCode.INCONCLUSIVE,
-                        step="gates_inconclusive",
-                        outcome="failed",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=win_c4_out.model_sha256,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=final_tokens_obj,
-                        timings_ms=held_timings,
-                        metrics={
-                            "adapter_is_mock": adapter_is_mock,
-                            "rsigma_is_mock": held_res.rsigma_is_mock,
-                            "ttft_ms": final_ttft_ms,
-                            "itl_ms": final_itl_ms,
-                            "overall_pass": False,
-                        },
-                    )
-
-                if (
-                    held_res.overall_pass
-                    and held_res.receipt is not None
-                    and held_res.receipt_sha256 is not None
-                ):
-                    c8_report.render_c8_report(
-                        job_id=job.job_id,
-                        base_pipeline=base_pipeline_body,
-                        candidate_pipeline=win_cand_pipe,
-                        gate_report=held_res.gate_report,
-                        receipt=held_res.receipt,
-                        receipt_sha256=held_res.receipt_sha256,
-                        adapter_is_mock=adapter_is_mock,
-                        rsigma_is_mock=held_res.rsigma_is_mock,
-                        reports_dir=self.config.reports_dir,
-                    )
-                    last_cas_digests.append(held_res.receipt_sha256)
-                    return self._finish_job(
-                        job=job,
-                        to_state="awaiting_review",
-                        reason_code=None,
-                        step="awaiting_review",
-                        outcome="ok",
-                        env_sha=env_sha,
-                        bun_sha=bun_sha,
-                        model_sha=win_c4_out.model_sha256,
-                        cas_digests=list(dict.fromkeys(last_cas_digests)),
-                        tokens=final_tokens_obj,
-                        timings_ms=held_timings,
-                        metrics={
-                            "adapter_is_mock": adapter_is_mock,
-                            "rsigma_is_mock": held_res.rsigma_is_mock,
-                            "attempt_no": win_attempt,
-                            "ttft_ms": final_ttft_ms,
-                            "itl_ms": final_itl_ms,
-                            "overall_pass": True,
-                        },
-                        receipt_to_record=(held_res.receipt_sha256, win_proposal_sha),
-                    )
-
+            cur_job = self.db.get_job(job.job_id)
+            if cur_job is not None and cur_job.state == "running":
                 return self._finish_job(
-                    job=job,
-                    to_state="gates_failed",
-                    reason_code=ReasonCode.REDOS_RISK if held_res.redos_timed_out else None,
-                    step="gates_failed",
-                    outcome="gates_failed",
+                    job=cur_job,
+                    to_state="failed",
+                    reason_code=ReasonCode.DEPENDENCY_ERROR,
+                    step="worker_unexpected_error",
+                    outcome="failed",
                     env_sha=env_sha,
                     bun_sha=bun_sha,
-                    model_sha=win_c4_out.model_sha256,
-                    cas_digests=list(dict.fromkeys(last_cas_digests)),
-                    tokens=final_tokens_obj,
-                    timings_ms=held_timings,
-                    metrics={
-                        "adapter_is_mock": adapter_is_mock,
-                        "rsigma_is_mock": held_res.rsigma_is_mock,
-                        "attempt_no": win_attempt,
-                        "ttft_ms": final_ttft_ms,
-                        "itl_ms": final_itl_ms,
-                        "overall_pass": False,
-                    },
+                    timings_ms=_build_consistent_timings_ms(job_t0),
+                    metrics={"adapter_is_mock": adapter_is_mock},
                 )
-
-            # All 3 attempts exhausted without passing search_pass (preserve timings, tokens & digests!).
-            return self._finish_job(
-                job=job,
-                to_state="gates_failed",
-                reason_code=ReasonCode.REDOS_RISK if last_redos_timed_out else None,
-                step="gates_failed",
-                outcome="gates_failed",
-                env_sha=env_sha,
-                bun_sha=bun_sha,
-                model_sha=last_model_sha,
-                cas_digests=list(dict.fromkeys(last_cas_digests)),
-                tokens=final_tokens_obj,
-                timings_ms=_build_consistent_timings_ms(
-                    job_t0,
-                    c2_ms=c2_ms,
-                    c3_ms=c3_ms,
-                    c4_prefill_ms=tot_prefill_ms if any_llm_attempt else None,
-                    c4_decode_ms=tot_decode_ms if any_llm_attempt else None,
-                    c5_ms=tot_c5_ms if any_llm_attempt else None,
-                    c6_sim_ms=tot_c6_sim_ms,
-                    c6_g5_ms=tot_c6_g5_ms,
-                    c6_rsigma_ms=tot_c6_rsigma_ms,
-                ),
-                metrics={
-                    "adapter_is_mock": adapter_is_mock,
-                    "rsigma_is_mock": last_rsigma_is_mock,
-                    "ttft_ms": final_ttft_ms,
-                    "itl_ms": final_itl_ms,
-                    "overall_pass": False,
-                },
-            )
-        except Exception:  # noqa: BLE001
+            raise
+        except Exception as exc:
             # Fail-safe safety net: never leave a claimed job stuck in `running`
             # (which would permanently deadlock the single-worker `one_running_job` index).
+            logger.error(
+                "Worker unexpected error on job=%s (%s)",
+                job.job_id,
+                exc.__class__.__name__,
+            )
             cur_job = self.db.get_job(job.job_id)
             if cur_job is not None and cur_job.state == "running":
                 return self._finish_job(
@@ -1774,74 +1815,19 @@ class RepairWorker:
             c6_rsigma_ms=gate_res.timings_ms.get("c6_rsigma_ms"),
         )
         all_digests = base_digests + [gate_res.replay_report_sha256, gate_res.gate_report_sha256]
-
-        if gate_res.inconclusive:
-            return self._finish_job(
-                job=job,
-                to_state="failed",
-                reason_code=ReasonCode.INCONCLUSIVE,
-                step="gates_inconclusive",
-                outcome="failed",
-                env_sha=env_sha,
-                bun_sha=bun_sha,
-                cas_digests=all_digests,
-                timings_ms=gate_timings,
-                metrics={
-                    "adapter_is_mock": adapter_is_mock,
-                    "rsigma_is_mock": gate_res.rsigma_is_mock,
-                    "overall_pass": False,
-                },
-            )
-
-        if (
-            gate_res.overall_pass
-            and gate_res.receipt is not None
-            and gate_res.receipt_sha256 is not None
-        ):
-            c8_report.render_c8_report(
-                job_id=job.job_id,
-                base_pipeline=base_pipeline_body,
-                candidate_pipeline=candidate_pipeline,
-                gate_report=gate_res.gate_report,
-                receipt=gate_res.receipt,
-                receipt_sha256=gate_res.receipt_sha256,
-                adapter_is_mock=adapter_is_mock,
-                rsigma_is_mock=gate_res.rsigma_is_mock,
-                reports_dir=self.config.reports_dir,
-            )
-            return self._finish_job(
-                job=job,
-                to_state="awaiting_review",
-                reason_code=None,
-                step="awaiting_review",
-                outcome="ok",
-                env_sha=env_sha,
-                bun_sha=bun_sha,
-                cas_digests=all_digests + [gate_res.receipt_sha256],
-                timings_ms=gate_timings,
-                metrics={
-                    "adapter_is_mock": adapter_is_mock,
-                    "rsigma_is_mock": gate_res.rsigma_is_mock,
-                    "overall_pass": True,
-                },
-                receipt_to_record=(gate_res.receipt_sha256, proposal_sha256),
-            )
-
-        return self._finish_job(
+        return self._persist_search_or_heldout_result(
             job=job,
-            to_state="gates_failed",
-            reason_code=ReasonCode.REDOS_RISK if gate_res.redos_timed_out else None,
-            step="gates_failed",
-            outcome="gates_failed",
+            gate_res=gate_res,
+            base_pipeline_body=base_pipeline_body,
+            candidate_pipeline=candidate_pipeline,
+            proposal_sha256=proposal_sha256,
             env_sha=env_sha,
             bun_sha=bun_sha,
+            model_sha=model_sha,
             cas_digests=all_digests,
+            tokens=None,
             timings_ms=gate_timings,
-            metrics={
-                "adapter_is_mock": adapter_is_mock,
-                "rsigma_is_mock": gate_res.rsigma_is_mock,
-                "overall_pass": False,
-            },
+            adapter_is_mock=adapter_is_mock,
         )
 
 

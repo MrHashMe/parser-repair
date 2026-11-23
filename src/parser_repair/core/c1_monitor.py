@@ -9,9 +9,11 @@ for low-volume message types (`<= 1%` batch share), and handles `no_input` and
 from __future__ import annotations
 
 import ipaddress
-import json
+import logging
+import math
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -21,6 +23,7 @@ from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.grok_mapping import flatten_leaf_fields, load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.schemas import (
     SchemaRegistry,
@@ -31,6 +34,12 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
+
+FILL_RATE_MIN_EVENTS: int = 20
+FILL_RATE_DROP_THRESHOLD: float = 0.05
+_FILL_RATE_EPSILON: float = 1e-12
 
 _ASA_FTD_RE: re.Pattern[str] = re.compile(r"%(ASA|FTD)-(\d+)-(\d+)")
 _FORTI_LOGID_RE: re.Pattern[str] = re.compile(r'\blogid="?(\d+)"?')
@@ -104,17 +113,6 @@ def _get_dotted(doc: dict[str, Any], path: str) -> tuple[bool, Any]:
     return True, cur
 
 
-def _flatten_leaf_fields(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, val in doc.items():
-        full = f"{prefix}.{key}" if prefix else key
-        if isinstance(val, dict) and val:
-            out.update(_flatten_leaf_fields(val, full))
-        else:
-            out[full] = val
-    return out
-
-
 def _strict_json_equal(actual: Any, expected: Any) -> bool:
     if type(actual) is not type(expected):
         return False
@@ -129,17 +127,49 @@ def _strict_json_equal(actual: Any, expected: Any) -> bool:
     return bool(actual == expected)
 
 
-def _load_env_sha256(config: WorkbenchConfig) -> str:
-    if config.env_lock_path.is_file():
-        try:
-            data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
-                    return val
-        except (OSError, ValueError):
-            pass
-    return ZERO_SHA256_PREFIXED
+def _resolve_baseline_fill_rates(
+    oracle: dict[str, Any] | None,
+    baseline_fill_rates: Mapping[str, float] | None,
+) -> dict[str, float]:
+    """Merge validated `[0.0, 1.0]` baseline field fill rates from oracle & explicit override."""
+    merged: dict[str, float] = {}
+    sources: list[Mapping[Any, Any]] = []
+    if isinstance(oracle, dict):
+        for key in ("expected_fill_rates", "baseline_fill_rates"):
+            raw = oracle.get(key)
+            if isinstance(raw, Mapping):
+                sources.append(raw)
+    if baseline_fill_rates is not None:
+        sources.append(baseline_fill_rates)
+
+    for src in sources:
+        for field_key, raw_rate in src.items():
+            if isinstance(raw_rate, bool) or not isinstance(raw_rate, (int, float)):
+                continue
+            rate = float(raw_rate)
+            if math.isfinite(rate) and 0.0 <= rate <= 1.0:
+                merged[str(field_key)] = rate
+    return merged
+
+
+def detect_fill_rate_drops(
+    field_present_counts: Mapping[str, int],
+    total_events: int,
+    baseline_fill_rates: Mapping[str, float],
+    *,
+    min_events: int = FILL_RATE_MIN_EVENTS,
+    min_drop: float = FILL_RATE_DROP_THRESHOLD,
+) -> dict[str, float]:
+    """Return `{field: drop_pp}` for fields dropping `>= min_drop` over `>= min_events` events."""
+    if total_events < min_events or not baseline_fill_rates:
+        return {}
+    drops: dict[str, float] = {}
+    for field_name, base_rate in baseline_fill_rates.items():
+        observed_rate = field_present_counts.get(field_name, 0) / total_events
+        drop = base_rate - observed_rate
+        if drop >= min_drop - _FILL_RATE_EPSILON:
+            drops[field_name] = round(drop, 6)
+    return drops
 
 
 def _resolve_fallback_base_sha256(
@@ -205,6 +235,7 @@ def _record_c1_run(
     failing_events_count: int,
     elapsed_ms: float,
     raised_by: str | None,
+    fill_rate_drop_alerts: int = 0,
 ) -> None:
     record_fields: dict[str, Any] = {
         "job_id": None,
@@ -213,7 +244,7 @@ def _record_c1_run(
         "step": "c1_scan",
         "commit_sha": config.resolve_commit_sha(),
         "bundle_sha256": ZERO_SHA256_PREFIXED,
-        "environment_sha256": _load_env_sha256(config),
+        "environment_sha256": load_env_sha256(config),
         "model_sha256": None,
         "method": None,
         "mode": "system",
@@ -229,6 +260,7 @@ def _record_c1_run(
             "total_events_seen": total_events_seen,
             "incidents_count": incidents_count,
             "failing_events_count": failing_events_count,
+            "fill_rate_drop_alerts": fill_rate_drop_alerts,
         },
     }
     with db.write_tx() as conn:
@@ -304,6 +336,7 @@ def scan_batch(
     schemas: SchemaRegistry,
     config: WorkbenchConfig,
     base_pipeline_override: dict[str, Any] | None = None,
+    baseline_fill_rates: Mapping[str, float] | None = None,
 ) -> ScanResult:
     """Scan a batch of raw events on `sandbox-es` and emit per-message-type DriftIncidents."""
     t0 = time.perf_counter()
@@ -339,7 +372,8 @@ def scan_batch(
             else es_read.get_pipeline("sandbox-es", pipeline_id)
         )
         sim_response = es_read.simulate("sandbox-es", pipeline_body, sim_docs, verbose=False)
-    except (WorkbenchError, OSError, RuntimeError, ValueError):
+    except (WorkbenchError, OSError, RuntimeError, ValueError) as exc:
+        logger.warning("C1 scan_batch ES simulate failed for stream=%s: %s", stream, exc)
         fallback_sha = _resolve_fallback_base_sha256(
             stream=stream,
             db=db,
@@ -395,6 +429,8 @@ def scan_batch(
                 str(k): v for k, v in raw_exp_map.items() if isinstance(v, dict)
             }
 
+    resolved_fill_rates = _resolve_baseline_fill_rates(oracle, baseline_fill_rates)
+
     groups: dict[str, dict[str, Any]] = {}
     for ev, sim_entry in zip(events, sim_results, strict=True):
         raw_msg = str(ev.get("message", ""))
@@ -415,15 +451,20 @@ def scan_batch(
                 "total_events_seen": 0,
                 "failing_event_ids": [],
                 "_seen_failing": set(),
+                "_seen_oracle_free": set(),
+                "field_present_counts": {},
+                "field_missing_eids": {},
             },
         )
         grp["raw_prefixes"].add(raw_prefix)
         grp["total_events_seen"] += 1
 
         event_failed = False
-        if isinstance(sim_entry, dict) and "error" in sim_entry:
+        if isinstance(sim_entry, dict) and sim_entry.get("error") is not None:
             grp["parse_error_count"] += 1
             event_failed = True
+            for tracked_field in resolved_fill_rates:
+                grp["field_missing_eids"].setdefault(tracked_field, []).append(event_id)
         else:
             output = (
                 sim_entry.get("doc", {}).get("_source", {})
@@ -432,6 +473,15 @@ def scan_batch(
             )
             if not isinstance(output, dict):
                 output = {}
+
+            for tracked_field in resolved_fill_rates:
+                found_tf, val_tf = _get_dotted(output, tracked_field)
+                if found_tf and val_tf is not None:
+                    grp["field_present_counts"][tracked_field] = (
+                        grp["field_present_counts"].get(tracked_field, 0) + 1
+                    )
+                else:
+                    grp["field_missing_eids"].setdefault(tracked_field, []).append(event_id)
 
             missing_crit = False
             if critical_fields:
@@ -456,8 +506,8 @@ def scan_batch(
             if exp_doc is None and isinstance(ev.get("expected"), dict):
                 exp_doc = ev["expected"]
             if exp_doc is not None:
-                exp_flat = _flatten_leaf_fields(exp_doc)
-                act_flat = _flatten_leaf_fields(output)
+                exp_flat = flatten_leaf_fields(exp_doc)
+                act_flat = flatten_leaf_fields(output)
                 for field_key, exp_val in exp_flat.items():
                     if field_key not in act_flat:
                         if not missing_crit:
@@ -486,11 +536,39 @@ def scan_batch(
 
             if oracle_free_bad or oracle_value_mismatch:
                 grp["oracle_free_violation_count"] += 1
+                grp["_seen_oracle_free"].add(event_id)
                 event_failed = True
 
         if event_failed and event_id not in grp["_seen_failing"]:
             grp["_seen_failing"].add(event_id)
             grp["failing_event_ids"].append(event_id)
+
+    # Batch fill-rate drop rule (PROPOSAL_FIXED.md:358): >= 20 events and >= 5 pp fill drop
+    fill_rate_drop_alerts = 0
+    for norm_id, grp in groups.items():
+        drops = detect_fill_rate_drops(
+            grp["field_present_counts"],
+            int(grp["total_events_seen"]),
+            resolved_fill_rates,
+        )
+        if not drops:
+            continue
+        fill_rate_drop_alerts += len(drops)
+        logger.warning(
+            "C1 fill-rate drop detected on stream=%s msg_id=%s events=%d fields=%s",
+            stream,
+            norm_id,
+            grp["total_events_seen"],
+            sorted(drops.keys()),
+        )
+        for field_name in sorted(drops.keys()):
+            for eid in grp["field_missing_eids"].get(field_name, []):
+                if eid not in grp["_seen_failing"]:
+                    grp["_seen_failing"].add(eid)
+                    grp["failing_event_ids"].append(eid)
+                if eid not in grp["_seen_oracle_free"]:
+                    grp["_seen_oracle_free"].add(eid)
+                    grp["oracle_free_violation_count"] += 1
 
     incidents: list[dict[str, Any]] = []
     incident_digests: list[str] = []
@@ -538,6 +616,7 @@ def scan_batch(
         failing_events_count=sum(len(inc["failing_event_ids"]) for inc in incidents),
         elapsed_ms=elapsed_ms,
         raised_by="C1 Monitor" if incidents else None,
+        fill_rate_drop_alerts=fill_rate_drop_alerts,
     )
 
     return ScanResult(
@@ -549,8 +628,11 @@ def scan_batch(
 
 
 __all__ = [
+    "FILL_RATE_DROP_THRESHOLD",
+    "FILL_RATE_MIN_EVENTS",
     "ScanResult",
     "compute_case_id",
+    "detect_fill_rate_drops",
     "normalize_message_id",
     "scan_batch",
 ]

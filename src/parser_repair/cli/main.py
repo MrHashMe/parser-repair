@@ -7,7 +7,8 @@ Supports all 21 operational subcommands (`status`, `scan`, `submit`, `jobs`, `jo
 
 Dual execution mode:
 - If `WORKBENCH_API_URL` is set, dispatches authenticated loopback HTTP calls with
-  owner-only bearer token (`timeout=10.0`).
+  owner-only bearer token (configurable `--http-timeout` / `WORKBENCH_HTTP_TIMEOUT_S`,
+  default `30.0s`, automatically raised to `>= 930.0s` for `--run` synchronous calls).
 - If `WORKBENCH_API_URL` is unset, executes directly against `core/` + SQLite WAL
   with zero listening ports.
 """
@@ -15,58 +16,52 @@ Dual execution mode:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import http.client
 import json
+import logging
 import math
-import re
-import shutil
+import os
 import ssl
 import sys
-import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 
 from parser_repair import PACKAGE_VERSION
 from parser_repair.adapters.base import ESAdapter, LLMAdapter
-from parser_repair.adapters.es_docker import DockerESAdapter
-from parser_repair.adapters.es_mock import MockESAdapter
-from parser_repair.adapters.llm_http import HttpLLMAdapter
-from parser_repair.adapters.llm_mock import MockLLMAdapter
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core import (
     backup,
     c1_monitor,
     c2_store,
-    c6_c7_gates,
     c8_report,
     c9_release,
+    control_plane,
     evidence_export,
     reconcile,
     startup_check,
 )
 from parser_repair.core.cas import CASStore
-from parser_repair.core.db import Database, JobRow
+from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
-from parser_repair.core.platform_io import check_secret_file_permissions
 from parser_repair.core.rsigma_runner import RSigmaRunner
-from parser_repair.core.schemas import (
-    SchemaRegistry,
-    canonical_json_bytes,
-    sha256_hex,
-    sha256_prefixed,
-    strip_es_pipeline_timestamps,
-)
+from parser_repair.core.schemas import SchemaRegistry
 from parser_repair.core.worker import RepairWorker
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _EXIT_OK = 0
 _EXIT_RUNTIME = 1
 _EXIT_REFUSAL = 2
 MAX_API_RESP_BYTES: int = 4 * 1024 * 1024  # 4 MiB cap on loopback API responses
-MAX_MANUAL_PATCH_BYTES: int = 65_536
-_HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
+MAX_MANUAL_PATCH_BYTES: int = control_plane.MAX_MANUAL_PATCH_BYTES
+DEFAULT_HTTP_TIMEOUT_S: float = 30.0
+SYNC_RUN_MIN_HTTP_TIMEOUT_S: float = 930.0
+
+_build_local_adapters = control_plane.build_local_adapters
 
 _CONFLICT_OR_REFUSAL_CODES: frozenset[ReasonCode] = frozenset(
     {
@@ -124,6 +119,75 @@ def _validate_path_id(value: str, label: str) -> str:
             http_status=422,
         )
     return value
+
+
+def _resolve_http_timeout(cli_timeout: float | None, *, sync_run: bool = False) -> float:
+    """Resolve effective loopback HTTP timeout from `--http-timeout` or `WORKBENCH_HTTP_TIMEOUT_S`."""
+    if cli_timeout is not None:
+        base = float(cli_timeout)
+    else:
+        raw_env = os.getenv("WORKBENCH_HTTP_TIMEOUT_S", "").strip()
+        if raw_env:
+            try:
+                base = float(raw_env)
+            except ValueError as exc:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "WORKBENCH_HTTP_TIMEOUT_S must be a finite positive number",
+                    http_status=422,
+                ) from exc
+        else:
+            base = DEFAULT_HTTP_TIMEOUT_S
+    if not math.isfinite(base) or base <= 0.0:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "http_timeout must be a finite positive number",
+            http_status=422,
+        )
+    return max(base, SYNC_RUN_MIN_HTTP_TIMEOUT_S) if sync_run else base
+
+
+def _read_manual_patch_bytes(path: Path) -> bytes:
+    """Read raw manual patch bytes with pre-read 64 KiB cap and basename-only errors."""
+    if not path.is_file():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Manual patch file not found: {path.name}",
+            http_status=422,
+        )
+    try:
+        if path.stat().st_size > MAX_MANUAL_PATCH_BYTES:
+            raise WorkbenchError(
+                ReasonCode.OVERSIZE,
+                f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
+                http_status=422,
+            )
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Manual patch file unreadable: {path.name}",
+            http_status=422,
+        ) from exc
+    if len(raw) > MAX_MANUAL_PATCH_BYTES:
+        raise WorkbenchError(
+            ReasonCode.OVERSIZE,
+            f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
+            http_status=422,
+        )
+    return raw
+
+
+def _decode_manual_patch_utf8(raw_bytes: bytes, filename: str) -> str:
+    """Strictly decode manual patch bytes as UTF-8 without replacement corruption."""
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WorkbenchError(
+            ReasonCode.NOT_JSON,
+            f"Manual patch file is not valid UTF-8: {filename}",
+            http_status=422,
+        ) from exc
 
 
 def _extract_delete_manifest_items(manifest: Any) -> list[dict[str, str]]:
@@ -213,12 +277,68 @@ def _load_json_file(path: Path, label: str) -> Any:
         ) from exc
 
 
-def _percentile(values: list[float], pct: float) -> float | None:
-    if not values:
+def _parse_streams_map(raw: str | None) -> dict[str, str] | None:
+    """Parse optional `--streams-map` inline JSON object or JSON file path."""
+    if raw is None:
         return None
-    ordered = sorted(values)
-    idx = max(0, min(len(ordered) - 1, math.ceil((pct / 100.0) * len(ordered)) - 1))
-    return round(ordered[idx], 3)
+    stripped = raw.strip()
+    if not stripped:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "streams_map must be a non-empty JSON object or file path",
+            http_status=422,
+        )
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError as exc:
+            raise WorkbenchError(
+                ReasonCode.NOT_JSON,
+                "Invalid JSON in --streams-map",
+                http_status=422,
+            ) from exc
+    else:
+        parsed = _load_json_file(Path(stripped), "streams map")
+    if not isinstance(parsed, dict) or not parsed:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "streams_map must be a non-empty JSON object mapping stream -> pipeline_id",
+            http_status=422,
+        )
+    out: dict[str, str] = {}
+    for k, v in parsed.items():
+        if not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip():
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "streams_map keys and values must be non-empty strings",
+                http_status=422,
+            )
+        out[k] = v
+    return out
+
+
+def _load_scan_inputs(
+    args: argparse.Namespace,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, Any] | None,
+    list[dict[str, Any]] | None,
+    dict[str, Any] | None,
+]:
+    events = _load_jsonl_file(Path(args.events))
+    oracle = _load_json_file(Path(args.oracle), "oracle") if args.oracle else None
+    old_events = _load_jsonl_file(Path(args.old_events)) if args.old_events else None
+    index_mapping: dict[str, Any] | None = None
+    if args.index_mapping:
+        loaded_map = _load_json_file(Path(args.index_mapping), "index mapping")
+        if not isinstance(loaded_map, dict):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "index mapping file must contain a JSON object",
+                http_status=422,
+            )
+        index_mapping = loaded_map
+    return (events, oracle, old_events, index_mapping)
 
 
 def _api_request(
@@ -227,6 +347,8 @@ def _api_request(
     path: str,
     body: dict[str, Any] | None = None,
     query: dict[str, Any] | None = None,
+    *,
+    timeout_s: float = DEFAULT_HTTP_TIMEOUT_S,
 ) -> tuple[int, dict[str, Any]]:
     if config.api_url is None:
         raise WorkbenchError(
@@ -234,21 +356,7 @@ def _api_request(
             "WORKBENCH_API_URL is not configured",
             http_status=503,
         )
-    check_secret_file_permissions(config.api_token_file)
-    try:
-        token = config.api_token_file.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise WorkbenchError(
-            ReasonCode.DEPENDENCY_ERROR,
-            "API bearer token file is invalid or unreadable",
-            http_status=503,
-        ) from exc
-    if not token:
-        raise WorkbenchError(
-            ReasonCode.DEPENDENCY_ERROR,
-            "API bearer token file is empty",
-            http_status=503,
-        )
+    token = control_plane.load_api_bearer_token(config)
 
     parsed = urlparse(config.api_url)
     host = parsed.hostname or "127.0.0.1"
@@ -275,11 +383,11 @@ def _api_request(
         conn = http.client.HTTPSConnection(
             host,
             port,
-            timeout=10.0,
+            timeout=timeout_s,
             context=ssl.create_default_context(),
         )
     else:
-        conn = http.client.HTTPConnection(host, port, timeout=10.0)
+        conn = http.client.HTTPConnection(host, port, timeout=timeout_s)
 
     try:
         conn.request(method, full_path, body=raw_body, headers=headers)
@@ -330,38 +438,6 @@ def _api_request(
     return (status, data)
 
 
-def _build_local_adapters(config: WorkbenchConfig) -> tuple[ESAdapter, LLMAdapter]:
-    if config.adapter_mode == "live":
-        es: ESAdapter = DockerESAdapter(
-            eval_container=config.eval_es_container,
-            sandbox_container=config.sandbox_es_container,
-            ca_cert_path=config.es_ca_cert_path,
-        )
-        llm: LLMAdapter = HttpLLMAdapter(
-            base_url=config.llm_base_url,
-            api_key_file=config.llm_api_key_file,
-        )
-        return (es, llm)
-
-    initial_pipelines: dict[str, dict[str, Any]] = {}
-    index_mappings: dict[str, dict[str, Any]] = {}
-    fixtures_dir = config.configs_dir / "fixtures"
-    base_pipe_path = fixtures_dir / "asa_base_pipeline.json"
-    if base_pipe_path.is_file():
-        initial_pipelines["logs-cisco_asa.log-default"] = json.loads(
-            base_pipe_path.read_text(encoding="utf-8")
-        )
-    mapping_path = fixtures_dir / "asa_index_mapping.json"
-    if mapping_path.is_file():
-        index_mappings["logs-cisco_asa.log-default"] = json.loads(
-            mapping_path.read_text(encoding="utf-8")
-        )
-    return (
-        MockESAdapter(initial_pipelines=initial_pipelines, index_mappings=index_mappings),
-        MockLLMAdapter(scenario="valid_asa_patch"),
-    )
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Build the complete CLI argument parser covering all 21 subcommands."""
     common = argparse.ArgumentParser(add_help=False)
@@ -378,6 +454,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=argparse.SUPPRESS,
         help="Override runtime var/ directory path.",
+    )
+    common.add_argument(
+        "--http-timeout",
+        dest="http_timeout",
+        type=float,
+        default=argparse.SUPPRESS,
+        help="Loopback API HTTP timeout in seconds (default 30.0 or WORKBENCH_HTTP_TIMEOUT_S).",
     )
 
     parser = argparse.ArgumentParser(
@@ -402,6 +485,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Override runtime var/ directory path.",
+    )
+    parser.add_argument(
+        "--http-timeout",
+        dest="http_timeout",
+        type=float,
+        default=None,
+        help="Loopback API HTTP timeout in seconds (default 30.0 or WORKBENCH_HTTP_TIMEOUT_S).",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -432,7 +522,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--sigma-rules",
         default=None,
         dest="sigma_rules_path",
-        help="Optional path to Sigma rules YAML file.",
+        help="Optional path to Sigma rules YAML file inside configs/.",
     )
 
     # 3. submit
@@ -468,9 +558,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_re = sub.add_parser(
         "re-attempt",
         parents=[common],
-        help="Void latest receipt and execute attempt k+1.",
+        help="Void latest receipt and queue or execute attempt k+1.",
     )
     p_re.add_argument("job_id")
+    p_re.add_argument("--reason", default=None, help="Optional reason for re-attempt.")
+    p_re.add_argument(
+        "--run",
+        action="store_true",
+        help="Execute attempt k+1 immediately instead of queueing.",
+    )
 
     # 7. approve
     p_app = sub.add_parser("approve", parents=[common], help="Approve a passing receipt.")
@@ -536,6 +632,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ack.add_argument("--pipeline", required=True, dest="pipeline_id")
     p_ack.add_argument("--operator", required=True)
     p_ack.add_argument("--reason", required=True)
+    p_ack.add_argument(
+        "--streams-map",
+        default=None,
+        dest="streams_map",
+        help="Optional JSON object or JSON file mapping active streams to pipeline IDs.",
+    )
 
     # 14. oracle
     p_ora = sub.add_parser("oracle", parents=[common], help="Update a case oracle.")
@@ -612,28 +714,19 @@ def _dispatch_via_api(
     as_json: bool,
 ) -> int:
     cmd = str(args.command)
+    cli_timeout = getattr(args, "http_timeout", None)
+    base_timeout = _resolve_http_timeout(cli_timeout, sync_run=False)
+
     if cmd == "status":
-        _, data = _api_request(config, "GET", "/v1/status")
+        _, data = _api_request(config, "GET", "/v1/status", timeout_s=base_timeout)
         if args.metrics:
-            _, mdata = _api_request(config, "GET", "/v1/metrics")
+            _, mdata = _api_request(config, "GET", "/v1/metrics", timeout_s=base_timeout)
             data["metrics"] = mdata
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "scan":
-        events = _load_jsonl_file(Path(args.events))
-        oracle = _load_json_file(Path(args.oracle), "oracle") if args.oracle else None
-        old_events = _load_jsonl_file(Path(args.old_events)) if args.old_events else None
-        index_mapping: dict[str, Any] | None = None
-        if args.index_mapping:
-            loaded_map = _load_json_file(Path(args.index_mapping), "index mapping")
-            if not isinstance(loaded_map, dict):
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "index mapping file must contain a JSON object",
-                    http_status=422,
-                )
-            index_mapping = loaded_map
+        events, oracle, old_events, index_mapping = _load_scan_inputs(args)
         scan_body: dict[str, Any] = {
             "stream": args.stream,
             "pipeline_id": args.pipeline,
@@ -651,6 +744,7 @@ def _dispatch_via_api(
             "POST",
             "/v1/scan",
             body=scan_body,
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         if data.get("reason_code") == ReasonCode.NO_INPUT.value:
@@ -663,20 +757,9 @@ def _dispatch_via_api(
         manual_payload: str | None = None
         if args.manual_file:
             manual_path = Path(args.manual_file)
-            if not manual_path.is_file():
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    f"Manual patch file not found: {manual_path.name}",
-                    http_status=422,
-                )
-            try:
-                manual_payload = manual_path.read_bytes().decode("utf-8", errors="replace")
-            except OSError as exc:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    f"Manual patch file unreadable: {manual_path.name}",
-                    http_status=422,
-                ) from exc
+            raw_bytes = _read_manual_patch_bytes(manual_path)
+            manual_payload = _decode_manual_patch_utf8(raw_bytes, manual_path.name)
+        req_timeout = _resolve_http_timeout(cli_timeout, sync_run=bool(args.run))
         _, data = _api_request(
             config,
             "POST",
@@ -689,6 +772,7 @@ def _dispatch_via_api(
                 "manual_patch_json": manual_payload,
                 "run_immediately": bool(args.run),
             },
+            timeout_s=req_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -705,23 +789,35 @@ def _dispatch_via_api(
                 "limit": args.limit,
                 "offset": args.offset,
             },
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "job":
         jid = _validate_path_id(args.job_id, "job_id")
-        _, data = _api_request(config, "GET", f"/v1/jobs/{quote(jid, safe='')}")
+        _, data = _api_request(
+            config,
+            "GET",
+            f"/v1/jobs/{quote(jid, safe='')}",
+            timeout_s=base_timeout,
+        )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "re-attempt":
         jid = _validate_path_id(args.job_id, "job_id")
+        run_now = bool(args.run)
+        req_timeout = _resolve_http_timeout(cli_timeout, sync_run=run_now)
+        re_body: dict[str, Any] = {"run_immediately": run_now}
+        if args.reason is not None:
+            re_body["reason"] = args.reason
         _, data = _api_request(
             config,
             "POST",
             f"/v1/jobs/{quote(jid, safe='')}/re-attempt",
-            body={},
+            body=re_body,
+            timeout_s=req_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -733,6 +829,7 @@ def _dispatch_via_api(
             "POST",
             f"/v1/jobs/{quote(jid, safe='')}/approve",
             body={"receipt_sha256": args.receipt_sha256, "approver": args.approver},
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -750,6 +847,7 @@ def _dispatch_via_api(
                 "git_commit": args.git_commit,
                 "approver": args.approver,
             },
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -761,6 +859,7 @@ def _dispatch_via_api(
             "POST",
             f"/v1/jobs/{quote(jid, safe='')}/reject",
             body={"operator": args.operator, "reason": args.reason},
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -772,6 +871,7 @@ def _dispatch_via_api(
             "POST",
             f"/v1/jobs/{quote(jid, safe='')}/activate",
             body={"pipeline_id": args.pipeline_id},
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -787,6 +887,7 @@ def _dispatch_via_api(
                 "reason_code": args.reason,
                 "operator": args.operator,
             },
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -801,21 +902,27 @@ def _dispatch_via_api(
                 "revoked_by": args.revoked_by,
                 "reason": args.reason,
             },
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "ack":
+        streams_map = _parse_streams_map(args.streams_map)
+        ack_body: dict[str, Any] = {
+            "stream": args.stream,
+            "pipeline_id": args.pipeline_id,
+            "reason": args.reason,
+            "operator": args.operator,
+        }
+        if streams_map is not None:
+            ack_body["streams_to_pipelines"] = streams_map
         _, data = _api_request(
             config,
             "POST",
             "/v1/ack",
-            body={
-                "stream": args.stream,
-                "pipeline_id": args.pipeline_id,
-                "reason": args.reason,
-                "operator": args.operator,
-            },
+            body=ack_body,
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -828,6 +935,7 @@ def _dispatch_via_api(
             "POST",
             "/v1/oracle",
             body={"case_id": case_id, "oracle": oracle_data},
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -838,6 +946,7 @@ def _dispatch_via_api(
             "POST",
             "/v1/reconcile",
             body={"stream": args.stream, "pipeline_id": args.pipeline_id},
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK if data.get("ok") else _EXIT_REFUSAL
@@ -851,6 +960,7 @@ def _dispatch_via_api(
                 "target_dir": args.target_dir,
                 "simulate_failure": bool(args.simulate_failure),
             },
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK if data.get("ok") else _EXIT_RUNTIME
@@ -868,6 +978,7 @@ def _dispatch_via_api(
                 "reason": args.reason,
                 "target_items": items,
             },
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -881,6 +992,7 @@ def _dispatch_via_api(
             f"/v1/jobs/{quote(jid, safe='')}/export-evidence",
             body={},
             query=query,
+            timeout_s=base_timeout,
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -890,270 +1002,6 @@ def _dispatch_via_api(
         f"Unsupported API subcommand: {cmd}",
         http_status=400,
     )
-
-
-def _build_direct_job_detail(
-    job: JobRow,
-    db: Database,
-    outbox: OutboxWriter,
-    config: WorkbenchConfig,
-) -> dict[str, Any]:
-    """Build a dict matching FastAPI `JobDetailResponse` key-for-key for Direct/API parity."""
-    attempts_used = db.count_job_attempts(job.job_id)
-    latest_receipt = db.get_latest_receipt_for_job(job.job_id)
-    approval = db.get_approval_for_job(job.job_id)
-    report_available = (config.reports_dir / f"{job.job_id}.html").is_file()
-    timings: dict[str, float | None] | None = None
-    for rec in reversed(outbox.iter_records()):
-        if rec.get("job_id") == job.job_id and isinstance(rec.get("timings_ms"), dict):
-            timings = dict(rec["timings_ms"])
-            break
-    return {
-        "job_id": job.job_id,
-        "stream": job.stream,
-        "case_id": job.case_id,
-        "method": job.method,
-        "mode": job.mode,
-        "state": job.state,
-        "reason_code": job.reason_code,
-        "queued_at": job.queued_at,
-        "attempts_used": attempts_used,
-        "latest_receipt_sha256": (
-            str(latest_receipt["receipt_sha256"]) if latest_receipt is not None else None
-        ),
-        "approval_sha256": (str(approval["approval_sha256"]) if approval is not None else None),
-        "report_available": report_available,
-        "timings_ms": timings,
-    }
-
-
-def _materialize_scan_case_bundles(
-    *,
-    scan_result: c1_monitor.ScanResult,
-    stream: str,
-    pipeline_id: str,
-    events: list[dict[str, Any]],
-    oracle: dict[str, Any] | None,
-    old_events: list[dict[str, Any]] | None,
-    index_mapping: dict[str, Any] | None,
-    sigma_rules_path: str | None,
-    es_adapter: ESAdapter,
-    es_read: ESReadClient,
-    cas: CASStore,
-    config: WorkbenchConfig,
-) -> None:
-    """Persist a `CaseBundle` for each detected drift incident so `submit`/`oracle` work immediately."""
-    if scan_result.reason_code is not None or not scan_result.incidents:
-        return
-
-    try:
-        base_pipeline_body = es_read.get_pipeline("sandbox-es", pipeline_id)
-    except WorkbenchError:
-        return
-
-    indexed_events: list[tuple[str, dict[str, Any]]] = []
-    for ev in events:
-        raw_msg = str(ev.get("message", ""))
-        raw_eid = str(ev.get("event_id", ""))
-        eid = (
-            raw_eid
-            if _HEX64_RE.fullmatch(raw_eid) is not None
-            else sha256_hex(raw_msg.encode("utf-8"))
-        )
-        indexed_events.append((eid, ev))
-
-    all_failing_ids: set[str] = {
-        str(eid)
-        for inc in scan_result.incidents
-        for eid in inc.get("failing_event_ids", [])
-        if isinstance(eid, str)
-    }
-    batch_passing = [ev for eid, ev in indexed_events if eid not in all_failing_ids]
-
-    resolved_oracle: dict[str, Any] = dict(oracle) if isinstance(oracle, dict) else {}
-    raw_exp_map = resolved_oracle.get("expected_by_event_id")
-    exp_by_id: dict[str, dict[str, Any]] = (
-        {str(k): v for k, v in raw_exp_map.items() if isinstance(v, dict)}
-        if isinstance(raw_exp_map, dict)
-        else {}
-    )
-
-    resolved_old_events: list[dict[str, Any]]
-    if old_events is not None:
-        resolved_old_events = [dict(ev) for ev in old_events]
-    elif batch_passing:
-        resolved_old_events = []
-        need_sim: list[tuple[int, dict[str, Any]]] = []
-        for ev in batch_passing:
-            cloned = dict(ev)
-            raw_msg = str(cloned.get("message", ""))
-            raw_eid = str(cloned.get("event_id", ""))
-            eid = (
-                raw_eid
-                if _HEX64_RE.fullmatch(raw_eid) is not None
-                else sha256_hex(raw_msg.encode("utf-8"))
-            )
-            if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
-                need_sim.append((len(resolved_old_events), cloned))
-            resolved_old_events.append(cloned)
-        if need_sim:
-            try:
-                sim_resp = es_read.simulate(
-                    "sandbox-es",
-                    base_pipeline_body,
-                    [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
-                    verbose=False,
-                )
-                sim_docs = sim_resp.get("docs", [])
-                if isinstance(sim_docs, list):
-                    for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
-                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
-                            src = sim_entry.get("doc", {}).get("_source")
-                            if isinstance(src, dict):
-                                resolved_old_events[pos]["expected"] = src
-            except WorkbenchError:
-                pass
-    else:
-        resolved_old_events = []
-        oracle_legacy_candidates: list[tuple[str, str, str, dict[str, Any]]] = []
-        for eid, exp_doc in exp_by_id.items():
-            if eid in all_failing_ids:
-                continue
-            msg = exp_doc.get("message")
-            if not isinstance(msg, str) or not msg:
-                continue
-            obs = exp_doc.get("observer")
-            device = (
-                str(obs.get("hostname"))
-                if isinstance(obs, dict) and obs.get("hostname")
-                else "legacy-device"
-            )
-            oracle_legacy_candidates.append((eid, device, msg, exp_doc))
-
-        if oracle_legacy_candidates:
-            try:
-                sim_resp = es_read.simulate(
-                    "sandbox-es",
-                    base_pipeline_body,
-                    [{"_source": {"message": msg}} for _, _, msg, _ in oracle_legacy_candidates],
-                    verbose=False,
-                )
-                sim_docs = sim_resp.get("docs", [])
-                if isinstance(sim_docs, list):
-                    for (eid, device, msg, exp_doc), sim_entry in zip(
-                        oracle_legacy_candidates, sim_docs, strict=False
-                    ):
-                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
-                            src = sim_entry.get("doc", {}).get("_source")
-                            if isinstance(src, dict) and canonical_json_bytes(
-                                src
-                            ) == canonical_json_bytes(exp_doc):
-                                resolved_old_events.append(
-                                    {
-                                        "event_id": eid,
-                                        "device": device,
-                                        "message": msg,
-                                        "expected": exp_doc,
-                                    }
-                                )
-            except WorkbenchError:
-                pass
-
-        if not resolved_old_events and pipeline_id == "logs-cisco_asa.log-default":
-            old_fixture = config.configs_dir / "fixtures" / "asa_events_old.jsonl"
-            if old_fixture.is_file():
-                try:
-                    fixture_events = [
-                        json.loads(line)
-                        for line in old_fixture.read_text(encoding="utf-8").splitlines()
-                        if line.strip()
-                    ]
-                    sim_resp = es_read.simulate(
-                        "sandbox-es",
-                        base_pipeline_body,
-                        [
-                            {"_source": {"message": str(ev.get("message", ""))}}
-                            for ev in fixture_events
-                            if isinstance(ev, dict)
-                        ],
-                        verbose=False,
-                    )
-                    sim_docs = sim_resp.get("docs", [])
-                    if isinstance(sim_docs, list):
-                        for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
-                            if (
-                                isinstance(ev, dict)
-                                and isinstance(sim_entry, dict)
-                                and "error" not in sim_entry
-                            ):
-                                src = sim_entry.get("doc", {}).get("_source")
-                                if isinstance(src, dict):
-                                    ev_copy = dict(ev)
-                                    ev_copy.setdefault("expected", src)
-                                    resolved_old_events.append(ev_copy)
-                except (OSError, ValueError, WorkbenchError):
-                    pass
-
-    resolved_mapping: dict[str, Any]
-    if index_mapping is not None:
-        resolved_mapping = dict(index_mapping)
-    else:
-        resolved_mapping = {}
-        getter = getattr(es_adapter, "get_index_mapping", None)
-        if callable(getter):
-            try:
-                cand_map = getter(pipeline_id)
-                if isinstance(cand_map, dict) and cand_map:
-                    resolved_mapping = cand_map
-            except Exception:  # noqa: BLE001
-                resolved_mapping = {}
-        if not resolved_mapping and pipeline_id == "logs-cisco_asa.log-default":
-            map_path = config.configs_dir / "fixtures" / "asa_index_mapping.json"
-            if map_path.is_file():
-                try:
-                    loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded_map, dict):
-                        resolved_mapping = loaded_map
-                except (OSError, ValueError):
-                    pass
-
-    resolved_sigma: str
-    if sigma_rules_path is not None:
-        resolved_sigma = sigma_rules_path
-    elif (stream == "cisco-asa" or "cisco_asa" in pipeline_id) and (
-        config.configs_dir / "fixtures" / "sigma_rules_asa.yml"
-    ).is_file():
-        resolved_sigma = "configs/fixtures/sigma_rules_asa.yml"
-    else:
-        resolved_sigma = ""
-
-    for incident, inc_digest in zip(
-        scan_result.incidents,
-        scan_result.incident_digests,
-        strict=True,
-    ):
-        inc_case_id = incident.get("case_id")
-        if not isinstance(inc_case_id, str) or not inc_case_id:
-            continue
-        inc_fail_ids = {str(x) for x in incident.get("failing_event_ids", [])}
-        inc_failing = [ev for eid, ev in indexed_events if eid in inc_fail_ids]
-        if not inc_failing:
-            continue
-        c2_store.create_case_bundle(
-            case_id=inc_case_id,
-            stream=stream,
-            base_pipeline=pipeline_id,
-            base_pipeline_body=base_pipeline_body,
-            incident_sha256=inc_digest,
-            failing_events=inc_failing,
-            passing_events=batch_passing,
-            old_events=resolved_old_events,
-            oracle=resolved_oracle,
-            index_mapping=resolved_mapping,
-            sigma_rules_path=resolved_sigma,
-            config=config,
-            cas=cas,
-        )
 
 
 def _dispatch_direct(
@@ -1167,26 +1015,12 @@ def _dispatch_direct(
 ) -> int:
     cmd = str(args.command)
     if cmd == "serve":
-        import os
-
         import uvicorn  # Lazy import so non-serve CLI stays lean
 
-        serve_cfg = WorkbenchConfig(
-            project_root=config.project_root,
-            specs_dir=config.specs_dir,
-            configs_dir=config.configs_dir,
-            var_dir=config.var_dir,
-            adapter_mode=config.adapter_mode,
+        serve_cfg = dataclasses.replace(
+            config,
             bind_host=str(args.host),
             bind_port=int(args.port),
-            api_token_file=config.api_token_file,
-            llm_base_url=config.llm_base_url,
-            llm_api_key_file=config.llm_api_key_file,
-            llm_model_profile=config.llm_model_profile,
-            eval_es_container=config.eval_es_container,
-            sandbox_es_container=config.sandbox_es_container,
-            global_seed=config.global_seed,
-            rsigma_bin=config.rsigma_bin,
         )
         os.environ["WORKBENCH_PROJECT_ROOT"] = str(serve_cfg.project_root)
         os.environ["WORKBENCH_VAR_DIR"] = str(serve_cfg.var_dir)
@@ -1234,70 +1068,22 @@ def _dispatch_direct(
     )
 
     if cmd == "status":
-        alarm_state = outbox.get_system_alarm_state()
-        head_seq, _ = db.get_chain_head()
-        queue_depth = db.count_jobs(status="queued")
-        running = db.list_jobs(state="running", limit=10)
-        payload: dict[str, Any] = {
-            "adapter_mode": "mock" if (es_read.meta.is_mock or resolved_llm.meta.is_mock) else "live",
-            "rsigma_mode": "live" if shutil.which(config.rsigma_bin) is not None else "mock",
-            "refuse_run": alarm_state.refuse_run,
-            "open_alarms": alarm_state.open_alarms,
-            "queue_depth": queue_depth,
-            "running_job_id": running[0].job_id if running else None,
-            "active_streams": db.list_active_streams(),
-            "chain_head_seq": head_seq,
-        }
+        status_dict, metrics_dict = control_plane.compute_status_and_metrics(
+            db,
+            outbox,
+            config,
+            es_read=es_read,
+            llm=resolved_llm,
+            include_metrics=bool(args.metrics),
+        )
         if args.metrics:
-            records = outbox.iter_records()
-            jobs = db.list_jobs(limit=10000)
-            by_state: dict[str, int] = {}
-            for j in jobs:
-                by_state[j.state] = by_state.get(j.state, 0) + 1
-            ttfts: list[float] = []
-            itls: list[float] = []
-            gate_total = 0
-            gate_passed = 0
-            for r in records:
-                rmetrics = r.get("metrics")
-                if isinstance(rmetrics, dict):
-                    t_val = rmetrics.get("ttft_ms")
-                    if isinstance(t_val, (int, float)) and not isinstance(t_val, bool):
-                        ttfts.append(float(t_val))
-                    i_val = rmetrics.get("itl_ms")
-                    if isinstance(i_val, (int, float)) and not isinstance(i_val, bool):
-                        itls.append(float(i_val))
-                    op_val = rmetrics.get("overall_pass")
-                    if isinstance(op_val, bool):
-                        gate_total += 1
-                        if op_val:
-                            gate_passed += 1
-            payload["metrics"] = {
-                "total_records": len(records),
-                "jobs_by_state": by_state,
-                "ttft_ms_p50": _percentile(ttfts, 50.0),
-                "ttft_ms_p95": _percentile(ttfts, 95.0),
-                "itl_ms_p50": _percentile(itls, 50.0),
-                "itl_ms_p95": _percentile(itls, 95.0),
-                "gate_pass_rate": round(gate_passed / gate_total, 4) if gate_total > 0 else None,
-            }
-        _emit(payload, as_json=as_json)
+            status_dict["metrics"] = metrics_dict
+        _emit(status_dict, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "scan":
-        events = _load_jsonl_file(Path(args.events))
-        oracle = _load_json_file(Path(args.oracle), "oracle") if args.oracle else None
-        old_events = _load_jsonl_file(Path(args.old_events)) if args.old_events else None
-        index_mapping: dict[str, Any] | None = None
-        if args.index_mapping:
-            loaded_map = _load_json_file(Path(args.index_mapping), "index mapping")
-            if not isinstance(loaded_map, dict):
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "index mapping file must contain a JSON object",
-                    http_status=422,
-                )
-            index_mapping = loaded_map
+        control_plane.resolve_sigma_rules_path(config, args.sigma_rules_path)
+        events, oracle, old_events, index_mapping = _load_scan_inputs(args)
         res = c1_monitor.scan_batch(
             stream=args.stream,
             pipeline_id=args.pipeline,
@@ -1310,7 +1096,7 @@ def _dispatch_direct(
             schemas=schemas,
             config=config,
         )
-        _materialize_scan_case_bundles(
+        control_plane.materialize_scan_case_bundles(
             scan_result=res,
             stream=args.stream,
             pipeline_id=args.pipeline,
@@ -1319,7 +1105,6 @@ def _dispatch_direct(
             old_events=old_events,
             index_mapping=index_mapping,
             sigma_rules_path=args.sigma_rules_path,
-            es_adapter=resolved_es,
             es_read=es_read,
             cas=cas,
             config=config,
@@ -1341,13 +1126,6 @@ def _dispatch_direct(
 
     if cmd == "submit":
         case_id = _validate_path_id(args.case_id, "case_id")
-        if outbox.get_system_alarm_state().refuse_run:
-            raise WorkbenchError(
-                ReasonCode.REFUSE_RUN,
-                "Submit refused while refuse_run alarm is active",
-                http_status=503,
-            )
-        c2_store.load_case_bundle(case_id, config.cases_dir)
         method = "manual" if args.manual_file else str(args.method)
         manual_bytes: bytes | None = None
         if method == "manual":
@@ -1357,41 +1135,24 @@ def _dispatch_direct(
                     "Manual submission requires --manual <patch.json>",
                     http_status=422,
                 )
-            manual_path = Path(args.manual_file)
-            if not manual_path.is_file():
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    f"Manual patch file not found: {manual_path.name}",
-                    http_status=422,
-                )
-            try:
-                manual_bytes = manual_path.read_bytes()
-            except OSError as exc:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    f"Manual patch file unreadable: {manual_path.name}",
-                    http_status=422,
-                ) from exc
-            if len(manual_bytes) > MAX_MANUAL_PATCH_BYTES:
-                raise WorkbenchError(
-                    ReasonCode.OVERSIZE,
-                    f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
-                    http_status=422,
-                )
+            manual_bytes = _read_manual_patch_bytes(Path(args.manual_file))
 
-        job_id = f"job-{uuid.uuid4().hex[:12]}"
-        job = db.enqueue_job(
-            job_id=job_id,
-            stream=args.stream,
+        job = control_plane.submit_job(
             case_id=case_id,
+            stream=args.stream,
             method=method,
             mode=args.mode,
+            manual_bytes=manual_bytes,
+            run_immediately=bool(args.run),
+            db=db,
+            outbox=outbox,
+            worker=worker,
+            config=config,
         )
-        if manual_bytes is not None:
-            (config.cases_dir / f"{job_id}.manual.json").write_bytes(manual_bytes)
-        if args.run:
-            job = worker.run_job_by_id(job_id, manual_patch_bytes=manual_bytes)
-        _emit(_build_direct_job_detail(job, db, outbox, config), as_json=as_json)
+        _emit(
+            control_plane.build_job_detail_dict(db, outbox, cas, job.job_id, config=config, job=job),
+            as_json=as_json,
+        )
         return _EXIT_OK
 
     if cmd == "jobs":
@@ -1445,39 +1206,26 @@ def _dispatch_direct(
 
     if cmd == "job":
         jid = _validate_path_id(args.job_id, "job_id")
-        job_row = db.get_job(jid)
-        if job_row is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {jid}",
-                http_status=404,
-            )
-        _emit(_build_direct_job_detail(job_row, db, outbox, config), as_json=as_json)
+        _emit(
+            control_plane.build_job_detail_dict(db, outbox, cas, jid, config=config),
+            as_json=as_json,
+        )
         return _EXIT_OK
 
     if cmd == "re-attempt":
         jid = _validate_path_id(args.job_id, "job_id")
-        updated = worker.re_attempt(jid)
-        _emit(_build_direct_job_detail(updated, db, outbox, config), as_json=as_json)
+        updated = worker.re_attempt(jid, run_immediately=bool(args.run))
+        _emit(
+            control_plane.build_job_detail_dict(
+                db, outbox, cas, updated.job_id, config=config, job=updated
+            ),
+            as_json=as_json,
+        )
         return _EXIT_OK
 
     if cmd == "approve":
         jid = _validate_path_id(args.job_id, "job_id")
-        app_job = db.get_job(jid)
-        if app_job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {jid}",
-                http_status=404,
-            )
-        bundle = c2_store.load_case_bundle(app_job.case_id, config.cases_dir)
-        env_sha = c6_c7_gates.resolve_environment_sha256(config)
-        bun_sha = c6_c7_gates.compute_bundle_sha256(config, schemas)
-        live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
-        live_base = sha256_prefixed(
-            canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
-        )
-        doc, app_sha = c8_report.approve_receipt(
+        app_payload = control_plane.approve_job_receipt(
             job_id=jid,
             receipt_sha256=args.receipt_sha256,
             approver=args.approver,
@@ -1485,23 +1233,10 @@ def _dispatch_direct(
             cas=cas,
             outbox=outbox,
             schemas=schemas,
+            es_read=es_read,
             config=config,
-            current_oracle_sha256=bundle.oracle_sha256,
-            current_env_sha256=env_sha,
-            current_bundle_sha256=bun_sha,
-            live_base_sha256=live_base,
         )
-        updated_app_job = db.get_job(jid)
-        _emit(
-            {
-                "approval_sha256": app_sha,
-                "job_id": jid,
-                "approval_kind": str(doc["approval_kind"]),
-                "report_sha256": str(doc["report_sha256"]),
-                "state": updated_app_job.state if updated_app_job is not None else "approved",
-            },
-            as_json=as_json,
-        )
+        _emit(app_payload, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "approve-baseline":
@@ -1540,29 +1275,15 @@ def _dispatch_direct(
             outbox=outbox,
             config=config,
         )
-        rejected_job = db.get_job(jid)
-        if rejected_job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found after rejection: {jid}",
-                http_status=404,
-            )
-        _emit(_build_direct_job_detail(rejected_job, db, outbox, config), as_json=as_json)
+        _emit(
+            control_plane.build_job_detail_dict(db, outbox, cas, jid, config=config),
+            as_json=as_json,
+        )
         return _EXIT_OK
 
     if cmd == "activate":
         jid = _validate_path_id(args.job_id, "job_id")
-        act_job = db.get_job(jid)
-        if act_job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {jid}",
-                http_status=404,
-            )
-        bundle = c2_store.load_case_bundle(act_job.case_id, config.cases_dir)
-        env_sha = c6_c7_gates.resolve_environment_sha256(config)
-        bun_sha = c6_c7_gates.compute_bundle_sha256(config, schemas)
-        outcome = c9_release.activate_job(
+        act_payload = control_plane.activate_approved_job(
             job_id=jid,
             pipeline_id=args.pipeline_id,
             es_adapter=resolved_es,
@@ -1572,25 +1293,8 @@ def _dispatch_direct(
             outbox=outbox,
             schemas=schemas,
             config=config,
-            current_oracle_sha256=bundle.oracle_sha256,
-            current_env_sha256=env_sha,
-            current_bundle_sha256=bun_sha,
-            expected_old_events=bundle.old_events,
         )
-        updated_act = db.get_job(jid)
-        _emit(
-            {
-                "ok": outcome.ok,
-                "stream": outcome.stream,
-                "seq": outcome.seq,
-                "parser_sha256": outcome.parser_sha256,
-                "manifest_sha256": outcome.manifest_sha256,
-                "state": updated_act.state if updated_act is not None else "activated",
-                "reason_code": outcome.reason_code.value if outcome.reason_code else None,
-                "reinstalled_prior_sha256": outcome.reinstalled_prior_sha256,
-            },
-            as_json=as_json,
-        )
+        _emit(act_payload, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "restore":
@@ -1644,6 +1348,14 @@ def _dispatch_direct(
         return _EXIT_OK
 
     if cmd == "ack":
+        explicit_map = _parse_streams_map(args.streams_map)
+        resolved_streams_map = control_plane.resolve_ack_stream_map(
+            stream=args.stream,
+            pipeline_id=args.pipeline_id,
+            db=db,
+            config=config,
+            explicit_map=explicit_map,
+        )
         ack_res = c9_release.ack_alarms(
             stream=args.stream,
             pipeline_id=args.pipeline_id,
@@ -1654,6 +1366,7 @@ def _dispatch_direct(
             cas=cas,
             outbox=outbox,
             config=config,
+            streams_to_pipelines=resolved_streams_map,
         )
         _emit(ack_res, as_json=as_json)
         return _EXIT_OK
@@ -1840,7 +1553,8 @@ def main(
             stream=sys.stderr,
         )
         return _EXIT_REFUSAL
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
+        logger.error("CLI unexpected error (%s)", exc.__class__.__name__)
         _emit(
             {"reason_code": ReasonCode.DEPENDENCY_ERROR.value, "detail": str(exc)},
             as_json=as_json,

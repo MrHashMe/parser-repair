@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import logging
 import os
 import random
 import re
@@ -30,6 +31,8 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
 _IPV4_RE: re.Pattern[str] = re.compile(
@@ -372,20 +375,31 @@ def _shift_timestamp_tokens(
             continue
 
     if not replacements:
+        cur_year = dt.datetime.now(dt.UTC).year
+        leap_year = cur_year - (cur_year % 4)
+        while not (leap_year % 4 == 0 and (leap_year % 100 != 0 or leap_year % 400 == 0)):
+            leap_year -= 4
         for match in _SYSLOG_SHORT_TS_RE.finditer(message):
             old_ts = match.group(0)
             if old_ts in replacements:
                 continue
             normalized = re.sub(r"\s+", " ", old_ts)
             try:
-                parsed = dt.datetime.strptime(f"2026 {normalized}", "%Y %b %d %H:%M:%S").replace(
-                    tzinfo=dt.UTC
-                )
-                shifted = parsed + dt.timedelta(seconds=offset_seconds)
-                new_ts = shifted.strftime("%b %d %H:%M:%S")
-                replacements[old_ts] = new_ts
+                parsed = dt.datetime.strptime(
+                    f"{cur_year} {normalized}", "%Y %b %d %H:%M:%S"
+                ).replace(tzinfo=dt.UTC)
             except ValueError:
-                continue
+                try:
+                    parsed = dt.datetime.strptime(
+                        f"{leap_year} {normalized}", "%Y %b %d %H:%M:%S"
+                    ).replace(tzinfo=dt.UTC)
+                    if not (parsed.month == 2 and parsed.day == 29):
+                        continue
+                except ValueError:
+                    continue
+            shifted = parsed + dt.timedelta(seconds=offset_seconds)
+            new_ts = shifted.strftime("%b %d %H:%M:%S")
+            replacements[old_ts] = new_ts
 
     for old_ts, new_ts in replacements.items():
         if old_ts in updated:

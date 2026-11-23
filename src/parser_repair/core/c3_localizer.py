@@ -12,12 +12,21 @@ Never leaks raw log line payloads into hints or suspect entries.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.grok_mapping import (
+    DISSECT_TOKEN_RE,
+    GROK_TOKEN_RE,
+    ONIG_NAMED_GROUP_RE,
+    flatten_leaf_fields,
+)
+
+logger = logging.getLogger(__name__)
 
 DivergenceKind = Literal[
     "pipeline_error",
@@ -33,11 +42,6 @@ _KIND_PRIORITY: dict[DivergenceKind, int] = {
     "upstream_setter": 1,
 }
 
-_GROK_CAPTURE_RE: re.Pattern[str] = re.compile(
-    r"%\{[A-Z0-9_]+:(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?\}"
-)
-_ONIG_CAPTURE_RE: re.Pattern[str] = re.compile(r"\(\?<([a-zA-Z0-9_.-]+)>")
-_DISSECT_CAPTURE_RE: re.Pattern[str] = re.compile(r"%\{([^}]*)\}")
 _IF_CONTAINS_RE: re.Pattern[str] = re.compile(
     r"ctx\.message(?:\?\.|\.)contains\(\s*['\"]([^'\"]+)['\"]\s*\)"
 )
@@ -63,17 +67,6 @@ class LocalizationResult:
     suspects: list[dict[str, Any]]
     hints: list[str]
     elapsed_ms: float
-
-
-def _flatten_leaf_fields(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, val in doc.items():
-        full = f"{prefix}.{key}" if prefix else key
-        if isinstance(val, dict) and val:
-            out.update(_flatten_leaf_fields(val, full))
-        else:
-            out[full] = val
-    return out
 
 
 def _strict_eq(actual: Any, expected: Any) -> bool:
@@ -118,13 +111,15 @@ def _processor_targets(ptype: str, params: dict[str, Any]) -> tuple[set[str], se
     if ptype == "grok":
         for pat in params.get("patterns", []):
             s = str(pat)
-            for m in _GROK_CAPTURE_RE.finditer(s):
-                exact.add(m.group("field"))
-            for m in _ONIG_CAPTURE_RE.finditer(s):
+            for m in GROK_TOKEN_RE.finditer(s):
+                field_name = m.group("field")
+                if field_name:
+                    exact.add(field_name)
+            for m in ONIG_NAMED_GROUP_RE.finditer(s):
                 exact.add(m.group(1))
     elif ptype == "dissect":
         pat = str(params.get("pattern", ""))
-        for m in _DISSECT_CAPTURE_RE.finditer(pat):
+        for m in DISSECT_TOKEN_RE.finditer(pat):
             tok = m.group(1).strip()
             if not tok or tok.startswith("?"):
                 continue
@@ -250,7 +245,7 @@ def localize_suspects(
         raw_msg = str(item.get("message", ""))
         expected_raw = item.get("expected")
         expected_flat = (
-            _flatten_leaf_fields(expected_raw) if isinstance(expected_raw, dict) else {}
+            flatten_leaf_fields(expected_raw) if isinstance(expected_raw, dict) else {}
         )
         proc_results = doc_res.get("processor_results", [])
         if not isinstance(proc_results, list):
@@ -263,7 +258,7 @@ def localize_suspects(
         errored = False
         final_source_doc = doc_res.get("doc", {}).get("_source", {})
         final_flat_all = (
-            _flatten_leaf_fields(final_source_doc) if isinstance(final_source_doc, dict) else {}
+            flatten_leaf_fields(final_source_doc) if isinstance(final_source_doc, dict) else {}
         )
         final_divergent_keys: set[str] = {
             k
@@ -292,14 +287,14 @@ def localize_suspects(
             if status == "skipped":
                 continue
 
-            if status == "error" or "error" in pr:
+            if status == "error" or pr.get("error") is not None:
                 if bool(params.get("ignore_failure", False)):
                     # Non-fatal ignored failure: continue tracing downstream steps so real
                     # fatal errors or silent-corruption culprits downstream are localized.
                     executed_indices.append(step_idx)
                     cur_err_source = pr.get("doc", {}).get("_source", {})
                     if isinstance(cur_err_source, dict):
-                        prev_flat = _flatten_leaf_fields(cur_err_source)
+                        prev_flat = flatten_leaf_fields(cur_err_source)
                     continue
                 errored = True
                 raw_err = pr.get("error")
@@ -341,7 +336,7 @@ def localize_suspects(
             executed_indices.append(step_idx)
             cur_source = pr.get("doc", {}).get("_source", {})
             cur_flat = (
-                _flatten_leaf_fields(cur_source) if isinstance(cur_source, dict) else dict(prev_flat)
+                flatten_leaf_fields(cur_source) if isinstance(cur_source, dict) else dict(prev_flat)
             )
 
             changed_keys = {
@@ -429,7 +424,7 @@ def localize_suspects(
         if not errored and expected_flat:
             final_source = doc_res.get("doc", {}).get("_source", {})
             final_flat = (
-                _flatten_leaf_fields(final_source) if isinstance(final_source, dict) else prev_flat
+                flatten_leaf_fields(final_source) if isinstance(final_source, dict) else prev_flat
             )
             missing_fields = sorted(
                 k for k in expected_flat if k != "message" and k not in final_flat

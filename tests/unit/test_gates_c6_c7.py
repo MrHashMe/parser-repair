@@ -898,3 +898,522 @@ def test_m2_missing_sigma_rules_file_fails_g4_closed(
     assert res_missing.overall_pass is False
     assert res_missing.receipt is None
 
+
+def test_c6_error_null_handling_and_replay_length_mismatch_raises_es_error(
+    project_root: Path,
+    workbench_config: WorkbenchConfig,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> None:
+    from parser_repair.core.c6_c7_gates import (
+        _build_replay_events,
+        _check_docs_against_mapping,
+    )
+
+    # 1. ES docs containing `"error": None` MUST NOT be treated as errors
+    events = [{"event_id": "a" * 64, "message": "hello"}]
+    sim_docs_null_err: list[dict[str, Any]] = [
+        {"error": None, "doc": {"_source": {"message": "hello", "source": {"ip": "192.0.2.1"}}}}
+    ]
+    replay_entries, err_count = _build_replay_events(events, sim_docs_null_err)
+    assert err_count == 0
+    assert len(replay_entries) == 1
+    assert replay_entries[0]["status"] == "ok"
+    assert replay_entries[0]["output_fields"] == {"message": "hello", "source": {"ip": "192.0.2.1"}}
+
+    # Mapping check STILL validates docs with `"error": None` (does not skip them!)
+    strict_map = {
+        "dynamic": "strict",
+        "properties": {"source": {"properties": {"ip": {"type": "ip"}}}},
+    }
+    bad_ip_null_err: list[dict[str, Any]] = [
+        {"error": None, "doc": {"_source": {"source": {"ip": "not-an-ip"}}}}
+    ]
+    undec, wrong_t = _check_docs_against_mapping(bad_ip_null_err, strict_map)
+    assert undec == 0 and wrong_t == 1
+
+    # 2. _build_replay_events length mismatch raises WorkbenchError(ES_ERROR) — never silently drops!
+    with pytest.raises(WorkbenchError) as exc_short:
+        _build_replay_events(
+            [{"event_id": "1" * 64}, {"event_id": "2" * 64}],
+            [{"doc": {"_source": {"message": "only one"}}}],
+        )
+    assert exc_short.value.reason_code == ReasonCode.ES_ERROR
+
+    with pytest.raises(WorkbenchError) as exc_extra:
+        _build_replay_events(
+            [{"event_id": "1" * 64}],
+            [{"doc": {"_source": {"a": 1}}}, {"doc": {"_source": {"a": 2}}}],
+        )
+    assert exc_extra.value.reason_code == ReasonCode.ES_ERROR
+
+    # 3. Full evaluate_candidate accepts simulated responses containing `"error": None`
+    bundle, base_body = _load_case01(project_root)
+    cand, proposal = _make_fixed_case01(base_body, bundle)
+    inner_es = MockESAdapter(
+        initial_pipelines={bundle.base_pipeline: base_body},
+        index_mappings={bundle.index_name: bundle.index_mapping},
+    )
+
+    class _NullErrorES(MockESAdapter):
+        def simulate_pipeline(
+            self,
+            node: Any,
+            role: str,
+            pipeline: dict[str, Any],
+            docs: list[dict[str, Any]],
+            *,
+            verbose: bool = False,
+        ) -> dict[str, Any]:
+            res = inner_es.simulate_pipeline(node, role, pipeline, docs, verbose=verbose)
+            for d in res["docs"]:
+                if "error" not in d:
+                    d["error"] = None
+            return res
+
+        def simulate_ingest_index(
+            self,
+            node: Any,
+            role: str,
+            index: str,
+            pipeline: dict[str, Any],
+            docs: list[dict[str, Any]],
+        ) -> dict[str, Any]:
+            res = inner_es.simulate_ingest_index(node, role, index, pipeline, docs)
+            for d in res["docs"]:
+                if "error" not in d:
+                    d["error"] = None
+            return res
+
+    res_null = evaluate_candidate(
+        job_id="job-null-error",
+        attempt_no=1,
+        method="c4",
+        scope="held_out",
+        bundle=bundle,
+        proposal=proposal,
+        proposal_sha256=cas.put_json(proposal),
+        candidate_pipeline=cand,
+        candidate_sha256=sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(cand))),
+        es_read=ESReadClient(_NullErrorES()),
+        rsigma=RSigmaRunner(),
+        schemas=schemas,
+        cas=cas,
+        config=workbench_config,
+    )
+    assert res_null.overall_pass is True
+    assert res_null.replay_report["error_count"] == 0
+    assert res_null.gate_report["gates"]["g5"]["pipeline_errors"] == 0
+
+
+def test_b1_rejected_tier_b_candidates_write_zero_cas_blobs(
+    project_root: Path,
+    workbench_config: WorkbenchConfig,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> None:
+    from parser_repair.core.b1_baseline import run_b1_search
+
+    bundle, base_body = _load_case01(project_root)
+    # Build a repair_case with an unsolvable expected field so all Tier-B candidates fail
+    broken_shown = copy.deepcopy(bundle.shown_failing[:1])
+    broken_shown[0]["expected"]["impossible_field"] = "never_produced"
+    repair_case = {
+        "base_pipeline": bundle.base_pipeline,
+        "pipeline_excerpt": [
+            {"pointer": "/processors/0", "localized": True, "editable_body": base_body["processors"][0]}
+        ],
+        "suspects": [{"rank": 1, "pointer": "/processors/0", "divergence_kind": "pipeline_error"}],
+        "shown_failing": broken_shown,
+        "shown_passing": [],
+        "hints": [],
+    }
+    es = MockESAdapter(
+        initial_pipelines={bundle.base_pipeline: base_body},
+        index_mappings={bundle.index_name: bundle.index_mapping},
+    )
+    files_before = {p for p in workbench_config.cas_dir.rglob("*") if p.is_file()}
+
+    res = run_b1_search(
+        job_id="job-b1-no-cas-leak",
+        attempt_no=1,
+        bundle=bundle,
+        repair_case=repair_case,
+        base_pipeline_body=base_body,
+        es_read=ESReadClient(es),
+        rsigma=RSigmaRunner(),
+        schemas=schemas,
+        cas=cas,
+        config=workbench_config,
+        max_evals=10,
+    )
+    assert res.evaluations_used >= 1
+    assert res.lint_result.proposal is not None
+    assert res.lint_result.proposal["kind"] == "abstain"
+    files_after = {p for p in workbench_config.cas_dir.rglob("*") if p.is_file()}
+    # ONLY the single final abstention proposal blob should have been written to CAS!
+    assert len(files_after - files_before) == 1
+
+
+def test_es_mock_get_index_mapping_dynamic_year_and_processor_branch_coverage() -> None:
+    import datetime as dt
+
+    from parser_repair.adapters.es_mock import _del_dotted
+
+    # 1. get_index_mapping: 1-arg legacy, 3-arg canonical, 2-arg TypeError, 403 RBAC, 503 stopped
+    es = MockESAdapter(
+        initial_pipelines={"p0": {"processors": [{"set": {"field": "a", "value": 1}}]}},
+        index_mappings={"idx": {"dynamic": "strict", "properties": {"a": {"type": "integer"}}}},
+    )
+    assert es.get_index_mapping("idx")["dynamic"] == "strict"
+    assert es.get_index_mapping("eval-es", "l15-read", "idx")["dynamic"] == "strict"
+    assert es.get_index_mapping("eval-es", "l15-g5-sim", "idx")["dynamic"] == "strict"
+    with pytest.raises(TypeError):
+        es.get_index_mapping("eval-es", "l15-read")  # missing index
+    with pytest.raises(WorkbenchError) as exc_403:
+        es.get_index_mapping("eval-es", "l15-c9", "idx")
+    assert exc_403.value.http_status == 403
+    es.set_stopped("eval-es", True)
+    with pytest.raises(WorkbenchError) as exc_503:
+        es.get_index_mapping("eval-es", "l15-read", "idx")
+    assert exc_503.value.http_status == 503
+    assert es.stopped is True
+    es.stopped = False
+    assert es.stopped is False
+    es.set_stopped(None, True)
+    assert es.stopped is True
+    es.set_stopped(None, False)
+    es.inject_g5_doc_leak("idx", 2)
+    assert es.count_index_docs("eval-es", "l15-g5-sim", "idx") == 2
+    es.inject_g5_doc_leak("idx", 0)
+
+    # 2. Dynamic current UTC year for yearless syslog timestamps + Feb 29 leap-year fallback
+    cur_year = dt.datetime.now(dt.UTC).year
+    p_yearless = {
+        "processors": [
+            {"date": {"field": "ts1", "formats": ["MMM  dd HH:mm:ss"], "target_field": "out1"}},
+            {"date": {"field": "ts2", "formats": ["MMM dd HH:mm:ss"], "target_field": "out2"}},
+            {"date": {"field": "ts3", "formats": ["UNIX"], "target_field": "out_unix", "output_format": "UNIX"}},
+            {"date": {"field": "ts4", "formats": ["UNIX_MS"], "target_field": "out_ms", "output_format": "UNIX_MS"}},
+            {
+                "date": {
+                    "field": "ts5",
+                    "formats": ["ISO8601"],
+                    "timezone": "+04:00",
+                    "target_field": "out_fmt",
+                    "output_format": "yyyy-yy-MMMM-MMM-MM-M-dd-d-EEEE-EEE-HH-H-hh-h-a-mm-m-ss-s-SSS-Z ''q'' 'lit' Q",
+                }
+            },
+        ]
+    }
+    sim_dt = es.simulate_pipeline(
+        "eval-es",
+        "l15-read",
+        p_yearless,
+        [
+            {
+                "_source": {
+                    "ts1": "Nov 20 10:15:01",
+                    "ts2": "Feb 29 05:12:33",
+                    "ts3": "1700000000",
+                    "ts4": "1700000000500",
+                    "ts5": "2026-11-23T14:05:09.123456+04:00",
+                }
+            }
+        ],
+    )["docs"][0]
+    assert "error" not in sim_dt
+    src_dt = sim_dt["doc"]["_source"]
+    assert src_dt["out1"] == f"{cur_year}-11-20T10:15:01Z"
+    assert src_dt["out2"].endswith("-02-29T05:12:33Z")
+    assert src_dt["out_unix"] == "1700000000"
+    assert src_dt["out_ms"] == "1700000000500"
+    assert "'q' lit Q" in src_dt["out_fmt"]
+
+    # Date error & timezone edge branches (invalid tz, bad offset, invalid date-only, NaN UNIX, missing field)
+    for bad_date_proc, doc_in in (
+        ({"date": {"field": "ts", "formats": ["ISO8601"], "timezone": "+25:00"}}, {"ts": "2026-01-01T00:00:00Z"}),
+        ({"date": {"field": "ts", "formats": ["ISO8601"], "timezone": "NoSuch/Zone"}}, {"ts": "2026-01-01T00:00:00Z"}),
+        ({"date": {"field": "missing", "formats": ["ISO8601"]}}, {"ts": "x"}),
+        ({"date": {"field": "ts", "formats": ["strict_date_optional_time"]}}, {"ts": "2026-02-30"}),
+        ({"date": {"field": "ts", "formats": ["ISO8601"]}}, {"ts": "not-iso"}),
+        ({"date": {"field": "ts", "formats": ["UNIX"]}}, {"ts": "NaN"}),
+        ({"date": {"field": "ts", "formats": ["UNIX_MS"]}}, {"ts": "inf"}),
+        ({"date": {"field": "ts", "formats": ["MMM dd HH:mm:ss"]}}, {"ts": "Feb 30 01:02:03"}),
+        ({"date": {"field": "ts", "formats": ["yyyy-MM-dd 'unterminated % literal"]}}, {"ts": "2026-01-01"}),
+    ):
+        r_err = es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_date_proc]}, [{"_source": doc_in}])
+        assert "error" in r_err["docs"][0]
+
+    # Quoted '' escaped quote & literal % in strptime + timezone UTC & fallback
+    p_dt_edge = {
+        "processors": [
+            {
+                "date": {
+                    "field": "ts",
+                    "formats": ["yyyy-MM-dd ''%'' HH:mm:ss z"],
+                    "timezone": "UTC",
+                    "target_field": "o1",
+                }
+            },
+            {
+                "date": {
+                    "field": "ts2",
+                    "formats": ["yy/M/d EEEE hh:mm:ss a"],
+                    "timezone": "-05:30",
+                    "target_field": "o2",
+                }
+            },
+        ]
+    }
+    sim_edge = es.simulate_pipeline(
+        "eval-es",
+        "l15-read",
+        p_dt_edge,
+        [{"_source": {"ts": "2026-11-23 '%' 10:00:00 UTC", "ts2": "26/11/23 Monday 02:15:00 PM"}}],
+    )["docs"][0]
+    assert "error" not in sim_edge
+
+    # 3. _eval_if_expr: parens, !, true/false, empty, startsWith, endsWith, =~ regex, == bool/int/float/bare ctx
+    p_if = {
+        "processors": [
+            {"set": {"field": "r1", "value": 1, "if": "(ctx.a == 'x' || ctx.b == 2) && !ctx.flag"}},
+            {"set": {"field": "r2", "value": 1, "if": "true && ctx.s.startsWith('pre') && ctx.s.endsWith('suf')"}},
+            {"set": {"field": "r3", "value": 1, "if": "false || ctx.f == 1.5 || ctx.t == true || ctx.fl == false"}},
+            {"set": {"field": "r4", "value": 1, "if": "ctx.s =~ /^pre.*suf$/ && ctx.s && ctx.q == 'a\\'b'"}},
+            {"set": {"field": "r5", "value": 1, "if": ""}},
+            {"set": {"field": "r6", "value": 1, "if": "ctx.missing.contains('x') || ctx.missing =~ /x/"}},
+            {"set": {"field": "r7", "value": 1, "if": "ctx.s =~ /[unclosed/", "ignore_failure": True, "tag": "bad_if"}},
+        ]
+    }
+    sim_if = es.simulate_pipeline(
+        "eval-es",
+        "l15-read",
+        p_if,
+        [{"_source": {"a": "x", "b": 2, "flag": False, "s": "pre_mid_suf", "f": 1.5, "t": True, "fl": False, "q": "a\\'b"}}],
+        verbose=True,
+    )["docs"][0]
+    src_if = sim_if["doc"]["_source"]
+    assert src_if["r1"] == 1 and src_if["r2"] == 1 and src_if["r3"] == 1 and src_if["r5"] == 1
+    assert "r6" not in src_if
+
+    # 4. grok (float/double/boolean casts, ignore_missing, invalid regex, bad float)
+    p_grok = {
+        "processors": [
+            {
+                "grok": {
+                    "field": "m",
+                    "patterns": ["%{NUMBER:flt:float} %{WORD:flag:boolean} (?:%{WORD:opt})?"],
+                }
+            },
+            {"grok": {"field": "absent", "patterns": ["%{WORD:w}"], "ignore_missing": True}},
+        ]
+    }
+    sim_g = es.simulate_pipeline("eval-es", "l15-read", p_grok, [{"_source": {"m": "3.5 true "}}])["docs"][0]
+    assert sim_g["doc"]["_source"]["flt"] == 3.5 and sim_g["doc"]["_source"]["flag"] is True
+    for bad_grok, doc_in in (
+        ({"grok": {"field": "m", "patterns": ["[unclosed"]}}, {"m": "x"}),
+        ({"grok": {"field": "absent", "patterns": ["%{WORD:w}"]}}, {"m": "x"}),
+        ({"grok": {"field": "m", "patterns": ["%{WORD:f:float}"]}}, {"m": "notfloat"}),
+        ({"grok": {"field": "m", "patterns": ["%{WORD:f:float}"]}}, {"m": "inf"}),
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_grok]}, [{"_source": doc_in}])["docs"][0]
+
+    # 5. dissect (ignore_missing, right-pad ->, skip %{}, &ref, +&ref, missing delim & missing ref)
+    p_dis = {
+        "processors": [
+            {"dissect": {"field": "m", "pattern": "%{} %{k->} %{?r} %{&r} %{+&r}", "append_separator": ","}},
+            {"dissect": {"field": "absent", "pattern": "%{a}", "ignore_missing": True}},
+        ]
+    }
+    sim_d = es.simulate_pipeline("eval-es", "l15-read", p_dis, [{"_source": {"m": "skip val   dyn one two"}}])["docs"][0]
+    assert sim_d["doc"]["_source"]["k"] == "val" and sim_d["doc"]["_source"]["dyn"] == "one,two"
+    for bad_dis, doc_in in (
+        ({"dissect": {"field": "absent", "pattern": "%{a}"}}, {"m": "x"}),
+        ({"dissect": {"field": "m", "pattern": "%{a}::%{b}"}}, {"m": "nodelim"}),
+        ({"dissect": {"field": "m", "pattern": "%{&missing}"}}, {"m": "x"}),
+        ({"dissect": {"field": "m", "pattern": "%{+&missing}"}}, {"m": "x"}),
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_dis]}, [{"_source": doc_in}])["docs"][0]
+
+    # 6. kv (strip_brackets, exclude_keys, escaped quotes, empty key, ignore_missing, invalid split regex)
+    p_kv = {
+        "processors": [
+            {
+                "kv": {
+                    "field": "m",
+                    "field_split": " ",
+                    "value_split": "=",
+                    "strip_brackets": True,
+                    "exclude_keys": ["dropme"],
+                }
+            },
+            {"kv": {"field": "absent", "field_split": " ", "value_split": "=", "ignore_missing": True}},
+        ]
+    }
+    sim_kv = es.simulate_pipeline(
+        "eval-es", "l15-read", p_kv, [{"_source": {"m": 'a=[hello] b="x\\"y" =noval dropme=1'}}]
+    )["docs"][0]
+    assert sim_kv["doc"]["_source"]["a"] == "hello" and "dropme" not in sim_kv["doc"]["_source"]
+    for bad_kv in (
+        {"kv": {"field": "absent", "field_split": " ", "value_split": "="}},
+        {"kv": {"field": "m", "field_split": "[bad", "value_split": "="}},
+        {"kv": {"field": "m", "field_split": " ", "value_split": "[bad"}},
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_kv]}, [{"_source": {"m": "a=1"}}])["docs"][0]
+
+    # 7. rename (missing error, target collision error) & _del_dotted missing nested
+    assert _del_dotted({"a": {"b": 1}}, "a.c.d") is False
+    for bad_ren in (
+        {"rename": {"field": "nope", "target_field": "x"}},
+        {"rename": {"field": "a", "target_field": "b", "override_target": False}},
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_ren]}, [{"_source": {"a": 1, "b": 2}}])["docs"][0]
+
+    # 8. convert (all scalar types, auto, list, bool/NaN/ip/unsupported errors)
+    p_conv = {
+        "processors": [
+            {"convert": {"field": "s_bool", "type": "string"}},
+            {"convert": {"field": "s_obj", "type": "string"}},
+            {"convert": {"field": "b_int", "type": "boolean"}},
+            {"convert": {"field": "b_str", "type": "boolean"}},
+            {"convert": {"field": "b_false", "type": "boolean"}},
+            {"convert": {"field": "b_keep", "type": "boolean"}},
+            {"convert": {"field": "ip_ok", "type": "ip"}},
+            {"convert": {"field": "arr", "type": "auto"}},
+            {"convert": {"field": "a_bool", "type": "auto"}},
+        ]
+    }
+    sim_c = es.simulate_pipeline(
+        "eval-es",
+        "l15-read",
+        p_conv,
+        [
+            {
+                "_source": {
+                    "s_bool": True,
+                    "s_obj": {"k": 1},
+                    "b_int": 1,
+                    "b_str": "true",
+                    "b_false": "false",
+                    "b_keep": True,
+                    "ip_ok": "192.0.2.1",
+                    "arr": ["true", "false", "42", "3.14", "text"],
+                    "a_bool": True,
+                }
+            }
+        ],
+    )["docs"][0]
+    assert "error" not in sim_c
+    sc = sim_c["doc"]["_source"]
+    assert sc["s_bool"] == "true" and sc["s_obj"] == '{"k":1}'
+    assert sc["b_int"] is True and sc["b_str"] is True and sc["b_false"] is False
+    assert sc["arr"] == [True, False, 42, 3.14, "text"]
+    for bad_conv, doc_in in (
+        ({"convert": {"field": "x", "type": "integer"}}, {"x": True}),
+        ({"convert": {"field": "x", "type": "integer"}}, {"x": "abc"}),
+        ({"convert": {"field": "x", "type": "float"}}, {"x": True}),
+        ({"convert": {"field": "x", "type": "float"}}, {"x": "abc"}),
+        ({"convert": {"field": "x", "type": "float"}}, {"x": "nan"}),
+        ({"convert": {"field": "x", "type": "boolean"}}, {"x": float("nan")}),
+        ({"convert": {"field": "x", "type": "boolean"}}, {"x": "maybe"}),
+        ({"convert": {"field": "x", "type": "ip"}}, {"x": 123}),
+        ({"convert": {"field": "x", "type": "ip"}}, {"x": "bad-ip"}),
+        ({"convert": {"field": "x", "type": "bogus_type"}}, {"x": "1"}),
+        ({"convert": {"field": "missing", "type": "integer"}}, {"x": "1"}),
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_conv]}, [{"_source": doc_in}])["docs"][0]
+
+    # 9. gsub (2-digit $10 group, list[str], ignore_missing, non-str/bad-regex errors)
+    ten_grp_pat = "".join(f"({c})" for c in "abcdefghij")
+    p_gsub = {
+        "processors": [
+            {"gsub": {"field": "s", "pattern": ten_grp_pat, "replacement": "$10-$1"}},
+            {"gsub": {"field": "arr", "pattern": "a", "replacement": "A"}},
+            {"gsub": {"field": "absent", "pattern": "x", "replacement": "y", "ignore_missing": True}},
+        ]
+    }
+    sim_gs = es.simulate_pipeline(
+        "eval-es", "l15-read", p_gsub, [{"_source": {"s": "abcdefghij", "arr": ["a1", "a2"]}}]
+    )["docs"][0]
+    assert sim_gs["doc"]["_source"]["s"] == "j-a" and sim_gs["doc"]["_source"]["arr"] == ["A1", "A2"]
+    for bad_gs, doc_in in (
+        ({"gsub": {"field": "absent", "pattern": "x", "replacement": "y"}}, {}),
+        ({"gsub": {"field": "s", "pattern": "[bad", "replacement": ""}}, {"s": "a"}),
+        ({"gsub": {"field": "s", "pattern": "a", "replacement": "b"}}, {"s": 123}),
+        ({"gsub": {"field": "arr", "pattern": "(a)", "replacement": r"\99"}}, {"arr": ["a"]}),
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_gs]}, [{"_source": doc_in}])["docs"][0]
+
+    # 10. json, split, set edge & error paths
+    p_jss = {
+        "processors": [
+            {"json": {"field": "j", "target_field": "parsed", "allow_duplicate_keys": False}},
+            {"split": {"field": "sp", "separator": ",", "preserve_trailing": False}},
+            {"split": {"field": "absent", "separator": ",", "ignore_missing": True}},
+            {"set": {"field": "keep", "value": "new", "override": False}},
+            {"set": {"field": "cp_miss", "copy_from": "absent", "ignore_empty_value": True}},
+            {"set": {"field": "empty_skip", "value": "", "ignore_empty_value": True}},
+        ]
+    }
+    sim_jss = es.simulate_pipeline(
+        "eval-es", "l15-read", p_jss, [{"_source": {"j": '{"k":1}', "sp": "a,b,,", "keep": "old"}}]
+    )["docs"][0]
+    sj = sim_jss["doc"]["_source"]
+    assert sj["parsed"] == {"k": 1} and sj["sp"] == ["a", "b"] and sj["keep"] == "old"
+    assert "cp_miss" not in sj and "empty_skip" not in sj
+    for bad_p, doc_in in (
+        ({"json": {"field": "absent"}}, {}),
+        ({"json": {"field": "j"}}, {"j": 123}),
+        ({"json": {"field": "j"}}, {"j": '{"x": 1e400}'}),
+        ({"json": {"field": "j", "add_to_root": True}}, {"j": "[1,2]"}),
+        ({"json": {"field": "j", "add_to_root": True, "add_to_root_conflict_strategy": "fail"}}, {"j": '{"k":2}', "k": 1}),
+        ({"split": {"field": "absent", "separator": ","}}, {}),
+        ({"split": {"field": "sp", "separator": ","}}, {"sp": 123}),
+        ({"split": {"field": "sp", "separator": "[bad"}}, {"sp": "a,b"}),
+        ({"set": {"field": "x", "copy_from": "absent"}}, {}),
+    ):
+        assert "error" in es.simulate_pipeline("eval-es", "l15-read", {"processors": [bad_p]}, [{"_source": doc_in}])["docs"][0]
+
+    # 11. Processor sequence malformed, unsupported, verbose on_failure, pipeline on_failure, RBAC & put_pipeline
+    sim_mal = es.simulate_pipeline("eval-es", "l15-read", {"processors": [{"a": {}, "b": {}}]}, [{"_source": {}}])
+    assert sim_mal["docs"][0]["error"]["type"] == "parse_exception"
+    sim_unsup = es.simulate_pipeline(
+        "eval-es",
+        "l15-read",
+        {
+            "processors": [
+                {"drop": {"tag": "t_drop", "ignore_failure": True}},
+                {"drop": {"tag": "t_fail", "on_failure": [{"drop": {}}]}},
+            ],
+            "on_failure": [{"set": {"field": "recovered", "value": True}}],
+        },
+        [{"_source": {}}],
+        verbose=True,
+    )
+    assert sim_unsup["docs"][0]["doc"]["_source"]["recovered"] is True
+    assert "on_failure_results" in sim_unsup["docs"][0]["processor_results"][1]
+
+    with pytest.raises(WorkbenchError):
+        es.simulate_pipeline("eval-es", "l15-read", {"processors": "not-a-list"}, [{"_source": {}}])  # type: ignore[dict-item]
+    with pytest.raises(WorkbenchError):
+        es.simulate_pipeline("bad-node", "l15-read", {"processors": []}, [])  # type: ignore[arg-type]
+    with pytest.raises(WorkbenchError):
+        es.simulate_pipeline("eval-es", "bad-role", {"processors": []}, [])
+    with pytest.raises(WorkbenchError):
+        es.simulate_ingest_index("eval-es", "l15-read", "idx", {"processors": []}, [])
+    with pytest.raises(WorkbenchError):
+        es.count_index_docs("eval-es", "l15-read", "idx")
+    with pytest.raises(WorkbenchError):
+        es.get_pipeline("eval-es", "bad-role", "p0")
+    with pytest.raises(WorkbenchError):
+        es.get_pipeline("eval-es", "l15-read", "no-such-pipeline")
+    with pytest.raises(WorkbenchError):
+        es.put_pipeline("sandbox-es", "l15-read", "p0", {"processors": []})
+
+    es.inject_readback_mismatch(True, count=1)
+    ack = es.put_pipeline("sandbox-es", "l15-c9", "p0", {"description": "orig", "processors": []})
+    assert ack == {"acknowledged": True}
+    assert "[readback-tampered]" in es.get_pipeline("sandbox-es", "l15-read", "p0")["description"]
+
+

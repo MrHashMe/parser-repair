@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import re
 import unicodedata
@@ -23,6 +24,22 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from parser_repair.core.cas import CASStore
+from parser_repair.core.grok_mapping import (
+    DISSECT_TOKEN_RE as _DISSECT_CAPTURE_RE,
+)
+from parser_repair.core.grok_mapping import (
+    GROK_TOKEN_RE as _GROK_TOKEN_RE,
+)
+from parser_repair.core.grok_mapping import (
+    MAX_EXPANDED_GROK_CHARS,
+    MAX_GROK_EXPANSIONS,
+    STANDARD_GROK_MACROS,
+    GrokExpansionError,
+    expand_grok_macros,
+)
+from parser_repair.core.grok_mapping import (
+    ONIG_NAMED_GROUP_RE as _ONIG_NAMED_RE,
+)
 from parser_repair.core.schemas import (
     SchemaRegistry,
     StrictDraft202012Validator,
@@ -35,9 +52,9 @@ from parser_repair.core.schemas import (
 )
 from parser_repair.errors import C5_REASON_CODES, ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+
 MAX_JSON_NESTING_DEPTH: int = 32
-MAX_EXPANDED_GROK_CHARS: int = 8192
-MAX_GROK_EXPANSIONS: int = 512
 _HIGH_REPEAT_BOUND: int = 8
 
 PROTECTED_DELETE_METADATA_KEYS: tuple[str, ...] = (
@@ -71,12 +88,8 @@ _POINTER_RE: re.Pattern[str] = re.compile(r"^/processors/(0|[1-9][0-9]{0,3})$")
 _FIELD_NAME_RE: re.Pattern[str] = re.compile(r"^[a-zA-Z0-9_.-]{1,128}$")
 _GROK_DEF_KEY_RE: re.Pattern[str] = re.compile(r"^[A-Z0-9_]{1,64}$")
 _SAFE_SEG_RE: re.Pattern[str] = re.compile(r"^(?:[A-Za-z0-9_.-]+|<unknown:[0-9a-f]{8}>)$")
-_GROK_TOKEN_RE: re.Pattern[str] = re.compile(
-    r"%\{(?P<macro>[A-Z0-9_]+)(?::(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?)?\}"
-)
-_ONIG_NAMED_RE: re.Pattern[str] = re.compile(r"\(\?<([a-zA-Z0-9_.-]+)>")
 _NAMED_CAPTURE_KEY_RE: re.Pattern[str] = re.compile(r"\(\?(?:P)?<([a-zA-Z0-9_.-]+)>")
-_DISSECT_CAPTURE_RE: re.Pattern[str] = re.compile(r"%\{([^}]*)\}")
+_JAVA_GROUP_NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z][A-Za-z0-9]*\Z")
 _PLAIN_LITERAL_META: frozenset[str] = frozenset("*+?(){}|[]^$.")
 
 _SCHEMA_KNOWN_SEGMENTS: frozenset[str] = frozenset(
@@ -152,84 +165,8 @@ _SCHEMA_KNOWN_SEGMENTS: frozenset[str] = frozenset(
     }
 )
 
-# Standard Grok macros mirrored for safe static ReDoS validation & compilation.
-_STANDARD_GROK_MACROS: dict[str, str] = {
-    "USERNAME": r"[a-zA-Z0-9._-]+",
-    "USER": r"[a-zA-Z0-9._-]+",
-    "INT": r"(?:[+-]?(?:[0-9]+))",
-    "POSINT": r"\b(?:[1-9][0-9]*)\b",
-    "NONNEGINT": r"\b(?:[0-9]+)\b",
-    "BASE10NUM": r"(?:[+-]?(?:(?:[0-9]+(?:\.[0-9]+)?)|(?:\.[0-9]+)))",
-    "NUMBER": r"(?:[+-]?(?:(?:[0-9]+(?:\.[0-9]+)?)|(?:\.[0-9]+)))",
-    "WORD": r"\b\w+\b",
-    "NOTSPACE": r"\S+",
-    "SPACE": r"\s*",
-    "DATA": r".*?",
-    "GREEDYDATA": r".*",
-    "QUOTEDSTRING": r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""",
-    "UUID": r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}",
-    "IPV4": (
-        r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-    ),
-    "IPV6": (
-        r"(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
-        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
-        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
-    ),
-    "IP": (
-        r"(?:(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
-        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
-        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
-        r"|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))"
-    ),
-    "HOSTNAME": (
-        r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})"
-        r"(?:\.(?:[0-9A-Za-z][0-9A-Za-z-]{0,62}))*\.?\b"
-    ),
-    "IPORHOST": r"(?:[0-9A-Za-z.:-]+)",
-    "HOSTPORT": r"(?:[0-9A-Za-z.:-]+):(?:[1-9][0-9]*)",
-    "MAC": r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}",
-    "MONTH": r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b",
-    "MONTHNUM": r"(?:0?[1-9]|1[0-2])",
-    "MONTHNUM2": r"(?:0[1-9]|1[0-2])",
-    "MONTHDAY": r"(?:(?:0[1-9])|(?:[12][0-9])|(?:3[01])|[1-9])",
-    "DAY": r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*",
-    "YEAR": r"(?:\d\d){1,2}",
-    "HOUR": r"(?:2[0123]|[01]?[0-9])",
-    "MINUTE": r"(?:[0-5][0-9])",
-    "SECOND": r"(?:(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)",
-    "TIME": r"(?:[0-9]{1,2}:[0-9]{2}:[0-9]{2})",
-    "SYSLOGTIMESTAMP": r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]{1,2}(?: [0-9]{2,4})? [0-9]{2}:[0-9]{2}:[0-9]{2}",
-    "ISO8601_TIMEZONE": r"(?:Z|[+-][0-9]{2}:?[0-9]{2})",
-    "TIMESTAMP_ISO8601": r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:?[0-9]{2})?",
-    "PROG": r"[\x21-\x5a\x5c\x5e-\x7e]+",
-    "SYSLOGPROG": r"[\x21-\x5a\x5c\x5e-\x7e]+(?:\[[1-9][0-9]*\])?",
-    "URIPATH": r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%_\-]*)+",
-    "CISCO_TAG": r"%(?:ASA|FTD|PIX|FWSM)-\d+-\d+",
-    "CISCO_ACTION": r"Built|Teardown|Denied|Permitted|Deny|Permit|Dropped|Drop",
-    "CISCO_DIRECTION": r"inbound|outbound",
-    "CISCO_PROTOCOL": r"TCP|UDP|ICMP|GRE|ESP|tcp|udp|icmp",
-    "CISCO_REASON": r"[^,()]+",
-    "LOGLEVEL": r"(?:Alert|ALERT|Trace|TRACE|Debug|DEBUG|Notice|NOTICE|Info|INFO|Warn|WARN|Err|ERR|Crit|CRIT|Fatal|FATAL)",
-}
+# Canonical Layer-0 standard Grok macro table (zero drift across C5, C6, and MockES).
+_STANDARD_GROK_MACROS: dict[str, str] = STANDARD_GROK_MACROS
 
 # Universe of representative codepoints for exact character-set overlap checks:
 # ASCII 0..127 plus sentinel 128 for non-ASCII characters.
@@ -628,6 +565,24 @@ class _RegexParser:
         code = ord(ch)
         return _CharSetNode(frozenset({code if code < 128 else 128}))
 
+    def _parse_char_class_escape(self) -> frozenset[int]:
+        """Consume a backslash escape inside `[...]` after the leading `\\`."""
+        esc = self.pattern[self.pos]
+        self.pos += 1
+        if esc == "x" and self.pos + 2 <= self.length:
+            hx = self.pattern[self.pos : self.pos + 2]
+            if all(c in "0123456789abcdefABCDEF" for c in hx):
+                self.pos += 2
+                val = int(hx, 16)
+                return frozenset({val if val < 128 else 128})
+        if esc == "u" and self.pos + 4 <= self.length:
+            hx4 = self.pattern[self.pos : self.pos + 4]
+            if all(c in "0123456789abcdefABCDEF" for c in hx4):
+                self.pos += 4
+                val = int(hx4, 16)
+                return frozenset({val if val < 128 else 128})
+        return _escape_char_set(esc)
+
     def _parse_char_class(self) -> _CharSetNode:
         self.pos += 1  # consume '['
         negated = False
@@ -647,18 +602,7 @@ class _RegexParser:
             first = False
             if ch == "\\" and self.pos + 1 < self.length:
                 self.pos += 1
-                esc = self.pattern[self.pos]
-                self.pos += 1
-                if esc == "x" and self.pos + 2 <= self.length:
-                    hx = self.pattern[self.pos : self.pos + 2]
-                    if all(c in "0123456789abcdefABCDEF" for c in hx):
-                        self.pos += 2
-                        val = int(hx, 16)
-                        cset = frozenset({val if val < 128 else 128})
-                    else:
-                        cset = _escape_char_set(esc)
-                else:
-                    cset = _escape_char_set(esc)
+                cset = self._parse_char_class_escape()
                 chars.update(cset)
                 prev_single = next(iter(cset)) if len(cset) == 1 else None
                 continue
@@ -668,15 +612,29 @@ class _RegexParser:
                 and self.pos + 1 < self.length
                 and self.pattern[self.pos + 1] != "]"
             ):
-                self.pos += 1
+                self.pos += 1  # consume '-'
                 end_ch = self.pattern[self.pos]
                 if end_ch == "\\" and self.pos + 1 < self.length:
                     self.pos += 1
-                    end_ch = self.pattern[self.pos]
-                self.pos += 1
-                end_code = min(ord(end_ch), 127)
-                if prev_single <= end_code:
-                    chars.update(range(prev_single, end_code + 1))
+                    end_cset = self._parse_char_class_escape()
+                    if len(end_cset) == 1:
+                        end_code = next(iter(end_cset))
+                        upper = min(end_code, 127)
+                        if prev_single <= upper:
+                            chars.update(range(prev_single, upper + 1))
+                        if end_code == 128:
+                            chars.add(128)
+                    else:
+                        chars.add(ord("-"))
+                        chars.update(end_cset)
+                else:
+                    self.pos += 1
+                    end_code = ord(end_ch) if ord(end_ch) < 128 else 128
+                    upper = min(end_code, 127)
+                    if prev_single <= upper:
+                        chars.update(range(prev_single, upper + 1))
+                    if end_code == 128:
+                        chars.add(128)
                 prev_single = None
                 continue
             self.pos += 1
@@ -1037,7 +995,12 @@ def _check_static_regex(pattern: str, *, check_depth: bool = True) -> str | None
 
 
 def _check_gsub_replacement(pattern: str, replacement: str) -> bool:
-    """Return True if `replacement` has valid Python `re.sub` escape and backreference syntax."""
+    """Validate Java Elasticsearch `gsub.replacement` syntax (`$N`, `${N}`, `${name}`, `\\$`).
+
+    Rejects out-of-range group references (e.g. `$99`), unescaped bare `$`, and
+    Python-only replacement syntax (`\\g<1>`, `\\1`..`\\99`) that fails on Java ES.
+    """
+    named_groups = set(_NAMED_CAPTURE_KEY_RE.findall(pattern))
     py_pattern = _normalize_oniguruma_for_python(pattern)
     try:
         compiled = re.compile(py_pattern)
@@ -1045,60 +1008,50 @@ def _check_gsub_replacement(pattern: str, replacement: str) -> bool:
         return True  # Pattern syntax is reported separately by _check_static_regex.
 
     n_groups = compiled.groups
-    group_names = compiled.groupindex
     i = 0
     length = len(replacement)
     while i < length:
-        if replacement[i] != "\\":
-            i += 1
-            continue
-        if i + 1 >= length:
-            return False
-        nxt = replacement[i + 1]
-        if nxt in ("\\", "a", "b", "f", "n", "r", "t", "v"):
-            i += 2
-            continue
-        if nxt == "g":
-            if i + 2 >= length or replacement[i + 2] != "<":
+        ch = replacement[i]
+        if ch == "\\":
+            if i + 1 >= length:
                 return False
-            end_idx = replacement.find(">", i + 3)
-            if end_idx == -1:
-                return False
-            ref = replacement[i + 3 : end_idx]
-            if not ref:
-                return False
-            if ref.isdigit():
-                if int(ref) > n_groups:
-                    return False
-            elif ref not in group_names:
-                return False
-            i = end_idx + 1
-            continue
-        if nxt.isdigit():
-            # Octal 3-digit escape starting with 0..3 or single \0 -> literal char
-            if (
-                nxt in "0123"
-                and i + 3 < length
-                and replacement[i + 2] in "01234567"
-                and replacement[i + 3] in "01234567"
-            ):
-                i += 4
-                continue
-            if nxt == "0":
+            nxt = replacement[i + 1]
+            if nxt in ("\\", "$", "a", "b", "f", "n", "r", "t", "v"):
                 i += 2
                 continue
-            # 1 or 2 digit numbered group reference (\1..\99)
-            end_d = i + 2
-            if end_d < length and replacement[end_d].isdigit():
-                end_d += 1
-            grp_num = int(replacement[i + 1 : end_d])
-            if grp_num > n_groups:
+            # Reject Python-only `\g<...>` and `\1`..`\99` and invalid letter escapes
+            if nxt == "g" or nxt.isdigit() or (nxt.isascii() and nxt.isalpha()):
                 return False
-            i = end_d
+            i += 2
             continue
-        if nxt.isascii() and nxt.isalpha():
+        if ch == "$":
+            if i + 1 >= length:
+                return False
+            nxt = replacement[i + 1]
+            if nxt == "{":
+                end_idx = replacement.find("}", i + 2)
+                if end_idx == -1:
+                    return False
+                ref = replacement[i + 2 : end_idx]
+                if not ref:
+                    return False
+                if ref.isdigit():
+                    if int(ref) > n_groups:
+                        return False
+                elif _JAVA_GROUP_NAME_RE.fullmatch(ref) is None or ref not in named_groups:
+                    return False
+                i = end_idx + 1
+                continue
+            if nxt.isdigit():
+                end_d = i + 2
+                while end_d < length and replacement[end_d].isdigit():
+                    end_d += 1
+                if int(replacement[i + 1 : end_d]) > n_groups:
+                    return False
+                i = end_d
+                continue
             return False
-        i += 2
+        i += 1
     return True
 
 
@@ -1106,80 +1059,20 @@ def _check_grok_definitions_and_expand(
     pattern: str,
     pattern_definitions: dict[str, str],
 ) -> tuple[str | None, str | None]:
-    """Check `grok.pattern_definitions` cycles/depth/size and expand `pattern` for regex checks.
-
-    Returns `(expanded_pattern_or_None, redos_error_or_None)`.
-    """
-    macros = dict(_STANDARD_GROK_MACROS)
-    macros.update(pattern_definitions)
-
-    # 1. Explicit cycle & depth check across all user pattern_definitions
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def _dfs_def(name: str, depth: int) -> str | None:
-        if name in visiting:
-            return "grok_definition_cycle"
-        if depth >= 8:
-            return "grok_definition_cycle"
-        if name in visited:
-            return None
-        visiting.add(name)
-        body = pattern_definitions.get(name, "")
-        for m in _GROK_TOKEN_RE.finditer(body):
-            ref = m.group("macro")
-            if ref in pattern_definitions:
-                err = _dfs_def(ref, depth + 1)
-                if err is not None:
-                    return err
-        visiting.remove(name)
-        visited.add(name)
-        return None
-
-    for def_name in pattern_definitions:
-        err = _dfs_def(def_name, 0)
-        if err is not None:
-            return (None, err)
-
-    # 2. Expand pattern safely with incremental billion-laughs size & step caps
-    expansion_calls = 0
-    total_work_chars = len(pattern)
-
-    def _expand(expr: str, stack: tuple[str, ...]) -> str:
-        nonlocal expansion_calls, total_work_chars
-        if len(stack) >= 8:
-            raise ValueError("grok_definition_cycle")
-        if len(expr) > MAX_EXPANDED_GROK_CHARS:
-            raise ValueError("grok_expansion_oversize")
-
-        def _rep(match: re.Match[str]) -> str:
-            nonlocal expansion_calls, total_work_chars
-            expansion_calls += 1
-            if expansion_calls > MAX_GROK_EXPANSIONS:
-                raise ValueError("grok_expansion_oversize")
-            macro_name = match.group("macro")
-            if macro_name in stack:
-                raise ValueError("grok_definition_cycle")
-            if macro_name in macros:
-                inner = _expand(macros[macro_name], (*stack, macro_name))
-                wrapped = f"(?:{inner})"
-            else:
-                # Unknown vendor macro: treat as safe single non-empty token
-                wrapped = r"(?:\S+)"
-            total_work_chars += len(wrapped)
-            if total_work_chars > MAX_EXPANDED_GROK_CHARS * 2:
-                raise ValueError("grok_expansion_oversize")
-            return wrapped
-
-        expanded = _GROK_TOKEN_RE.sub(_rep, expr)
-        if len(expanded) > MAX_EXPANDED_GROK_CHARS:
-            raise ValueError("grok_expansion_oversize")
-        return expanded
-
+    """Check `grok.pattern_definitions` cycles/depth/size and expand `pattern` via Layer 0."""
     try:
-        expanded = _expand(pattern, ())
-    except ValueError as exc:
-        return (None, str(exc))
+        expanded = expand_grok_macros(
+            pattern,
+            pattern_definitions,
+            max_chars=MAX_EXPANDED_GROK_CHARS,
+            max_expansions=MAX_GROK_EXPANSIONS,
+            allow_unknown=True,
+            capture_groups=False,
+            convert_oniguruma=False,
+            validate_all_definitions=True,
+        )
+    except GrokExpansionError as exc:
+        return (None, exc.code)
     return (expanded, None)
 
 
@@ -1407,6 +1300,7 @@ def _build_rejection_result(
     created_at: str,
     schemas: SchemaRegistry,
     cas: CASStore,
+    persist_to_cas: bool = True,
 ) -> C5LintResult:
     deduped: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
@@ -1437,7 +1331,11 @@ def _build_rejection_result(
         "findings_truncated": truncated,
     }
     schemas.validate("C5Rejection v1", rejection)
-    rejection_sha256 = cas.put_json(rejection)
+    rejection_sha256 = (
+        cas.put_json(rejection)
+        if persist_to_cas
+        else sha256_prefixed(canonical_json_bytes(rejection))
+    )
     retry_feedback = [(f["code"], f["path"]) for f in capped]
     return C5LintResult(
         ok=False,
@@ -1451,7 +1349,15 @@ def _build_rejection_result(
     )
 
 
-def lint_raw_reply(
+@dataclass(frozen=True)
+class _EnvelopeResult:
+    """Parsed raw reply object and enriched `PatchProposal v1` envelope."""
+
+    parsed: dict[str, Any]
+    enriched: dict[str, Any]
+
+
+def _parse_and_validate_envelope(
     raw_bytes: bytes,
     *,
     job_id: str,
@@ -1461,89 +1367,64 @@ def lint_raw_reply(
     repairer: Literal["c4", "b1_v1", "manual"],
     model_id: str | None,
     request_digest: str | None,
-    base_pipelines: dict[str, dict[str, Any]],
-    schemas: SchemaRegistry,
-    cas: CASStore,
-    created_at: str | None = None,
-) -> C5LintResult:
-    """Validate raw reply bytes through C5 Checks #1-#10, enrich, and apply metadata-safe patch."""
-    if PRODUCER_TO_REPAIRER.get(producer) != repairer:
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            f"Producer/repairer bijection violated: {producer!r} vs {repairer!r}",
-            http_status=422,
-        )
-
-    ts = created_at if created_at is not None else utc_now_iso()
-    allowlist = schemas.allowlist
-    max_reply_bytes = int(allowlist["reply_limits"]["max_reply_bytes"])
-    allowed_processors: dict[str, Any] = dict(allowlist["allowed_processors"])
-    banned_procs: set[str] = set(str(p) for p in allowlist.get("banned_processors", []))
-
-    reply_digest = sha256_prefixed(raw_bytes)
-    reply_bytes = len(raw_bytes)
-
-    def _reject(items: list[dict[str, str]]) -> C5LintResult:
-        return _build_rejection_result(
-            findings=items,
-            job_id=job_id,
-            case_id=case_id,
-            attempt=attempt,
-            reply_digest=reply_digest,
-            reply_bytes=reply_bytes,
-            created_at=ts,
-            schemas=schemas,
-            cas=cas,
-        )
-
+    reply_digest: str,
+    ts: str,
+    max_reply_bytes: int,
+    banned_procs: set[str],
+) -> tuple[_EnvelopeResult | None, list[dict[str, str]]]:
+    """Run C5 Checks #1-#4 (size, controls, strict JSON, schema_version) and enrich envelope."""
     # Check #1: oversize (> 8192 bytes)
-    if reply_bytes > max_reply_bytes:
-        return _reject(
+    if len(raw_bytes) > max_reply_bytes:
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.OVERSIZE.value,
                     "path": "",
                     "detail": f"Raw reply exceeds maximum allowed size of {max_reply_bytes} bytes.",
                 }
-            ]
+            ],
         )
 
     # UTF-8 decode (invalid UTF-8 -> Check #3 not_json)
     try:
         raw_text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.NOT_JSON.value,
                     "path": "",
                     "detail": "Raw reply is not valid UTF-8 encoded JSON.",
                 }
-            ]
+            ],
         )
 
     # Check #2 (Phase A): raw unescaped 0x00..0x1F in strings or disallowed Unicode controls
     if _scan_raw_text_controls(raw_text):
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.CONTROL_CHARACTER.value,
                     "path": "",
                     "detail": "Disallowed raw control or format character detected in reply.",
                 }
-            ]
+            ],
         )
 
     # Check #3: strict JSON object parsing (reject deep nesting, NaN/Infinity/1e400 & duplicate keys)
     if _exceeds_json_nesting_depth(raw_text, MAX_JSON_NESTING_DEPTH):
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.NOT_JSON.value,
                     "path": "",
                     "detail": "Raw reply exceeds maximum allowed JSON nesting depth.",
                 }
-            ]
+            ],
         )
 
     try:
@@ -1554,53 +1435,57 @@ def lint_raw_reply(
             object_pairs_hook=_no_duplicate_keys_hook,
         )
     except (ValueError, RecursionError):
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.NOT_JSON.value,
                     "path": "",
                     "detail": "Raw reply is not a valid strict JSON object.",
                 }
-            ]
+            ],
         )
 
     if not isinstance(parsed, dict):
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.NOT_JSON.value,
                     "path": "",
                     "detail": "Top-level JSON reply must be a JSON object.",
                 }
-            ]
+            ],
         )
 
     # Check #2 (Phase B): decoded escaped Unicode control/format chars (e.g. \u202e, \u0007)
     ctrl_findings: list[dict[str, str]] = []
     _scan_decoded_controls(parsed, [], ctrl_findings, banned_procs=banned_procs)
     if ctrl_findings:
-        return _reject(ctrl_findings)
+        return (None, ctrl_findings)
 
     # Check #4: wrong_schema_version
     if parsed.get("schema_version") != "1.0.0":
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.WRONG_SCHEMA_VERSION.value,
                     "path": "/schema_version",
                     "detail": "Unsupported or missing schema_version; expected 1.0.0.",
                 }
-            ]
+            ],
         )
     if "schema" in parsed and parsed.get("schema") != "PatchProposal v1":
-        return _reject(
+        return (
+            None,
             [
                 {
                     "code": ReasonCode.WRONG_SCHEMA_VERSION.value,
                     "path": "/schema",
                     "detail": "Unsupported schema identifier; expected PatchProposal v1.",
                 }
-            ]
+            ],
         )
 
     # Enrich raw reply into PatchProposal v1 (strict producer <-> repairer provenance)
@@ -1622,8 +1507,6 @@ def lint_raw_reply(
     }
 
     findings: list[dict[str, str]] = []
-
-    # Top-level unknown key inspection (#7) before stripping/enrichment
     kind = parsed.get("kind")
     if kind == "patch":
         allowed_top: set[str] = {"schema_version", "kind", "ops", "explanation"}
@@ -1639,14 +1522,15 @@ def lint_raw_reply(
             findings.append(
                 {
                     "code": ReasonCode.UNKNOWN_KEY.value,
-                    "path": _format_path([sanitize_unknown_key(str(k))], allow_banned_proc=banned_procs),
+                    "path": _format_path(
+                        [sanitize_unknown_key(str(k))], allow_banned_proc=banned_procs
+                    ),
                     "detail": "Unknown or disallowed top-level key in proposal.",
                 }
             )
         elif k not in ("schema", "schema_version"):
             enriched[k] = copy.deepcopy(v)
 
-    # Inspect abstention_reason keys if present
     abst = parsed.get("abstention_reason")
     if isinstance(abst, dict):
         for k in abst:
@@ -1662,21 +1546,185 @@ def lint_raw_reply(
                     }
                 )
 
-    # Checks #5, #6, #7 over ops[]
-    ops = parsed.get("ops")
+    return (_EnvelopeResult(parsed=parsed, enriched=enriched), findings)
+
+
+def _validate_field_policies(
+    ops: Any,
+    *,
+    allowed_processors: dict[str, Any],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Enforce Check #8 ASCII field-name, grok definition key, and leading-`_` capture policies."""
+    if not isinstance(ops, list):
+        return
+    for op_idx, op in enumerate(ops):
+        if not isinstance(op, dict):
+            continue
+        proc = op.get("processor")
+        if not isinstance(proc, dict):
+            continue
+        for ptype, pparams in proc.items():
+            ptype_s = str(ptype)
+            if ptype_s not in allowed_processors or not isinstance(pparams, dict):
+                continue
+            param_defs = allowed_processors[ptype_s]["parameters"]
+            for pk, pv in pparams.items():
+                if pk not in param_defs:
+                    continue
+                ptype_spec = param_defs[pk].get("type")
+                if ptype_spec == "field_name":
+                    if not _is_valid_field_name(pv):
+                        findings.append(
+                            {
+                                "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                "path": _format_path(
+                                    ["ops", str(op_idx), "processor", ptype_s, str(pk)],
+                                    allow_banned_proc=banned_procs,
+                                ),
+                                "detail": (
+                                    "Field name must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$ "
+                                    "and must not start with '_'."
+                                ),
+                            }
+                        )
+                elif ptype_spec == "array<field_name>" and isinstance(pv, list):
+                    for f_idx, fname in enumerate(pv):
+                        if not _is_valid_field_name(fname):
+                            findings.append(
+                                {
+                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                    "path": _format_path(
+                                        [
+                                            "ops",
+                                            str(op_idx),
+                                            "processor",
+                                            ptype_s,
+                                            str(pk),
+                                            str(f_idx),
+                                        ],
+                                        allow_banned_proc=banned_procs,
+                                    ),
+                                    "detail": (
+                                        "Field name entry must match ASCII policy "
+                                        "^[a-zA-Z0-9_.-]{1,128}$ and must not start with '_'."
+                                    ),
+                                }
+                            )
+                if ptype_s == "grok" and pk == "pattern_definitions" and isinstance(pv, dict):
+                    for def_k, def_v in pv.items():
+                        if not isinstance(def_k, str) or _GROK_DEF_KEY_RE.fullmatch(def_k) is None:
+                            findings.append(
+                                {
+                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                    "path": _format_path(
+                                        [
+                                            "ops",
+                                            str(op_idx),
+                                            "processor",
+                                            "grok",
+                                            "pattern_definitions",
+                                            sanitize_unknown_key(str(def_k)),
+                                        ],
+                                        allow_banned_proc=banned_procs,
+                                    ),
+                                    "detail": "Grok pattern_definitions key must match ^[A-Z0-9_]{1,64}$.",
+                                }
+                            )
+                        elif isinstance(def_v, str) and _has_disallowed_grok_capture_field(def_v):
+                            findings.append(
+                                {
+                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                    "path": _format_path(
+                                        [
+                                            "ops",
+                                            str(op_idx),
+                                            "processor",
+                                            "grok",
+                                            "pattern_definitions",
+                                            sanitize_unknown_key(str(def_k)),
+                                        ],
+                                        allow_banned_proc=banned_procs,
+                                    ),
+                                    "detail": "Grok capture field name must not start with '_'.",
+                                }
+                            )
+                elif ptype_s == "grok" and pk == "patterns" and isinstance(pv, list):
+                    for pat_idx, pat in enumerate(pv):
+                        if isinstance(pat, str) and _has_disallowed_grok_capture_field(pat):
+                            findings.append(
+                                {
+                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                    "path": _format_path(
+                                        [
+                                            "ops",
+                                            str(op_idx),
+                                            "processor",
+                                            "grok",
+                                            "patterns",
+                                            str(pat_idx),
+                                        ],
+                                        allow_banned_proc=banned_procs,
+                                    ),
+                                    "detail": "Grok capture field name must not start with '_'.",
+                                }
+                            )
+                elif ptype_s == "dissect" and pk == "pattern" and isinstance(pv, str):
+                    if _has_disallowed_dissect_capture_field(pv):
+                        findings.append(
+                            {
+                                "code": ReasonCode.SCHEMA_VIOLATION.value,
+                                "path": _format_path(
+                                    ["ops", str(op_idx), "processor", "dissect", "pattern"],
+                                    allow_banned_proc=banned_procs,
+                                ),
+                                "detail": "Dissect capture field name must not start with '_'.",
+                            }
+                        )
+                elif (
+                    ptype_s == "kv"
+                    and pk == "prefix"
+                    and isinstance(pv, str)
+                    and pv.startswith("_")
+                    and not pparams.get("target_field")
+                ):
+                    findings.append(
+                        {
+                            "code": ReasonCode.SCHEMA_VIOLATION.value,
+                            "path": _format_path(
+                                ["ops", str(op_idx), "processor", "kv", "prefix"],
+                                allow_banned_proc=banned_procs,
+                            ),
+                            "detail": "KV root prefix must not start with '_'.",
+                        }
+                    )
+
+
+def _validate_patch_ops_phase(
+    ops: Any,
+    enriched: dict[str, Any],
+    *,
+    allowed_processors: dict[str, Any],
+    banned_procs: set[str],
+    schemas: SchemaRegistry,
+    findings: list[dict[str, str]],
+) -> None:
+    """Run C5 Checks #5-#8 (`script_or_condition`, `processor_not_allowed`, `unknown_key`, schema)."""
     if isinstance(ops, list):
         for op_idx, op in enumerate(ops):
             if not isinstance(op, dict):
                 continue
             op_prefix = ["ops", str(op_idx)]
 
-            # Check #5 on op root
             for forbidden in ("script", "if"):
                 if forbidden in op:
                     findings.append(
                         {
                             "code": ReasonCode.SCRIPT_OR_CONDITION.value,
-                            "path": _format_path([*op_prefix, forbidden], allow_banned_proc=banned_procs),
+                            "path": _format_path(
+                                [*op_prefix, forbidden], allow_banned_proc=banned_procs
+                            ),
                             "detail": "Script or condition key is forbidden by allowlist-1.0.0.",
                         }
                     )
@@ -1708,7 +1756,6 @@ def lint_raw_reply(
 
             for ptype, pparams in proc.items():
                 ptype_s = str(ptype)
-                # Check #5: script processor key
                 if ptype_s == "script":
                     findings.append(
                         {
@@ -1722,7 +1769,6 @@ def lint_raw_reply(
                     )
                     continue
 
-                # Check #5: `if` or `script` parameter inside any processor (even banned ones!)
                 safe_ptype = (
                     ptype_s
                     if (ptype_s in allowed_processors or ptype_s in banned_procs)
@@ -1763,7 +1809,8 @@ def lint_raw_reply(
                                         str(pk)
                                         if (
                                             ptype_s in allowed_processors
-                                            and str(pk) in allowed_processors[ptype_s]["parameters"]
+                                            and str(pk)
+                                            in allowed_processors[ptype_s]["parameters"]
                                         )
                                         else sanitize_unknown_key(str(pk))
                                     ),
@@ -1772,7 +1819,6 @@ def lint_raw_reply(
                                 banned_procs=banned_procs,
                             )
 
-                # Check #6: processor_not_allowed
                 if ptype_s not in allowed_processors:
                     findings.append(
                         {
@@ -1786,7 +1832,6 @@ def lint_raw_reply(
                     )
                     continue
 
-                # Check #7: unknown_key inside allowed processor parameters
                 if isinstance(pparams, dict):
                     allowed_param_defs: dict[str, Any] = allowed_processors[ptype_s]["parameters"]
                     for pk in pparams:
@@ -1810,7 +1855,6 @@ def lint_raw_reply(
                                 }
                             )
 
-    # Check #8: schema_violation (full Draft 2020-12 PatchProposal v1 + ASCII field_name policy)
     has_5_to_7 = any(
         f["code"]
         in (
@@ -1839,150 +1883,168 @@ def lint_raw_reply(
                 }
             )
 
-    # Explicit ASCII field_name & grok.pattern_definitions key checks (#8)
-    if isinstance(ops, list):
-        for op_idx, op in enumerate(ops):
-            if not isinstance(op, dict):
-                continue
-            proc = op.get("processor")
-            if not isinstance(proc, dict):
-                continue
-            for ptype, pparams in proc.items():
-                ptype_s = str(ptype)
-                if ptype_s not in allowed_processors or not isinstance(pparams, dict):
-                    continue
-                param_defs = allowed_processors[ptype_s]["parameters"]
-                for pk, pv in pparams.items():
-                    if pk not in param_defs:
-                        continue
-                    ptype_spec = param_defs[pk].get("type")
-                    if ptype_spec == "field_name":
-                        if not _is_valid_field_name(pv):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        ["ops", str(op_idx), "processor", ptype_s, str(pk)],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": (
-                                        "Field name must match ASCII policy ^[a-zA-Z0-9_.-]{1,128}$ "
-                                        "and must not start with '_'."
-                                    ),
-                                }
-                            )
-                    elif ptype_spec == "array<field_name>" and isinstance(pv, list):
-                        for f_idx, fname in enumerate(pv):
-                            if not _is_valid_field_name(fname):
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                ptype_s,
-                                                str(pk),
-                                                str(f_idx),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
-                                        "detail": (
-                                            "Field name entry must match ASCII policy "
-                                            "^[a-zA-Z0-9_.-]{1,128}$ and must not start with '_'."
-                                        ),
-                                    }
-                                )
-                    if ptype_s == "grok" and pk == "pattern_definitions" and isinstance(pv, dict):
-                        for def_k, def_v in pv.items():
-                            if not isinstance(def_k, str) or _GROK_DEF_KEY_RE.fullmatch(def_k) is None:
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                "grok",
-                                                "pattern_definitions",
-                                                sanitize_unknown_key(str(def_k)),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
-                                        "detail": "Grok pattern_definitions key must match ^[A-Z0-9_]{1,64}$.",
-                                    }
-                                )
-                            elif isinstance(def_v, str) and _has_disallowed_grok_capture_field(def_v):
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                "grok",
-                                                "pattern_definitions",
-                                                sanitize_unknown_key(str(def_k)),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
-                                        "detail": "Grok capture field name must not start with '_'.",
-                                    }
-                                )
-                    elif ptype_s == "grok" and pk == "patterns" and isinstance(pv, list):
-                        for pat_idx, pat in enumerate(pv):
-                            if isinstance(pat, str) and _has_disallowed_grok_capture_field(pat):
-                                findings.append(
-                                    {
-                                        "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                "grok",
-                                                "patterns",
-                                                str(pat_idx),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
-                                        "detail": "Grok capture field name must not start with '_'.",
-                                    }
-                                )
-                    elif ptype_s == "dissect" and pk == "pattern" and isinstance(pv, str):
-                        if _has_disallowed_dissect_capture_field(pv):
-                            findings.append(
-                                {
-                                    "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                    "path": _format_path(
-                                        ["ops", str(op_idx), "processor", "dissect", "pattern"],
-                                        allow_banned_proc=banned_procs,
-                                    ),
-                                    "detail": "Dissect capture field name must not start with '_'.",
-                                }
-                            )
-                    elif (
-                        ptype_s == "kv"
-                        and pk == "prefix"
-                        and isinstance(pv, str)
-                        and pv.startswith("_")
-                        and not pparams.get("target_field")
-                    ):
-                        findings.append(
-                            {
-                                "code": ReasonCode.SCHEMA_VIOLATION.value,
-                                "path": _format_path(
-                                    ["ops", str(op_idx), "processor", "kv", "prefix"],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": "KV root prefix must not start with '_'.",
-                            }
-                        )
+    _validate_field_policies(
+        ops,
+        allowed_processors=allowed_processors,
+        banned_procs=banned_procs,
+        findings=findings,
+    )
 
-    # Check #9: static redos_risk (regex patterns, grok definitions & separators)
+
+def _validate_pointers_phase(
+    ops: Any,
+    kind: Any,
+    *,
+    base_pipelines: dict[str, dict[str, Any]],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Run C5 Check #10 (`bad_pointer`): bounds, protected deletes, uniqueness, descending order."""
+    if not isinstance(ops, list) or kind != "patch":
+        return
+    seen_targets: set[tuple[str, str]] = set()
+    per_pipeline_ops: dict[str, list[tuple[int, str, int]]] = {}
+
+    for op_idx, op in enumerate(ops):
+        if not isinstance(op, dict):
+            continue
+        pname = op.get("pipeline")
+        ptr = op.get("pointer")
+        op_kind = str(op.get("op", ""))
+
+        if not isinstance(pname, str) or pname not in base_pipelines:
+            findings.append(
+                {
+                    "code": ReasonCode.BAD_POINTER.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "pipeline"], allow_banned_proc=banned_procs
+                    ),
+                    "detail": "Target pipeline is not present in base_pipelines.",
+                }
+            )
+            continue
+
+        if not isinstance(ptr, str) or _POINTER_RE.fullmatch(ptr) is None:
+            findings.append(
+                {
+                    "code": ReasonCode.BAD_POINTER.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "pointer"], allow_banned_proc=banned_procs
+                    ),
+                    "detail": "Pointer must match ^/processors/(0|[1-9][0-9]{0,3})$.",
+                }
+            )
+            continue
+
+        idx = int(ptr.rsplit("/", 1)[-1])
+        base_procs = base_pipelines[pname].get("processors", [])
+        n_procs = len(base_procs) if isinstance(base_procs, list) else 0
+
+        if op_kind == "insert":
+            in_bounds = 0 <= idx <= n_procs
+        elif op_kind in ("replace", "delete"):
+            in_bounds = 0 <= idx < n_procs
+        else:
+            in_bounds = True
+
+        if not in_bounds:
+            findings.append(
+                {
+                    "code": ReasonCode.BAD_POINTER.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "pointer"], allow_banned_proc=banned_procs
+                    ),
+                    "detail": "Processor pointer index is out of bounds for target pipeline.",
+                }
+            )
+            continue
+
+        if op_kind == "delete" and isinstance(base_procs, list):
+            protected = _processor_protected_delete_keys(base_procs[idx])
+            if protected:
+                findings.append(
+                    {
+                        "code": (
+                            ReasonCode.SCRIPT_OR_CONDITION.value
+                            if "if" in protected
+                            else ReasonCode.BAD_POINTER.value
+                        ),
+                        "path": _format_path(
+                            ["ops", str(op_idx), "pointer"],
+                            allow_banned_proc=banned_procs,
+                        ),
+                        "detail": (
+                            "Cannot delete processor carrying protected guardrail metadata "
+                            "(if/on_failure/ignore_failure)."
+                        ),
+                    }
+                )
+                continue
+
+        target_key = (pname, ptr)
+        if target_key in seen_targets:
+            findings.append(
+                {
+                    "code": ReasonCode.BAD_POINTER.value,
+                    "path": _format_path(
+                        ["ops", str(op_idx), "pointer"], allow_banned_proc=banned_procs
+                    ),
+                    "detail": "Duplicate patch op targeting the same (pipeline, pointer).",
+                }
+            )
+            continue
+        seen_targets.add(target_key)
+        per_pipeline_ops.setdefault(pname, []).append((op_idx, op_kind, idx))
+
+    for pname_check, pipe_entries in per_pipeline_ops.items():
+        if len(pipe_entries) > 1 and any(
+            entry_op in ("insert", "delete") for _, entry_op, _ in pipe_entries
+        ):
+            for pos in range(1, len(pipe_entries)):
+                prev_idx = pipe_entries[pos - 1][2]
+                cur_op_idx, _, cur_idx = pipe_entries[pos]
+                if cur_idx >= prev_idx:
+                    findings.append(
+                        {
+                            "code": ReasonCode.BAD_POINTER.value,
+                            "path": _format_path(
+                                ["ops", str(cur_op_idx), "pointer"],
+                                allow_banned_proc=banned_procs,
+                            ),
+                            "detail": (
+                                "Multi-op patch with insert/delete on same pipeline must "
+                                "order pointers strictly descending."
+                            ),
+                        }
+                    )
+        orig_procs = base_pipelines[pname_check].get("processors", [])
+        orig_count = len(orig_procs) if isinstance(orig_procs, list) else 0
+        net_delta = sum(1 for _, op_k, _ in pipe_entries if op_k == "insert") - sum(
+            1 for _, op_k, _ in pipe_entries if op_k == "delete"
+        )
+        if orig_count + net_delta <= 0:
+            last_op_idx = pipe_entries[-1][0]
+            findings.append(
+                {
+                    "code": ReasonCode.BAD_POINTER.value,
+                    "path": _format_path(
+                        ["ops", str(last_op_idx), "pointer"],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "Patch would leave target pipeline with zero processors.",
+                }
+            )
+
+
+def _validate_redos_and_patterns_phase(
+    ops: Any,
+    kind: Any,
+    *,
+    base_pipelines: dict[str, dict[str, Any]],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Run C5 Checks #9 (`redos_risk`, gsub replacement, separators) and #10 (`bad_pointer`)."""
     if isinstance(ops, list):
         for op_idx, op in enumerate(ops):
             if not isinstance(op, dict):
@@ -2003,22 +2065,23 @@ def lint_raw_reply(
                         else {}
                     )
                     for def_k, def_v in pdefs.items():
+                        def_path = _format_path(
+                            [
+                                "ops",
+                                str(op_idx),
+                                "processor",
+                                "grok",
+                                "pattern_definitions",
+                                sanitize_unknown_key(def_k),
+                            ],
+                            allow_banned_proc=banned_procs,
+                        )
                         expanded_def, def_err = _check_grok_definitions_and_expand(def_v, pdefs)
                         if def_err is not None:
                             findings.append(
                                 {
                                     "code": ReasonCode.REDOS_RISK.value,
-                                    "path": _format_path(
-                                        [
-                                            "ops",
-                                            str(op_idx),
-                                            "processor",
-                                            "grok",
-                                            "pattern_definitions",
-                                            sanitize_unknown_key(def_k),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
+                                    "path": def_path,
                                     "detail": "Grok pattern_definitions failed static cycle or depth check.",
                                 }
                             )
@@ -2027,17 +2090,7 @@ def lint_raw_reply(
                             findings.append(
                                 {
                                     "code": ReasonCode.REDOS_RISK.value,
-                                    "path": _format_path(
-                                        [
-                                            "ops",
-                                            str(op_idx),
-                                            "processor",
-                                            "grok",
-                                            "pattern_definitions",
-                                            sanitize_unknown_key(def_k),
-                                        ],
-                                        allow_banned_proc=banned_procs,
-                                    ),
+                                    "path": def_path,
                                     "detail": "Grok pattern definition exceeds regex group nesting limit.",
                                 }
                             )
@@ -2048,17 +2101,7 @@ def lint_raw_reply(
                                 findings.append(
                                     {
                                         "code": ReasonCode.REDOS_RISK.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                "grok",
-                                                "pattern_definitions",
-                                                sanitize_unknown_key(def_k),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
+                                        "path": def_path,
                                         "detail": f"Static regex ReDoS check failed ({r_err}).",
                                     }
                                 )
@@ -2068,21 +2111,22 @@ def lint_raw_reply(
                         for pat_idx, pat in enumerate(patterns):
                             if not isinstance(pat, str):
                                 continue
+                            pat_path = _format_path(
+                                [
+                                    "ops",
+                                    str(op_idx),
+                                    "processor",
+                                    "grok",
+                                    "patterns",
+                                    str(pat_idx),
+                                ],
+                                allow_banned_proc=banned_procs,
+                            )
                             if _count_paren_depth(pat) >= 8:
                                 findings.append(
                                     {
                                         "code": ReasonCode.REDOS_RISK.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                "grok",
-                                                "patterns",
-                                                str(pat_idx),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
+                                        "path": pat_path,
                                         "detail": "Static regex ReDoS check failed (group_nesting_depth_ge_8).",
                                     }
                                 )
@@ -2092,17 +2136,7 @@ def lint_raw_reply(
                                 findings.append(
                                     {
                                         "code": ReasonCode.REDOS_RISK.value,
-                                        "path": _format_path(
-                                            [
-                                                "ops",
-                                                str(op_idx),
-                                                "processor",
-                                                "grok",
-                                                "patterns",
-                                                str(pat_idx),
-                                            ],
-                                            allow_banned_proc=banned_procs,
-                                        ),
+                                        "path": pat_path,
                                         "detail": f"Static regex ReDoS check failed ({exp_err}).",
                                     }
                                 )
@@ -2113,17 +2147,7 @@ def lint_raw_reply(
                                     findings.append(
                                         {
                                             "code": ReasonCode.REDOS_RISK.value,
-                                            "path": _format_path(
-                                                [
-                                                    "ops",
-                                                    str(op_idx),
-                                                    "processor",
-                                                    "grok",
-                                                    "patterns",
-                                                    str(pat_idx),
-                                                ],
-                                                allow_banned_proc=banned_procs,
-                                            ),
+                                            "path": pat_path,
                                             "detail": f"Static regex ReDoS check failed ({r_err}).",
                                         }
                                     )
@@ -2185,141 +2209,30 @@ def lint_raw_reply(
                             }
                         )
 
-    # Check #10: bad_pointer (pipeline membership, syntax, bounds, uniqueness, descending order)
-    if isinstance(ops, list) and kind == "patch":
-        seen_targets: set[tuple[str, str]] = set()
-        per_pipeline_ops: dict[str, list[tuple[int, str, int]]] = {}
+    _validate_pointers_phase(
+        ops,
+        kind,
+        base_pipelines=base_pipelines,
+        banned_procs=banned_procs,
+        findings=findings,
+    )
 
-        for op_idx, op in enumerate(ops):
-            if not isinstance(op, dict):
-                continue
-            pname = op.get("pipeline")
-            ptr = op.get("pointer")
-            op_kind = str(op.get("op", ""))
 
-            if not isinstance(pname, str) or pname not in base_pipelines:
-                findings.append(
-                    {
-                        "code": ReasonCode.BAD_POINTER.value,
-                        "path": _format_path(["ops", str(op_idx), "pipeline"], allow_banned_proc=banned_procs),
-                        "detail": "Target pipeline is not present in base_pipelines.",
-                    }
-                )
-                continue
-
-            if not isinstance(ptr, str) or _POINTER_RE.fullmatch(ptr) is None:
-                findings.append(
-                    {
-                        "code": ReasonCode.BAD_POINTER.value,
-                        "path": _format_path(["ops", str(op_idx), "pointer"], allow_banned_proc=banned_procs),
-                        "detail": "Pointer must match ^/processors/(0|[1-9][0-9]{0,3})$.",
-                    }
-                )
-                continue
-
-            idx = int(ptr.rsplit("/", 1)[-1])
-            base_procs = base_pipelines[pname].get("processors", [])
-            n_procs = len(base_procs) if isinstance(base_procs, list) else 0
-
-            if op_kind == "insert":
-                in_bounds = 0 <= idx <= n_procs
-            elif op_kind in ("replace", "delete"):
-                in_bounds = 0 <= idx < n_procs
-            else:
-                in_bounds = True
-
-            if not in_bounds:
-                findings.append(
-                    {
-                        "code": ReasonCode.BAD_POINTER.value,
-                        "path": _format_path(["ops", str(op_idx), "pointer"], allow_banned_proc=banned_procs),
-                        "detail": "Processor pointer index is out of bounds for target pipeline.",
-                    }
-                )
-                continue
-
-            if op_kind == "delete" and isinstance(base_procs, list):
-                protected = _processor_protected_delete_keys(base_procs[idx])
-                if protected:
-                    findings.append(
-                        {
-                            "code": (
-                                ReasonCode.SCRIPT_OR_CONDITION.value
-                                if "if" in protected
-                                else ReasonCode.BAD_POINTER.value
-                            ),
-                            "path": _format_path(
-                                ["ops", str(op_idx), "pointer"],
-                                allow_banned_proc=banned_procs,
-                            ),
-                            "detail": (
-                                "Cannot delete processor carrying protected guardrail metadata "
-                                "(if/on_failure/ignore_failure)."
-                            ),
-                        }
-                    )
-                    continue
-
-            target_key = (pname, ptr)
-            if target_key in seen_targets:
-                findings.append(
-                    {
-                        "code": ReasonCode.BAD_POINTER.value,
-                        "path": _format_path(["ops", str(op_idx), "pointer"], allow_banned_proc=banned_procs),
-                        "detail": "Duplicate patch op targeting the same (pipeline, pointer).",
-                    }
-                )
-                continue
-            seen_targets.add(target_key)
-            per_pipeline_ops.setdefault(pname, []).append((op_idx, op_kind, idx))
-
-        # Strictly descending multi-op index ordering when insert or delete is present,
-        # and prohibit patches that leave a pipeline with zero processors.
-        for pname_check, pipe_entries in per_pipeline_ops.items():
-            if len(pipe_entries) > 1 and any(
-                entry_op in ("insert", "delete") for _, entry_op, _ in pipe_entries
-            ):
-                for pos in range(1, len(pipe_entries)):
-                    prev_idx = pipe_entries[pos - 1][2]
-                    cur_op_idx, _, cur_idx = pipe_entries[pos]
-                    if cur_idx >= prev_idx:
-                        findings.append(
-                            {
-                                "code": ReasonCode.BAD_POINTER.value,
-                                "path": _format_path(
-                                    ["ops", str(cur_op_idx), "pointer"],
-                                    allow_banned_proc=banned_procs,
-                                ),
-                                "detail": (
-                                    "Multi-op patch with insert/delete on same pipeline must "
-                                    "order pointers strictly descending."
-                                ),
-                            }
-                        )
-            orig_procs = base_pipelines[pname_check].get("processors", [])
-            orig_count = len(orig_procs) if isinstance(orig_procs, list) else 0
-            net_delta = sum(1 for _, op_k, _ in pipe_entries if op_k == "insert") - sum(
-                1 for _, op_k, _ in pipe_entries if op_k == "delete"
-            )
-            if orig_count + net_delta <= 0:
-                last_op_idx = pipe_entries[-1][0]
-                findings.append(
-                    {
-                        "code": ReasonCode.BAD_POINTER.value,
-                        "path": _format_path(
-                            ["ops", str(last_op_idx), "pointer"],
-                            allow_banned_proc=banned_procs,
-                        ),
-                        "detail": "Patch would leave target pipeline with zero processors.",
-                    }
-                )
-
-    if findings:
-        return _reject(findings)
-
-    # All 10 checks passed — persist validated PatchProposal v1 to CAS
+def _apply_and_finalize_candidate(
+    enriched: dict[str, Any],
+    *,
+    base_pipelines: dict[str, dict[str, Any]],
+    schemas: SchemaRegistry,
+    cas: CASStore,
+    persist_to_cas: bool = True,
+) -> C5LintResult:
+    """Validate enriched proposal, apply metadata-preserving ops, and compute candidate digest."""
     schemas.validate("PatchProposal v1", enriched)
-    proposal_sha256 = cas.put_json(enriched)
+    proposal_sha256 = (
+        cas.put_json(enriched)
+        if persist_to_cas
+        else sha256_prefixed(canonical_json_bytes(enriched))
+    )
 
     if enriched["kind"] == "abstain":
         return C5LintResult(
@@ -2333,7 +2246,6 @@ def lint_raw_reply(
             retry_feedback=[],
         )
 
-    # Apply ops to deep-copied pipelines preserving read-only metadata on `replace`
     candidate_pipelines: dict[str, dict[str, Any]] = copy.deepcopy(base_pipelines)
     ops_by_pipeline: dict[str, list[dict[str, Any]]] = {}
     for op in enriched["ops"]:
@@ -2345,11 +2257,21 @@ def lint_raw_reply(
             pipe_ops,
         )
 
-    primary_pipeline_name = str(enriched["ops"][0]["pipeline"])
-    cleaned_primary = strip_es_pipeline_timestamps(candidate_pipelines[primary_pipeline_name])
-    candidate_sha256 = cas.put_json(cleaned_primary)
-    # Sanity assert: digest matches canonical timestamp-stripped candidate JSON
-    expected_sha = sha256_prefixed(canonical_json_bytes(cleaned_primary))
+    # Single-pipeline patches hash the timestamp-stripped pipeline directly; multi-pipeline
+    # patches hash the full sorted map of all affected timestamp-stripped pipelines.
+    if len(ops_by_pipeline) == 1:
+        primary_pipeline_name = next(iter(ops_by_pipeline))
+        hash_payload: dict[str, Any] = strip_es_pipeline_timestamps(
+            candidate_pipelines[primary_pipeline_name]
+        )
+    else:
+        hash_payload = {
+            pname: strip_es_pipeline_timestamps(candidate_pipelines[pname])
+            for pname in sorted(ops_by_pipeline)
+        }
+
+    expected_sha = sha256_prefixed(canonical_json_bytes(hash_payload))
+    candidate_sha256 = cas.put_json(hash_payload) if persist_to_cas else expected_sha
     if candidate_sha256 != expected_sha:  # pragma: no cover
         raise WorkbenchError(
             ReasonCode.REFUSE_RUN,
@@ -2366,6 +2288,98 @@ def lint_raw_reply(
         rejection=None,
         rejection_sha256=None,
         retry_feedback=[],
+    )
+
+
+def lint_raw_reply(
+    raw_bytes: bytes,
+    *,
+    job_id: str,
+    case_id: str,
+    attempt: int,
+    producer: Literal["C4 Proposer", "B1 v1 baseline", "CLI manual"],
+    repairer: Literal["c4", "b1_v1", "manual"],
+    model_id: str | None,
+    request_digest: str | None,
+    base_pipelines: dict[str, dict[str, Any]],
+    schemas: SchemaRegistry,
+    cas: CASStore,
+    created_at: str | None = None,
+    persist_to_cas: bool = True,
+) -> C5LintResult:
+    """Validate raw reply bytes through C5 Checks #1-#10, enrich, and apply metadata-safe patch."""
+    if PRODUCER_TO_REPAIRER.get(producer) != repairer:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Producer/repairer bijection violated: {producer!r} vs {repairer!r}",
+            http_status=422,
+        )
+
+    ts = created_at if created_at is not None else utc_now_iso()
+    allowlist = schemas.allowlist
+    max_reply_bytes = int(allowlist["reply_limits"]["max_reply_bytes"])
+    allowed_processors: dict[str, Any] = dict(allowlist["allowed_processors"])
+    banned_procs: set[str] = {str(p) for p in allowlist.get("banned_processors", [])}
+
+    reply_digest = sha256_prefixed(raw_bytes)
+    reply_bytes = len(raw_bytes)
+
+    def _reject(items: list[dict[str, str]]) -> C5LintResult:
+        return _build_rejection_result(
+            findings=items,
+            job_id=job_id,
+            case_id=case_id,
+            attempt=attempt,
+            reply_digest=reply_digest,
+            reply_bytes=reply_bytes,
+            created_at=ts,
+            schemas=schemas,
+            cas=cas,
+            persist_to_cas=persist_to_cas,
+        )
+
+    envelope, findings = _parse_and_validate_envelope(
+        raw_bytes,
+        job_id=job_id,
+        case_id=case_id,
+        attempt=attempt,
+        producer=producer,
+        repairer=repairer,
+        model_id=model_id,
+        request_digest=request_digest,
+        reply_digest=reply_digest,
+        ts=ts,
+        max_reply_bytes=max_reply_bytes,
+        banned_procs=banned_procs,
+    )
+    if envelope is None:
+        return _reject(findings)
+
+    ops = envelope.parsed.get("ops")
+    _validate_patch_ops_phase(
+        ops,
+        envelope.enriched,
+        allowed_processors=allowed_processors,
+        banned_procs=banned_procs,
+        schemas=schemas,
+        findings=findings,
+    )
+    _validate_redos_and_patterns_phase(
+        ops,
+        envelope.parsed.get("kind"),
+        base_pipelines=base_pipelines,
+        banned_procs=banned_procs,
+        findings=findings,
+    )
+    if findings:
+        return _reject(findings)
+
+    return _apply_and_finalize_candidate(
+        envelope.enriched,
+        base_pipelines=base_pipelines,
+        schemas=schemas,
+        cas=cas,
+        persist_to_cas=persist_to_cas,
     )
 
 

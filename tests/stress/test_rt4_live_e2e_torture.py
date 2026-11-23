@@ -498,7 +498,7 @@ def test_rt4_03_http_llm_adapter_slowloris_redirect_proxy_null_telemetry_and_cor
     canary_hits = {"count": 0}
 
     class _CanaryHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def do_GET(self) -> None:
@@ -520,7 +520,7 @@ def test_rt4_03_http_llm_adapter_slowloris_redirect_proxy_null_telemetry_and_cor
     class _HostileLLMHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def do_POST(self) -> None:
@@ -701,7 +701,20 @@ def test_rt4_04_docker_es_adapter_non_2xx_flag_injection_curl_flags_and_rbac(
         with pytest.raises(ValueError, match="Invalid Docker container name"):
             DockerESAdapter(eval_container="eval-es", sandbox_container=bad_name)
 
-    adapter = DockerESAdapter("eval-es", "sandbox-es", timeout_s=12.0)
+    # 4a-bis. Fail-closed TLS default: HTTPS without ca_cert_path or allow_insecure_tls=True raises 503!
+    fail_closed_adapter = DockerESAdapter("eval-es", "sandbox-es", timeout_s=12.0)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    with pytest.raises(WorkbenchError) as e_tls:
+        fail_closed_adapter.simulate_pipeline("eval-es", "l15-read", {"processors": []}, [{"_source": {}}])
+    assert e_tls.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+    assert e_tls.value.http_status == 503
+
+    adapter = DockerESAdapter(
+        "eval-es",
+        "sandbox-es",
+        ca_cert_path="/etc/es/ca.crt",
+        timeout_s=12.0,
+    )
 
     # 4b. simulate_pipeline strictly forbids l15-c9 role fail-closed (403).
     with pytest.raises(WorkbenchError) as e_rbac:
@@ -909,7 +922,7 @@ def test_rt4_06_cli_url_quoting_307_http_exception_token_manifest_and_path_hidin
     received_paths: list[str] = []
 
     class _HostileAPIHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def do_GET(self) -> None:

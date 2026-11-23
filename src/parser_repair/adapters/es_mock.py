@@ -16,109 +16,47 @@ import copy
 import datetime as dt
 import ipaddress
 import json
+import logging
 import math
 import re
 import time
 import zoneinfo
+from collections.abc import Callable
 from typing import Any, Literal
 
 from parser_repair.adapters.base import AdapterMeta
+from parser_repair.core.grok_mapping import (
+    DISSECT_TOKEN_RE as _DISSECT_TOKEN_RE,
+)
+from parser_repair.core.grok_mapping import (
+    MAX_EXPANDED_GROK_CHARS,
+    MAX_GROK_EXPANSIONS,
+    STANDARD_GROK_MACROS,
+    GrokExpansionError,
+    check_docs_against_mapping_detailed,
+    expand_grok_with_captures,
+    flatten_leaf_fields,
+    lookup_mapping_field,
+    validate_es_mapping_type_reason,
+)
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _ROLE_READ = "l15-read"
 _ROLE_G5_SIM = "l15-g5-sim"
 _ROLE_C9 = "l15-c9"
 
-_STANDARD_GROK_MACROS: dict[str, str] = {
-    "USERNAME": r"[a-zA-Z0-9._-]+",
-    "USER": r"%{USERNAME}",
-    "INT": r"(?:[+-]?(?:[0-9]+))",
-    "POSINT": r"\b(?:[1-9][0-9]*)\b",
-    "NONNEGINT": r"\b(?:[0-9]+)\b",
-    "BASE10NUM": r"(?:[+-]?(?:(?:[0-9]+(?:\.[0-9]+)?)|(?:\.[0-9]+)))",
-    "NUMBER": r"(?:%{BASE10NUM})",
-    "WORD": r"\b\w+\b",
-    "NOTSPACE": r"\S+",
-    "SPACE": r"\s*",
-    "DATA": r".*?",
-    "GREEDYDATA": r".*",
-    "QUOTEDSTRING": r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""",
-    "UUID": r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}",
-    "IPV4": (
-        r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-    ),
-    "IPV6": (
-        r"(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
-        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
-        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
-    ),
-    "IP": r"(?:%{IPV6}|%{IPV4})",
-    "HOSTNAME": (
-        r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})"
-        r"(?:\.(?:[0-9A-Za-z][0-9A-Za-z-]{0,62}))*\.?\b"
-    ),
-    "IPORHOST": r"(?:%{IP}|%{HOSTNAME})",
-    "HOSTPORT": r"%{IPORHOST}:%{POSINT}",
-    "MAC": r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}",
-    "MONTH": (
-        r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
-        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b"
-    ),
-    "MONTHNUM": r"(?:0?[1-9]|1[0-2])",
-    "MONTHNUM2": r"(?:0[1-9]|1[0-2])",
-    "MONTHDAY": r"(?:(?:0[1-9])|(?:[12][0-9])|(?:3[01])|[1-9])",
-    "DAY": r"(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)",
-    "YEAR": r"(?:\d\d){1,2}",
-    "HOUR": r"(?:2[0123]|[01]?[0-9])",
-    "MINUTE": r"(?:[0-5][0-9])",
-    "SECOND": r"(?:(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)",
-    "TIME": r"(?!<[0-9])%{HOUR}:%{MINUTE}(?::%{SECOND})(?![0-9])",
-    "SYSLOGTIMESTAMP": r"%{MONTH} +%{MONTHDAY}(?: %{YEAR})? %{TIME}",
-    "ISO8601_TIMEZONE": r"(?:Z|[+-]%{HOUR}(?::?%{MINUTE}))",
-    "TIMESTAMP_ISO8601": (
-        r"%{YEAR}-%{MONTHNUM}-%{MONTHDAY}[T ]%{HOUR}:?%{MINUTE}(?::?%{SECOND})?%{ISO8601_TIMEZONE}?"
-    ),
-    "PROG": r"[\x21-\x5a\x5c\x5e-\x7e]+",
-    "SYSLOGPROG": r"%{PROG}(?:\[%{POSINT}\])?",
-    "URIPATH": r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%_\-]*)+",
-    "CISCO_TAG": r"%(?:ASA|FTD|PIX|FWSM)-\d+-\d+",
-    "CISCO_ACTION": r"Built|Teardown|Denied|Permitted|Deny|Permit|Dropped|Drop",
-    "CISCO_DIRECTION": r"inbound|outbound",
-    "CISCO_PROTOCOL": r"TCP|UDP|ICMP|GRE|ESP|tcp|udp|icmp",
-    "CISCO_REASON": r"[^,()]+",
-    "LOGLEVEL": (
-        r"(?:[Aa]lert|ALERT|[Tt]race|TRACE|[Dd]ebug|DEBUG|[Nn]otice|NOTICE|"
-        r"[Ii]nfo|INFO|[Ww]arn(?:ing)?|WARN(?:ING)?|[Ee]rr(?:or)?|ERR(?:OR)?|"
-        r"[Cc]rit(?:ical)?|CRIT(?:ICAL)?|[Ff]atal|FATAL)"
-    ),
-}
+_STANDARD_GROK_MACROS: dict[str, str] = STANDARD_GROK_MACROS
+_flatten_leaf_fields = flatten_leaf_fields
+_lookup_mapping_field = lookup_mapping_field
+_validate_value_against_es_type = validate_es_mapping_type_reason
 
-_GROK_TOKEN_RE = re.compile(
-    r"%\{(?P<macro>[A-Z0-9_]+)(?::(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?)?\}"
-)
-_ONIG_NAMED_GROUP_RE = re.compile(r"\(\?<([a-zA-Z0-9_.-]+)>")
 _MUSTACHE_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
-_DISSECT_TOKEN_RE = re.compile(r"%\{([^}]*)\}")
 _RFC3339_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?$"
 )
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-_ES_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "byte": (-128, 127),
-    "short": (-32768, 32767),
-    "integer": (-2147483648, 2147483647),
-    "long": (-9223372036854775808, 9223372036854775807),
-}
 
 _FALLBACK_TZ_OFFSETS: dict[str, dt.timedelta] = {
     "UTC": dt.timedelta(0),
@@ -203,18 +141,6 @@ def _del_dotted(doc: dict[str, Any], path: str) -> bool:
                 else:
                     break
     return removed
-
-
-def _flatten_leaf_fields(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Flatten nested dict fields into dotted ECS leaf paths for mapping checks."""
-    out: dict[str, Any] = {}
-    for key, val in doc.items():
-        full = f"{prefix}.{key}" if prefix else key
-        if isinstance(val, dict) and len(val) > 0:
-            out.update(_flatten_leaf_fields(val, full))
-        else:
-            out[full] = val
-    return out
 
 
 def _normalize_ctx_path(expr: str) -> str:
@@ -371,98 +297,21 @@ def _eval_if_expr(expr: str, doc: dict[str, Any]) -> bool:
     return False
 
 
-MAX_EXPANDED_GROK_CHARS: int = 8192
-MAX_GROK_EXPANSIONS: int = 512
-
-
 def _compile_grok_pattern(
     pattern: str,
     pattern_definitions: dict[str, str] | None,
 ) -> tuple[re.Pattern[str], dict[str, tuple[str, str | None]]]:
-    """Expand Grok macros recursively into a compiled Python regex + group map."""
-    macros = dict(_STANDARD_GROK_MACROS)
-    if pattern_definitions:
-        macros.update(pattern_definitions)
-
-    group_map: dict[str, tuple[str, str | None]] = {}
-    counter = 0
-    expansion_calls = 0
-    total_work_chars = len(pattern)
-
-    def _expand(expr: str, stack: tuple[str, ...]) -> str:
-        nonlocal counter, expansion_calls, total_work_chars
-        if len(stack) > 8:
-            raise _ProcessorError(
-                "illegal_argument_exception",
-                "Grok pattern definition nesting exceeded depth 8",
-            )
-        if len(expr) > MAX_EXPANDED_GROK_CHARS:
-            raise _ProcessorError(
-                "illegal_argument_exception",
-                "Expanded Grok pattern exceeds maximum allowed length",
-            )
-
-        def _replace_token(match: re.Match[str]) -> str:
-            nonlocal counter, expansion_calls, total_work_chars
-            expansion_calls += 1
-            if expansion_calls > MAX_GROK_EXPANSIONS:
-                raise _ProcessorError(
-                    "illegal_argument_exception",
-                    "Grok pattern macro expansion count exceeded limit",
-                )
-            macro_name = match.group("macro")
-            field_name = match.group("field")
-            cast_type = match.group("ctype")
-            if macro_name in stack:
-                raise _ProcessorError(
-                    "illegal_argument_exception",
-                    f"Grok pattern definition cycle detected for {macro_name}",
-                )
-            if macro_name not in macros:
-                raise _ProcessorError(
-                    "illegal_argument_exception",
-                    f"Unknown Grok macro: {macro_name}",
-                )
-            inner = _expand(macros[macro_name], (*stack, macro_name))
-            if field_name:
-                gname = f"__g{counter}"
-                counter += 1
-                group_map[gname] = (field_name, cast_type)
-                wrapped = f"(?P<{gname}>{inner})"
-            else:
-                wrapped = f"(?:{inner})"
-            total_work_chars += len(wrapped)
-            if total_work_chars > MAX_EXPANDED_GROK_CHARS * 2:
-                raise _ProcessorError(
-                    "illegal_argument_exception",
-                    "Expanded Grok pattern exceeds maximum allowed length",
-                )
-            return wrapped
-
-        expanded = _GROK_TOKEN_RE.sub(_replace_token, expr)
-        if len(expanded) > MAX_EXPANDED_GROK_CHARS:
-            raise _ProcessorError(
-                "illegal_argument_exception",
-                "Expanded Grok pattern exceeds maximum allowed length",
-            )
-
-        def _replace_onig(match: re.Match[str]) -> str:
-            nonlocal counter
-            field_name = match.group(1)
-            gname = f"__g{counter}"
-            counter += 1
-            group_map[gname] = (field_name, None)
-            return f"(?P<{gname}>"
-
-        final_expr = _ONIG_NAMED_GROUP_RE.sub(_replace_onig, expanded)
-        if len(final_expr) > MAX_EXPANDED_GROK_CHARS:
-            raise _ProcessorError(
-                "illegal_argument_exception",
-                "Expanded Grok pattern exceeds maximum allowed length",
-            )
-        return final_expr
-
-    regex_str = _expand(pattern, ())
+    """Expand Grok macros recursively via Layer 0 into a compiled Python regex + group map."""
+    try:
+        regex_str, group_map = expand_grok_with_captures(
+            pattern,
+            pattern_definitions,
+            max_chars=MAX_EXPANDED_GROK_CHARS,
+            max_expansions=MAX_GROK_EXPANSIONS,
+            allow_unknown=False,
+        )
+    except GrokExpansionError as exc:
+        raise _ProcessorError("illegal_argument_exception", exc.detail) from exc
     try:
         compiled = re.compile(regex_str)
     except re.error as exc:
@@ -832,82 +681,143 @@ def _resolve_timezone(tz_name: str | None) -> dt.tzinfo:
         raise _ProcessorError("illegal_argument_exception", f"Invalid timezone [{tz_name}]") from None
 
 
-def _java_fmt_to_strptime(fmt: str) -> list[str]:
-    """Translate Elastic Java DateTimeFormatter patterns to Python strptime safely."""
-    if fmt in ("ISO8601", "strict_date_optional_time", "UNIX", "UNIX_MS"):
-        return []
-    parts: list[str] = []
+_JAVA_TO_STRPTIME_TOKENS: dict[str, str] = {
+    "yyyy": "%Y",
+    "uuuu": "%Y",
+    "yy": "%y",
+    "uu": "%y",
+    "MMMM": "%B",
+    "MMM": "%b",
+    "MM": "%m",
+    "M": "%m",
+    "dd": "%d",
+    "d": "%d",
+    "EEEE": "%A",
+    "EEE": "%a",
+    "EE": "%a",
+    "E": "%a",
+    "HH": "%H",
+    "H": "%H",
+    "hh": "%I",
+    "h": "%I",
+    "a": "%p",
+    "mm": "%M",
+    "m": "%M",
+    "ss": "%S",
+    "s": "%S",
+    "XXX": "%z",
+    "XX": "%z",
+    "X": "%z",
+    "ZZZ": "%z",
+    "ZZ": "%z",
+    "Z": "%z",
+    "zzzz": "%Z",
+    "zzz": "%Z",
+    "zz": "%Z",
+    "z": "%Z",
+}
+
+_JAVA_FORMAT_TOKEN_HANDLERS: dict[str, Callable[[dt.datetime], str]] = {
+    "yyyy": lambda d: f"{d.year:04d}",
+    "uuuu": lambda d: f"{d.year:04d}",
+    "yy": lambda d: f"{d.year % 100:02d}",
+    "uu": lambda d: f"{d.year % 100:02d}",
+    "MMMM": lambda d: d.strftime("%B"),
+    "MMM": lambda d: d.strftime("%b"),
+    "MM": lambda d: f"{d.month:02d}",
+    "M": lambda d: str(d.month),
+    "dd": lambda d: f"{d.day:02d}",
+    "d": lambda d: str(d.day),
+    "EEEE": lambda d: d.strftime("%A"),
+    "EEE": lambda d: d.strftime("%a"),
+    "EE": lambda d: d.strftime("%a"),
+    "E": lambda d: d.strftime("%a"),
+    "HH": lambda d: f"{d.hour:02d}",
+    "H": lambda d: str(d.hour),
+    "hh": lambda d: d.strftime("%I"),
+    "h": lambda d: str(int(d.strftime("%I"))),
+    "a": lambda d: d.strftime("%p"),
+    "mm": lambda d: f"{d.minute:02d}",
+    "m": lambda d: str(d.minute),
+    "ss": lambda d: f"{d.second:02d}",
+    "s": lambda d: str(d.second),
+    "XXX": lambda _d: "Z",
+    "XX": lambda _d: "Z",
+    "X": lambda _d: "Z",
+    "Z": lambda _d: "Z",
+}
+
+
+def _scan_java_quoted_literal(fmt: str, start_idx: int) -> tuple[str, int]:
+    """Consume a Java DateTimeFormatter single-quoted literal starting at `start_idx`."""
+    length = len(fmt)
+    if start_idx + 1 < length and fmt[start_idx + 1] == "'":
+        return ("'", start_idx + 2)
+    idx = start_idx + 1
+    buf: list[str] = []
+    while idx < length:
+        c2 = fmt[idx]
+        if c2 == "'":
+            if idx + 1 < length and fmt[idx + 1] == "'":
+                buf.append("'")
+                idx += 2
+                continue
+            return ("".join(buf), idx + 1)
+        buf.append(c2)
+        idx += 1
+    return ("".join(buf), idx)
+
+
+def _iter_java_date_tokens(fmt: str) -> list[tuple[Literal["lit", "tok"], str]]:
+    """Tokenize a Java DateTimeFormatter pattern into `('lit', text)` and `('tok', run)` items."""
+    tokens: list[tuple[Literal["lit", "tok"], str]] = []
     idx = 0
     length = len(fmt)
     while idx < length:
         ch = fmt[idx]
         if ch == "'":
-            if idx + 1 < length and fmt[idx + 1] == "'":
-                parts.append("'")
-                idx += 2
-                continue
-            idx += 1
-            while idx < length:
-                c2 = fmt[idx]
-                if c2 == "'":
-                    if idx + 1 < length and fmt[idx + 1] == "'":
-                        parts.append("'")
-                        idx += 2
-                        continue
-                    idx += 1
-                    break
-                parts.append("%%" if c2 == "%" else c2)
-                idx += 1
-            continue
-        if ch.isascii() and ch.isalpha():
+            lit_text, idx = _scan_java_quoted_literal(fmt, idx)
+            tokens.append(("lit", lit_text))
+        elif ch.isascii() and ch.isalpha():
             end = idx + 1
             while end < length and fmt[end] == ch:
                 end += 1
-            run = fmt[idx:end]
+            tokens.append(("tok", fmt[idx:end]))
             idx = end
-            if run in ("yyyy", "uuuu"):
-                parts.append("%Y")
-            elif run in ("yy", "uu"):
-                parts.append("%y")
-            elif run == "MMMM":
-                parts.append("%B")
-            elif run == "MMM":
-                parts.append("%b")
-            elif run in ("MM", "M"):
-                parts.append("%m")
-            elif run in ("dd", "d"):
-                parts.append("%d")
-            elif run == "EEEE":
-                parts.append("%A")
-            elif run in ("EEE", "EE", "E"):
-                parts.append("%a")
-            elif run in ("HH", "H"):
-                parts.append("%H")
-            elif run in ("hh", "h"):
-                parts.append("%I")
-            elif run == "a":
-                parts.append("%p")
-            elif run in ("mm", "m"):
-                parts.append("%M")
-            elif run in ("ss", "s"):
-                parts.append("%S")
-            elif ch == "S":
-                parts.append("%f")
-            elif run in ("XXX", "XX", "X", "ZZZ", "ZZ", "Z"):
-                parts.append("%z")
-            elif run in ("zzzz", "zzz", "zz", "z"):
-                parts.append("%Z")
-            else:
-                parts.append(run)
-            continue
-        if ch == "%":
-            parts.append("%%")
         else:
-            parts.append(ch)
-        idx += 1
+            tokens.append(("lit", ch))
+            idx += 1
+    return tokens
+
+
+def _translate_java_strptime_token(run: str) -> str:
+    """Map one Java DateTimeFormatter pattern token run to a Python strptime directive."""
+    if run[0] == "S":
+        return "%f"
+    return _JAVA_TO_STRPTIME_TOKENS.get(run, run)
+
+
+def _render_java_date_token(parsed_utc: dt.datetime, run: str, frac6: str) -> str:
+    """Render one Java DateTimeFormatter pattern token run for a UTC datetime."""
+    if run[0] == "S":
+        width = len(run)
+        return (frac6 + ("0" * max(0, width - 6)))[:width]
+    handler = _JAVA_FORMAT_TOKEN_HANDLERS.get(run)
+    return handler(parsed_utc) if handler is not None else run
+
+
+def _java_fmt_to_strptime(fmt: str) -> list[str]:
+    """Translate Elastic Java DateTimeFormatter patterns to Python strptime safely."""
+    if fmt in ("ISO8601", "strict_date_optional_time", "UNIX", "UNIX_MS"):
+        return []
+    parts: list[str] = []
+    for kind, text in _iter_java_date_tokens(fmt):
+        if kind == "lit":
+            parts.append(text.replace("%", "%%"))
+        else:
+            parts.append(_translate_java_strptime_token(text))
 
     out = "".join(parts)
-    # Collapse double space before %d so Python strptime matches both single & double space
     candidates = [out]
     if "  %d" in out:
         candidates.append(out.replace("  %d", " %d"))
@@ -916,7 +826,11 @@ def _java_fmt_to_strptime(fmt: str) -> list[str]:
 
 def _format_date_output(parsed_utc: dt.datetime, output_format: str | None) -> str:
     """Format a UTC datetime using default ISO-8601 or Elastic Java `output_format`."""
-    if output_format is None or not output_format.strip() or output_format in ("ISO8601", "strict_date_optional_time"):
+    if (
+        output_format is None
+        or not output_format.strip()
+        or output_format in ("ISO8601", "strict_date_optional_time")
+    ):
         if parsed_utc.microsecond:
             ms = parsed_utc.microsecond // 1000
             return parsed_utc.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
@@ -926,85 +840,27 @@ def _format_date_output(parsed_utc: dt.datetime, output_format: str | None) -> s
     if output_format == "UNIX_MS":
         return str(int(parsed_utc.timestamp() * 1000))
 
-    parts: list[str] = []
-    idx = 0
-    length = len(output_format)
     frac6 = f"{parsed_utc.microsecond:06d}"
-    while idx < length:
-        ch = output_format[idx]
-        if ch == "'":
-            if idx + 1 < length and output_format[idx + 1] == "'":
-                parts.append("'")
-                idx += 2
-                continue
-            idx += 1
-            while idx < length:
-                c2 = output_format[idx]
-                if c2 == "'":
-                    if idx + 1 < length and output_format[idx + 1] == "'":
-                        parts.append("'")
-                        idx += 2
-                        continue
-                    idx += 1
-                    break
-                parts.append(c2)
-                idx += 1
-            continue
-        if ch.isascii() and ch.isalpha():
-            end = idx + 1
-            while end < length and output_format[end] == ch:
-                end += 1
-            run = output_format[idx:end]
-            idx = end
-            if run in ("yyyy", "uuuu"):
-                parts.append(f"{parsed_utc.year:04d}")
-            elif run in ("yy", "uu"):
-                parts.append(f"{parsed_utc.year % 100:02d}")
-            elif run == "MMMM":
-                parts.append(parsed_utc.strftime("%B"))
-            elif run == "MMM":
-                parts.append(parsed_utc.strftime("%b"))
-            elif run == "MM":
-                parts.append(f"{parsed_utc.month:02d}")
-            elif run == "M":
-                parts.append(str(parsed_utc.month))
-            elif run == "dd":
-                parts.append(f"{parsed_utc.day:02d}")
-            elif run == "d":
-                parts.append(str(parsed_utc.day))
-            elif run == "EEEE":
-                parts.append(parsed_utc.strftime("%A"))
-            elif run in ("EEE", "EE", "E"):
-                parts.append(parsed_utc.strftime("%a"))
-            elif run == "HH":
-                parts.append(f"{parsed_utc.hour:02d}")
-            elif run == "H":
-                parts.append(str(parsed_utc.hour))
-            elif run == "hh":
-                parts.append(parsed_utc.strftime("%I"))
-            elif run == "h":
-                parts.append(str(int(parsed_utc.strftime("%I"))))
-            elif run == "a":
-                parts.append(parsed_utc.strftime("%p"))
-            elif run == "mm":
-                parts.append(f"{parsed_utc.minute:02d}")
-            elif run == "m":
-                parts.append(str(parsed_utc.minute))
-            elif run == "ss":
-                parts.append(f"{parsed_utc.second:02d}")
-            elif run == "s":
-                parts.append(str(parsed_utc.second))
-            elif ch == "S":
-                width = len(run)
-                parts.append((frac6 + ("0" * max(0, width - 6)))[:width])
-            elif run in ("XXX", "XX", "X", "Z"):
-                parts.append("Z")
-            else:
-                parts.append(run)
-            continue
-        parts.append(ch)
-        idx += 1
+    parts = [
+        text if kind == "lit" else _render_java_date_token(parsed_utc, text, frac6)
+        for kind, text in _iter_java_date_tokens(output_format)
+    ]
     return "".join(parts)
+
+
+def _strptime_yearless(prep: str, py_fmt: str) -> dt.datetime:
+    """Parse a yearless timestamp using the current UTC year (leap-year fallback for Feb 29)."""
+    cur_year = dt.datetime.now(dt.UTC).year
+    try:
+        return dt.datetime.strptime(f"{cur_year} {prep}", f"%Y {py_fmt}")
+    except ValueError:
+        leap_year = cur_year - (cur_year % 4)
+        while not (leap_year % 4 == 0 and (leap_year % 100 != 0 or leap_year % 400 == 0)):
+            leap_year -= 4
+        parsed = dt.datetime.strptime(f"{leap_year} {prep}", f"%Y {py_fmt}")
+        if parsed.month == 2 and parsed.day == 29:
+            return parsed
+        raise
 
 
 def _parse_date_with_format(
@@ -1061,8 +917,7 @@ def _parse_date_with_format(
                 prep = re.sub(r"([+-]\d{2})$", r"\g<1>00", prep)
             try:
                 if needs_year:
-                    # Use leap year 2024 so yearless "Feb 29 ..." parses cleanly without 1900 failure
-                    parsed = dt.datetime.strptime(f"2024 {prep}", f"%Y {py_fmt}")
+                    parsed = _strptime_yearless(prep, py_fmt)
                 else:
                     parsed = dt.datetime.strptime(prep, py_fmt)
             except (ValueError, re.error):
@@ -1463,119 +1318,6 @@ _PROCESSOR_HANDLERS = {
 }
 
 
-def _lookup_mapping_field(
-    mapping: dict[str, Any],
-    field_path: str,
-) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """Resolve a dotted field path against an ES mapping properties tree.
-
-    Returns `(field_def_or_None, is_strict_dynamic, intermediate_scalar_type_or_None)`.
-    When an object is supplied for a field mapped as a scalar type (no `"properties"`),
-    `intermediate_scalar_type` is non-None so callers record `wrong_type` even if non-strict.
-    """
-    is_strict = mapping.get("dynamic") == "strict"
-    props = mapping.get("properties")
-    if not isinstance(props, dict):
-        return None, is_strict, None
-
-    # Support flat dotted property keys as well as nested `properties` objects
-    if field_path in props and isinstance(props[field_path], dict):
-        return props[field_path], is_strict, None
-
-    parts = field_path.split(".")
-    # Check flat dotted prefix keys mapped to scalar types (e.g. props["source.ip"] = {"type": "ip"})
-    for prefix_len in range(1, len(parts)):
-        prefix_key = ".".join(parts[:prefix_len])
-        flat_entry = props.get(prefix_key)
-        if isinstance(flat_entry, dict) and not isinstance(flat_entry.get("properties"), dict):
-            flat_type = flat_entry.get("type")
-            if isinstance(flat_type, str) and flat_type not in ("object", "nested", "flattened"):
-                return None, is_strict, flat_type
-            if flat_type == "flattened":
-                return None, False, None
-
-    cur_props: dict[str, Any] = props
-    for idx, part in enumerate(parts):
-        entry = cur_props.get(part)
-        if not isinstance(entry, dict):
-            return None, is_strict, None
-        if entry.get("dynamic") == "strict":
-            is_strict = True
-        if idx == len(parts) - 1:
-            return entry, is_strict, None
-        sub_props = entry.get("properties")
-        if not isinstance(sub_props, dict):
-            entry_type = entry.get("type")
-            if entry_type == "flattened":
-                return None, False, None
-            if isinstance(entry_type, str) and entry_type not in ("object", "nested"):
-                return None, is_strict, entry_type
-            return None, is_strict, None
-        cur_props = sub_props
-    return None, is_strict, None
-
-
-def _validate_value_against_es_type(
-    val: Any,
-    es_type: str,
-    field_path: str = "",
-) -> str | None:
-    """Validate a leaf value against an ES mapping field type; return error reason or None."""
-    if val is None:
-        return None
-    if isinstance(val, list):
-        for item in val:
-            err = _validate_value_against_es_type(item, es_type, field_path)
-            if err is not None:
-                return err
-        return None
-    if es_type == "ip":
-        if not isinstance(val, str):
-            return f"expected ip string, got {type(val).__name__}"
-        try:
-            ipaddress.ip_address(val)
-        except ValueError:
-            return f"[{val}] is not an IP string literal"
-        return None
-    if es_type in _ES_INT_BOUNDS:
-        if isinstance(val, bool) or not isinstance(val, int):
-            return f"expected {es_type}, got {type(val).__name__}"
-        lo, hi = _ES_INT_BOUNDS[es_type]
-        if not (lo <= val <= hi):
-            return f"value [{val}] out of signed {es_type} range [{lo}, {hi}]"
-        if (field_path == "port" or field_path.endswith(".port")) and not (0 <= val <= 65535):
-            return f"port value [{val}] out of valid TCP/UDP port range [0, 65535]"
-        return None
-    if es_type in ("float", "double", "half_float", "scaled_float"):
-        if isinstance(val, bool) or not isinstance(val, (int, float)):
-            return f"expected {es_type}, got {type(val).__name__}"
-        if not math.isfinite(val):
-            return f"non-finite {es_type} value [{val!r}] rejected"
-        return None
-    if es_type == "boolean":
-        if not isinstance(val, bool):
-            return f"expected boolean, got {type(val).__name__}"
-        return None
-    if es_type in ("keyword", "text", "wildcard"):
-        if not isinstance(val, str):
-            return f"expected {es_type} string, got {type(val).__name__}"
-        return None
-    if es_type == "date":
-        if isinstance(val, int) and not isinstance(val, bool):
-            lo, hi = _ES_INT_BOUNDS["long"]
-            if not (lo <= val <= hi):
-                return f"epoch date [{val}] out of signed long range"
-            return None
-        if not isinstance(val, str) or _parse_date_with_format(val, "strict_date_optional_time") is None:
-            return f"failed to parse date field [{val!r}]"
-        return None
-    if es_type in ("object", "nested", "flattened"):
-        if not isinstance(val, dict):
-            return f"expected {es_type} object, got {type(val).__name__}"
-        return None
-    return None
-
-
 class MockESAdapter:
     """Real-logic deterministic Elasticsearch 9.5.x adapter for Tier-1 execution."""
 
@@ -1649,8 +1391,25 @@ class MockESAdapter:
         """Register or replace an index mapping on eval-es for G5 validation."""
         self._index_mappings[index] = copy.deepcopy(mapping)
 
-    def get_index_mapping(self, index: str) -> dict[str, Any]:
-        """Return registered index mapping for index (or empty dict)."""
+    def get_index_mapping(
+        self,
+        node_or_index: str,
+        role: str | None = None,
+        index: str | None = None,
+    ) -> dict[str, Any]:
+        """Return registered index mapping via canonical `(node, role, index)` or legacy `(index)`."""
+        if role is None and index is None:
+            return copy.deepcopy(self._index_mappings.get(node_or_index, {}))
+        if role is None or index is None:
+            raise TypeError("get_index_mapping expects either (index) or (node, role, index)")
+        if role not in (_ROLE_READ, _ROLE_G5_SIM):
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                f"ES 403 Forbidden: role {role} cannot read index mapping on {node_or_index}",
+                http_status=403,
+                context={"node": node_or_index, "role": role},
+            )
+        self._require_node_up(node_or_index)
         return copy.deepcopy(self._index_mappings.get(index, {}))
 
     def seed_pipeline(
@@ -1929,105 +1688,25 @@ class MockESAdapter:
         sim_res = self.simulate_pipeline(node, role, pipeline, docs, verbose=False)
         mapping = self._index_mappings.get(index)
 
-        mapping_errors: list[dict[str, Any]] = []
-        pipeline_errors = 0
-        undeclared_fields = 0
-        wrong_type_fields = 0
-
-        for doc_idx, entry in enumerate(sim_res["docs"]):
-            if "error" in entry:
-                pipeline_errors += 1
-                continue
-            source = entry.get("doc", {}).get("_source", {})
-            leaves = _flatten_leaf_fields(source)
-            for field_path, val in leaves.items():
-                if field_path == "_ingest" or field_path.startswith("_ingest."):
-                    continue
-                if field_path.startswith("_"):
-                    undeclared_fields += 1
-                    mapping_errors.append(
-                        {
-                            "doc_index": doc_idx,
-                            "kind": "undeclared_field",
-                            "field": field_path,
-                            "reason": (
-                                f"Field [{field_path}] is a metadata field and cannot be "
-                                f"added inside a document"
-                            ),
-                        }
-                    )
-                    continue
-                if not mapping:
-                    continue
-                field_def, is_strict, scalar_conflict = _lookup_mapping_field(mapping, field_path)
-                if scalar_conflict is not None:
-                    wrong_type_fields += 1
-                    mapping_errors.append(
-                        {
-                            "doc_index": doc_idx,
-                            "kind": "wrong_type",
-                            "field": field_path,
-                            "expected_type": scalar_conflict,
-                            "reason": (
-                                f"object mapping tried to parse field [{field_path}] as object, "
-                                f"but parent is mapped as scalar [{scalar_conflict}]"
-                            ),
-                        }
-                    )
-                    continue
-                if field_def is None:
-                    if is_strict:
-                        undeclared_fields += 1
-                        mapping_errors.append(
-                            {
-                                "doc_index": doc_idx,
-                                "kind": "undeclared_field",
-                                "field": field_path,
-                                "reason": (
-                                    f"mapping set to strict, dynamic introduction of "
-                                    f"[{field_path}] is not allowed"
-                                ),
-                            }
-                        )
-                    continue
-                es_type = field_def.get("type")
-                if isinstance(field_def.get("properties"), dict) and not isinstance(es_type, str):
-                    is_valid_obj = (
-                        val is None
-                        or isinstance(val, dict)
-                        or (isinstance(val, list) and all(item is None or isinstance(item, dict) for item in val))
-                    )
-                    if not is_valid_obj:
-                        wrong_type_fields += 1
-                        mapping_errors.append(
-                            {
-                                "doc_index": doc_idx,
-                                "kind": "wrong_type",
-                                "field": field_path,
-                                "expected_type": "object",
-                                "reason": (
-                                    f"object mapping for [{field_path}] tried to parse field "
-                                    f"as object, but found scalar [{type(val).__name__}]"
-                                ),
-                            }
-                        )
-                    continue
-                if isinstance(es_type, str):
-                    type_err = _validate_value_against_es_type(val, es_type, field_path)
-                    if type_err is not None:
-                        wrong_type_fields += 1
-                        mapping_errors.append(
-                            {
-                                "doc_index": doc_idx,
-                                "kind": "wrong_type",
-                                "field": field_path,
-                                "expected_type": es_type,
-                                "reason": type_err,
-                            }
-                        )
+        docs_out: list[dict[str, Any]] = sim_res["docs"]
+        pipeline_errors = sum(
+            1 for entry in docs_out if isinstance(entry, dict) and entry.get("error") is not None
+        )
+        normalized_docs: list[dict[str, Any]] = [
+            (
+                {k: v for k, v in entry.items() if not (k == "error" and v is None)}
+                if isinstance(entry, dict) and entry.get("error") is None
+                else entry
+            )
+            for entry in docs_out
+        ]
+        undeclared_fields, wrong_type_fields, mapping_errors = check_docs_against_mapping_detailed(
+            normalized_docs,
+            mapping,
+        )
 
         return {
-            "docs": sim_res["docs"],
+            "docs": docs_out,
             "mapping_errors": mapping_errors,
             "pipeline_errors": pipeline_errors,
             "undeclared_fields": undeclared_fields,

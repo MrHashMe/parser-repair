@@ -8,10 +8,8 @@ verification). Never writes to `sandbox-es` and never accesses `ROLE_C9` or
 
 from __future__ import annotations
 
-import datetime as dt
-import ipaddress
 import json
-import math
+import logging
 import re
 import shutil
 import time
@@ -23,6 +21,20 @@ from parser_repair import RSIGMA_SCHEMA_VERSION, ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
 from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.grok_mapping import (
+    GROK_TOKEN_RE as _GROK_TOKEN_RE,
+)
+from parser_repair.core.grok_mapping import (
+    MAX_EXPANDED_GROK_CHARS,
+    MAX_GROK_EXPANSIONS,
+    STANDARD_GROK_MACROS,
+    GrokExpansionError,
+    check_docs_against_mapping,
+    expand_grok_macros,
+    flatten_leaf_fields,
+    lookup_mapping_field,
+    validate_es_mapping_type,
+)
 from parser_repair.core.platform_io import run_regex_with_timeout
 from parser_repair.core.rsigma_runner import RSigmaRunner, SigmaEvalResult
 from parser_repair.core.schemas import (
@@ -33,6 +45,8 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 DYNAMIC_PROBE_CLASSES: tuple[str, ...] = (
     "repeated_alpha_mismatch_tail",
@@ -92,93 +106,13 @@ _IPV4_RE = re.compile(
 _ISO8601_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?"
 )
-_ISO_DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_ES_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "byte": (-128, 127),
-    "short": (-32768, 32767),
-    "integer": (-2147483648, 2147483647),
-    "long": (-9223372036854775808, 9223372036854775807),
-}
 _SYSLOG_TS_RE = re.compile(
     r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}(?:\s+\d{4})?\s+\d{2}:\d{2}:\d{2}\b"
 )
-_GROK_TOKEN_RE = re.compile(
-    r"%\{(?P<macro>[A-Z0-9_]+)(?::(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?)?\}"
-)
-_ONIG_NAMED_GROUP_RE = re.compile(r"\(\?<([a-zA-Z0-9_.-]+)>")
-
-_GROK_MACROS: dict[str, str] = {
-    "USERNAME": r"[a-zA-Z0-9._-]+",
-    "USER": r"%{USERNAME}",
-    "INT": r"(?:[+-]?(?:[0-9]+))",
-    "POSINT": r"\b(?:[1-9][0-9]*)\b",
-    "NONNEGINT": r"\b(?:[0-9]+)\b",
-    "BASE10NUM": r"(?:[+-]?(?:(?:[0-9]+(?:\.[0-9]+)?)|(?:\.[0-9]+)))",
-    "NUMBER": r"(?:%{BASE10NUM})",
-    "WORD": r"\b\w+\b",
-    "NOTSPACE": r"\S+",
-    "SPACE": r"\s*",
-    "DATA": r".*?",
-    "GREEDYDATA": r".*",
-    "QUOTEDSTRING": r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""",
-    "UUID": r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}",
-    "IPV4": (
-        r"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-    ),
-    "IPV6": (
-        r"(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,7}:"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}"
-        r"|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}"
-        r"|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}"
-        r"|::(?:[Ff]{4}:)?(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
-        r"|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))"
-    ),
-    "IP": r"(?:%{IPV6}|%{IPV4})",
-    "HOSTNAME": (
-        r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})"
-        r"(?:\.(?:[0-9A-Za-z][0-9A-Za-z-]{0,62}))*\.?\b"
-    ),
-    "IPORHOST": r"(?:%{IP}|%{HOSTNAME})",
-    "HOSTPORT": r"%{IPORHOST}:%{POSINT}",
-    "MAC": r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}",
-    "MONTH": (
-        r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
-        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b"
-    ),
-    "MONTHNUM": r"(?:0?[1-9]|1[0-2])",
-    "MONTHNUM2": r"(?:0[1-9]|1[0-2])",
-    "MONTHDAY": r"(?:(?:0[1-9])|(?:[12][0-9])|(?:3[01])|[1-9])",
-    "DAY": r"(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)",
-    "YEAR": r"(?:\d\d){1,2}",
-    "HOUR": r"(?:2[0123]|[01]?[0-9])",
-    "MINUTE": r"(?:[0-5][0-9])",
-    "SECOND": r"(?:(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)",
-    "TIME": r"(?!<[0-9])%{HOUR}:%{MINUTE}(?::%{SECOND})(?![0-9])",
-    "SYSLOGTIMESTAMP": r"%{MONTH} +%{MONTHDAY}(?: %{YEAR})? %{TIME}",
-    "ISO8601_TIMEZONE": r"(?:Z|[+-]%{HOUR}(?::?%{MINUTE}))",
-    "TIMESTAMP_ISO8601": (
-        r"%{YEAR}-%{MONTHNUM}-%{MONTHDAY}[T ]%{HOUR}:?%{MINUTE}(?::?%{SECOND})?%{ISO8601_TIMEZONE}?"
-    ),
-    "PROG": r"[\x21-\x5a\x5c\x5e-\x7e]+",
-    "SYSLOGPROG": r"%{PROG}(?:\[%{POSINT}\])?",
-    "URIPATH": r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%_\-]*)+",
-    "CISCO_TAG": r"%(?:ASA|FTD|PIX|FWSM)-\d+-\d+",
-    "CISCO_ACTION": r"Built|Teardown|Denied|Permitted|Deny|Permit|Dropped|Drop",
-    "CISCO_DIRECTION": r"inbound|outbound",
-    "CISCO_PROTOCOL": r"TCP|UDP|ICMP|GRE|ESP|tcp|udp|icmp",
-    "CISCO_REASON": r"[^,()]+",
-    "LOGLEVEL": (
-        r"(?:[Aa]lert|ALERT|[Tt]race|TRACE|[Dd]ebug|DEBUG|[Nn]otice|NOTICE|"
-        r"[Ii]nfo|INFO|[Ww]arn(?:ing)?|WARN(?:ING)?|[Ee]rr(?:or)?|ERR(?:OR)?|"
-        r"[Cc]rit(?:ical)?|CRIT(?:ICAL)?|[Ff]atal|FATAL)"
-    ),
-}
+_GROK_MACROS: dict[str, str] = STANDARD_GROK_MACROS
+_flatten_leaf_fields = flatten_leaf_fields
+_lookup_mapping_field = lookup_mapping_field
+_validate_es_mapping_type = validate_es_mapping_type
 
 
 class CaseBundleLike(Protocol):
@@ -341,9 +275,6 @@ def generate_redos_probes(case_failing_line: str = "") -> list[tuple[str, str]]:
     return probes
 
 
-MAX_EXPANDED_GROK_CHARS: int = 8192
-MAX_GROK_EXPANSIONS: int = 512
-
 _WITNESS_BASE_CHARS: frozenset[str] = frozenset({"a", "0", " ", "\t", "/", "(", ")"})
 
 
@@ -453,64 +384,18 @@ def _expand_grok_to_regex(
     pattern: str,
     pattern_definitions: dict[str, str] | None = None,
 ) -> str | None:
-    """Expand Grok macro references to a Python-compilable regex string (or None on cycle/oversize)."""
-    macros = dict(_GROK_MACROS)
-    if pattern_definitions:
-        for k, v in pattern_definitions.items():
-            macros[str(k)] = str(v)
-
-    group_idx = 0
-    expansion_calls = 0
-    total_work_chars = len(pattern)
-
-    def _expand(expr: str, stack: tuple[str, ...]) -> str:
-        nonlocal group_idx, expansion_calls, total_work_chars
-        if len(stack) > 8:
-            raise ValueError("grok_depth_exceeded")
-        if len(expr) > MAX_EXPANDED_GROK_CHARS:
-            raise ValueError("grok_expansion_oversize")
-
-        def _sub_token(match: re.Match[str]) -> str:
-            nonlocal group_idx, expansion_calls, total_work_chars
-            expansion_calls += 1
-            if expansion_calls > MAX_GROK_EXPANSIONS:
-                raise ValueError("grok_expansion_oversize")
-            mname = match.group("macro")
-            fname = match.group("field")
-            if mname in stack:
-                raise ValueError("grok_cycle")
-            # Match C5 behavior: expand unknown vendor macros to (?:\S+) so trailing
-            # regex payloads (e.g. %{COMMONAPACHELOG}(a+){1,50}$) are still probed!
-            inner = r"\S+" if mname not in macros else _expand(macros[mname], (*stack, mname))
-            if fname:
-                gname = f"__g{group_idx}"
-                group_idx += 1
-                wrapped = f"(?P<{gname}>{inner})"
-            else:
-                wrapped = f"(?:{inner})"
-            total_work_chars += len(wrapped)
-            if total_work_chars > MAX_EXPANDED_GROK_CHARS * 2:
-                raise ValueError("grok_expansion_oversize")
-            return wrapped
-
-        expanded = _GROK_TOKEN_RE.sub(_sub_token, expr)
-        if len(expanded) > MAX_EXPANDED_GROK_CHARS:
-            raise ValueError("grok_expansion_oversize")
-
-        def _sub_onig(_match: re.Match[str]) -> str:
-            nonlocal group_idx
-            gname = f"__g{group_idx}"
-            group_idx += 1
-            return f"(?P<{gname}>"
-
-        final_expr = _ONIG_NAMED_GROUP_RE.sub(_sub_onig, expanded)
-        if len(final_expr) > MAX_EXPANDED_GROK_CHARS:
-            raise ValueError("grok_expansion_oversize")
-        return final_expr
-
+    """Expand Grok macro references to a Python-compilable regex string via Layer 0."""
     try:
-        return _expand(pattern, ())
-    except ValueError:
+        return expand_grok_macros(
+            pattern,
+            pattern_definitions,
+            max_chars=MAX_EXPANDED_GROK_CHARS,
+            max_expansions=MAX_GROK_EXPANSIONS,
+            allow_unknown=True,
+            capture_groups=True,
+            convert_oniguruma=True,
+        )
+    except GrokExpansionError:
         return None
 
 
@@ -591,21 +476,6 @@ def run_dynamic_redos_bank(
     return (len(failed) == 0, failed)
 
 
-def _flatten_leaf_fields(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Flatten nested ECS JSON document into dotted leaf field paths (ignoring `_ingest` only)."""
-    out: dict[str, Any] = {}
-    for key, val in doc.items():
-        ks = str(key)
-        if not prefix and (ks == "_ingest" or ks.startswith("_ingest.")):
-            continue
-        full = f"{prefix}.{ks}" if prefix else ks
-        if isinstance(val, dict) and len(val) > 0:
-            out.update(_flatten_leaf_fields(val, full))
-        else:
-            out[full] = val
-    return out
-
-
 def _json_value_equal(actual: Any, expected: Any) -> bool:
     """Strict JSON value AND type equality (`True != 1`, `1 != 1.0`, `'443' != 443`)."""
     if type(actual) is not type(expected):
@@ -621,157 +491,32 @@ def _json_value_equal(actual: Any, expected: Any) -> bool:
     return bool(actual == expected)
 
 
-def _lookup_mapping_field(
-    mapping: dict[str, Any],
-    field_path: str,
-) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """Resolve a dotted field path against an ES index mapping `properties` tree.
-
-    Returns `(field_def_or_None, is_strict_dynamic, intermediate_scalar_type_or_None)`.
-    """
-    is_strict = mapping.get("dynamic") == "strict"
-    props = mapping.get("properties")
-    if not isinstance(props, dict):
-        return None, is_strict, None
-
-    if field_path in props and isinstance(props[field_path], dict):
-        return props[field_path], is_strict, None
-
-    parts = field_path.split(".")
-    for prefix_len in range(1, len(parts)):
-        prefix_key = ".".join(parts[:prefix_len])
-        flat_entry = props.get(prefix_key)
-        if isinstance(flat_entry, dict) and not isinstance(flat_entry.get("properties"), dict):
-            flat_type = flat_entry.get("type")
-            if isinstance(flat_type, str) and flat_type not in ("object", "nested", "flattened"):
-                return None, is_strict, flat_type
-            if flat_type == "flattened":
-                return None, False, None
-
-    cur_props: dict[str, Any] = props
-    for idx, part in enumerate(parts):
-        entry = cur_props.get(part)
-        if not isinstance(entry, dict):
-            return None, is_strict, None
-        if entry.get("dynamic") == "strict":
-            is_strict = True
-        if idx == len(parts) - 1:
-            return entry, is_strict, None
-        sub_props = entry.get("properties")
-        if not isinstance(sub_props, dict):
-            entry_type = entry.get("type")
-            if entry_type == "flattened":
-                return None, False, None
-            if isinstance(entry_type, str) and entry_type not in ("object", "nested"):
-                return None, is_strict, entry_type
-            return None, is_strict, None
-        cur_props = sub_props
-    return None, is_strict, None
-
-
-def _is_valid_iso_date_str(raw: str) -> bool:
-    """Strictly validate ISO-8601 date or datetime string using calendar-aware fromisoformat."""
-    text = raw.strip()
-    if _ISO_DATE_ONLY_RE.fullmatch(text):
-        try:
-            dt.date.fromisoformat(text)
-        except ValueError:
-            return False
-        return True
-    if _ISO8601_RE.fullmatch(text) is None:
-        return False
-    iso_norm = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
-    try:
-        dt.datetime.fromisoformat(iso_norm)
-    except ValueError:
-        return False
-    return True
-
-
-def _validate_es_mapping_type(val: Any, es_type: str, field_path: str = "") -> bool:
-    """Check whether a leaf value conforms to a declared Elasticsearch mapping type."""
-    if val is None:
-        return True
-    if isinstance(val, list):
-        return all(_validate_es_mapping_type(item, es_type, field_path) for item in val)
-    if es_type == "ip":
-        if not isinstance(val, str):
-            return False
-        try:
-            ipaddress.ip_address(val)
-        except ValueError:
-            return False
-        return True
-    if es_type in _ES_INT_BOUNDS:
-        if isinstance(val, bool) or not isinstance(val, int):
-            return False
-        lo, hi = _ES_INT_BOUNDS[es_type]
-        if not (lo <= val <= hi):
-            return False
-        return not (field_path == "port" or field_path.endswith(".port")) or (0 <= val <= 65535)
-    if es_type in ("float", "double", "half_float", "scaled_float"):
-        return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
-    if es_type == "boolean":
-        return isinstance(val, bool)
-    if es_type in ("keyword", "text", "wildcard"):
-        return isinstance(val, str)
-    if es_type == "date":
-        if isinstance(val, int) and not isinstance(val, bool):
-            lo, hi = _ES_INT_BOUNDS["long"]
-            return lo <= val <= hi
-        return isinstance(val, str) and _is_valid_iso_date_str(val)
-    if es_type in ("object", "nested", "flattened"):
-        return isinstance(val, dict)
-    return True
-
-
 def _check_docs_against_mapping(
     sim_docs: list[dict[str, Any]],
     index_mapping: dict[str, Any],
 ) -> tuple[int, int]:
-    """Validate simulated output docs against declared field definitions in `index_mapping`."""
-    has_props = bool(index_mapping and isinstance(index_mapping.get("properties"), dict))
+    """Validate simulated output docs against `index_mapping` via canonical Layer-0 helpers."""
     undeclared = 0
-    wrong_type = 0
+    sanitized_docs: list[dict[str, Any]] = []
     for entry in sim_docs:
-        if "error" in entry:
+        if not isinstance(entry, dict) or entry.get("error") is not None:
             continue
         source = entry.get("doc", {}).get("_source", {})
         if not isinstance(source, dict):
             continue
         leaves = _flatten_leaf_fields(source)
+        non_meta_leaves: dict[str, Any] = {}
         for field_path, val in leaves.items():
             if field_path == "_ingest" or field_path.startswith("_ingest."):
                 continue
             if field_path.startswith("_"):
                 undeclared += 1
                 continue
-            if not has_props:
-                continue
-            field_def, is_strict, scalar_conflict = _lookup_mapping_field(index_mapping, field_path)
-            if scalar_conflict is not None:
-                wrong_type += 1
-                continue
-            if field_def is None:
-                if is_strict:
-                    undeclared += 1
-                continue
-            es_type = field_def.get("type")
-            if isinstance(field_def.get("properties"), dict) and not isinstance(es_type, str):
-                is_valid_obj = (
-                    val is None
-                    or isinstance(val, dict)
-                    or (
-                        isinstance(val, list)
-                        and all(item is None or isinstance(item, dict) for item in val)
-                    )
-                )
-                if not is_valid_obj:
-                    wrong_type += 1
-                continue
-            if isinstance(es_type, str) and not _validate_es_mapping_type(val, es_type, field_path):
-                wrong_type += 1
-    return (undeclared, wrong_type)
+            if field_path[:1] != "_":
+                non_meta_leaves[field_path] = val
+        sanitized_docs.append({"doc": {"_source": non_meta_leaves}})
+    delegated_undeclared, wrong_type = check_docs_against_mapping(sanitized_docs, index_mapping)
+    return (undeclared + delegated_undeclared, wrong_type)
 
 
 def _collect_instance_literals(shown_failing: list[dict[str, Any]]) -> set[str]:
@@ -1214,13 +959,20 @@ def _build_replay_events(
     sim_docs: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], int]:
     """Convert ES `_simulate` docs into schema-valid `ReplayReport v1.events` entries."""
+    if len(sim_docs) != len(events):
+        raise WorkbenchError(
+            ReasonCode.ES_ERROR,
+            f"ES simulate returned {len(sim_docs)} doc(s) for {len(events)} input event(s)",
+            http_status=503,
+            context={"expected_docs": len(events), "actual_docs": len(sim_docs)},
+        )
     out_events: list[dict[str, Any]] = []
     err_count = 0
-    for ev, sim_entry in zip(events, sim_docs, strict=False):
+    for ev, sim_entry in zip(events, sim_docs, strict=True):
         eid = str(ev["event_id"])
-        if "error" in sim_entry:
+        err_obj = sim_entry.get("error") if isinstance(sim_entry, dict) else {"type": "invalid_doc"}
+        if err_obj is not None:
             err_count += 1
-            err_obj = sim_entry["error"]
             err_type = (
                 str(err_obj.get("type", "pipeline_error"))[:128]
                 if isinstance(err_obj, dict)
@@ -1241,7 +993,7 @@ def _build_replay_events(
                 }
             )
         else:
-            source = sim_entry.get("doc", {}).get("_source", {})
+            source = sim_entry.get("doc", {}).get("_source", {}) if isinstance(sim_entry, dict) else {}
             out_events.append(
                 {
                     "event_id": eid,
@@ -1313,7 +1065,7 @@ def evaluate_candidate(
         for idx, ev in enumerate(old_events):
             eid = str(ev["event_id"])
             sim_entry = old_sim_docs[idx] if idx < len(old_sim_docs) else {"error": {"type": "missing_doc"}}
-            if "error" in sim_entry:
+            if sim_entry.get("error") is not None:
                 changed_count += 1
                 continue
 
@@ -1379,7 +1131,7 @@ def evaluate_candidate(
         else:
             g4_expected_events.append((eid, {}))
 
-        if "error" in sim_entry:
+        if sim_entry.get("error") is not None:
             g4_actual_events.append((eid, {}))
             if expected_doc is None:
                 missing_or_wrong_ref_fields += 1
@@ -1531,7 +1283,9 @@ def evaluate_candidate(
     dest_doc_count = int(es_read.count_index_docs(index_name))
 
     sim_ingest_docs = list(sim_ingest.get("docs", []))
-    counted_pipe_errors = sum(1 for d in sim_ingest_docs if isinstance(d, dict) and "error" in d)
+    counted_pipe_errors = sum(
+        1 for d in sim_ingest_docs if isinstance(d, dict) and d.get("error") is not None
+    )
     es_pipe_errors = int(sim_ingest.get("pipeline_errors", 0))
     es_undeclared = int(sim_ingest.get("undeclared_fields", 0))
     es_wrong_type = int(sim_ingest.get("wrong_type_fields", 0))

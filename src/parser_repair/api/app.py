@@ -2,7 +2,8 @@
 
 Enforces:
 - Strict loopback-only `bind_host` validation (`127.0.0.1`, `localhost`, `::1`).
-- Public `GET /health` with honest `[MOCKED]` / `[LIVE]` adapter and rsigma flags.
+- Start-up integrity verification (`startup_check.run_startup_check`) via FastAPI `lifespan`.
+- Public `GET /health` with honest `[MOCKED]` / `[LIVE]` adapter, `rsigma`, and `api_token_ok` flags.
 - Constant-time (`hmac.compare_digest`) owner-only bearer token auth on all 20 `/v1/*` routes
   (`401` missing/malformed, `403` invalid token).
 - Uniform `ErrorResponse` JSON envelope for every `WorkbenchError`.
@@ -13,12 +14,12 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import math
-import re
-import shutil
+import os
 import urllib.parse
-import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -28,12 +29,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from parser_repair import PACKAGE_VERSION
 from parser_repair.adapters.base import ESAdapter, LLMAdapter
-from parser_repair.adapters.es_docker import DockerESAdapter
-from parser_repair.adapters.es_mock import MockESAdapter
-from parser_repair.adapters.llm_http import HttpLLMAdapter
-from parser_repair.adapters.llm_mock import MockLLMAdapter
 from parser_repair.api.models import (
-    MAX_MANUAL_PATCH_BYTES,
     AckRequest,
     AckResponse,
     ActivateRequest,
@@ -71,33 +67,26 @@ from parser_repair.core import (
     backup,
     c1_monitor,
     c2_store,
-    c6_c7_gates,
     c8_report,
     c9_release,
+    control_plane,
     evidence_export,
     reconcile,
+    startup_check,
 )
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database, JobRow
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
-from parser_repair.core.platform_io import check_secret_file_permissions
 from parser_repair.core.rsigma_runner import RSigmaRunner
-from parser_repair.core.schemas import (
-    SchemaRegistry,
-    canonical_json_bytes,
-    sha256_hex,
-    sha256_prefixed,
-    strip_es_pipeline_timestamps,
-)
+from parser_repair.core.schemas import SchemaRegistry
 from parser_repair.core.worker import RepairWorker
 from parser_repair.errors import ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
-_HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
-_ALLOWED_HOST_HEADER_NAMES: frozenset[str] = frozenset(
-    {"127.0.0.1", "localhost", "[::1]", "testserver"}
-)
+_LOOPBACK_HOST_HEADER_NAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "[::1]"})
 MAX_HTTP_BODY_BYTES: int = 1_048_576  # 1 MiB
 MAX_API_JSON_DEPTH: int = 64
 _REPORT_SECURITY_HEADERS: dict[str, str] = {
@@ -109,8 +98,12 @@ _REPORT_SECURITY_HEADERS: dict[str, str] = {
 }
 
 
-def _is_allowed_loopback_host_header(raw_host: bytes) -> bool:
-    """Validate that HTTP `Host` header strictly targets loopback (or TestClient `testserver`)."""
+def _is_allowed_loopback_host_header(
+    raw_host: bytes,
+    *,
+    allow_testserver: bool = False,
+) -> bool:
+    """Validate that HTTP `Host` header strictly targets loopback (or `testserver` when explicitly permitted)."""
     try:
         host_text = raw_host.decode("ascii")
     except UnicodeDecodeError:
@@ -135,7 +128,9 @@ def _is_allowed_loopback_host_header(raw_host: bytes) -> bool:
             return False
     else:
         host_part = low
-    return host_part in _ALLOWED_HOST_HEADER_NAMES
+    if allow_testserver and host_part == "testserver":
+        return True
+    return host_part in _LOOPBACK_HOST_HEADER_NAMES
 
 
 def _exceeds_api_json_depth(text: str, max_depth: int = MAX_API_JSON_DEPTH) -> bool:
@@ -265,9 +260,16 @@ async def _send_json_error(
 class _WorkbenchSecurityMiddleware:
     """Pure ASGI security boundary enforcing Host, pre-body Auth, 1 MiB cap, strict JSON & 500 mask."""
 
-    def __init__(self, app: ASGIApp, *, token_loader: Callable[[], str]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        token_loader: Callable[[], str],
+        allow_testserver: bool = False,
+    ) -> None:
         self.app = app
         self._token_loader = token_loader
+        self._allow_testserver = allow_testserver
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -278,7 +280,10 @@ class _WorkbenchSecurityMiddleware:
 
         # 1. Loopback Host header validation (DNS-rebinding mitigation on ALL routes incl. /health).
         host_vals = [v for k, v in raw_headers if k.lower() == b"host"]
-        if len(host_vals) != 1 or not _is_allowed_loopback_host_header(host_vals[0]):
+        if len(host_vals) != 1 or not _is_allowed_loopback_host_header(
+            host_vals[0],
+            allow_testserver=self._allow_testserver,
+        ):
             await _send_json_error(
                 send,
                 status_code=400,
@@ -445,7 +450,7 @@ class _WorkbenchSecurityMiddleware:
                 if not body_sent:
                     body_sent = True
                     return {"type": "http.request", "body": body_bytes, "more_body": False}
-                return {"type": "http.request", "body": b"", "more_body": False}
+                return await receive()
 
             downstream_receive = _replay_receive
 
@@ -460,7 +465,8 @@ class _WorkbenchSecurityMiddleware:
 
         try:
             await self.app(scope, downstream_receive, _tracked_send)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:
+            logger.error("Unhandled ASGI exception (%s)", exc.__class__.__name__)
             if not response_started:
                 await _send_json_error(
                     send,
@@ -472,278 +478,12 @@ class _WorkbenchSecurityMiddleware:
                 raise
 
 
-def _percentile(values: list[float], pct: float) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    idx = max(0, min(len(ordered) - 1, math.ceil((pct / 100.0) * len(ordered)) - 1))
-    return round(ordered[idx], 3)
-
-
 def _default_es_adapter(config: WorkbenchConfig) -> ESAdapter:
-    if config.adapter_mode == "live":
-        return DockerESAdapter(
-            eval_container=config.eval_es_container,
-            sandbox_container=config.sandbox_es_container,
-            ca_cert_path=config.es_ca_cert_path,
-        )
-    initial_pipelines: dict[str, dict[str, Any]] = {}
-    index_mappings: dict[str, dict[str, Any]] = {}
-    fixtures_dir = config.configs_dir / "fixtures"
-    base_pipe_path = fixtures_dir / "asa_base_pipeline.json"
-    if base_pipe_path.is_file():
-        initial_pipelines["logs-cisco_asa.log-default"] = json.loads(
-            base_pipe_path.read_text(encoding="utf-8")
-        )
-    mapping_path = fixtures_dir / "asa_index_mapping.json"
-    if mapping_path.is_file():
-        index_mappings["logs-cisco_asa.log-default"] = json.loads(
-            mapping_path.read_text(encoding="utf-8")
-        )
-    return MockESAdapter(initial_pipelines=initial_pipelines, index_mappings=index_mappings)
+    return control_plane.build_local_adapters(config)[0]
 
 
 def _default_llm_adapter(config: WorkbenchConfig) -> LLMAdapter:
-    if config.adapter_mode == "live":
-        return HttpLLMAdapter(
-            base_url=config.llm_base_url,
-            api_key_file=config.llm_api_key_file,
-        )
-    return MockLLMAdapter(scenario="valid_asa_patch")
-
-
-def _materialize_scan_case_bundles(
-    *,
-    scan_result: c1_monitor.ScanResult,
-    stream: str,
-    pipeline_id: str,
-    events: list[dict[str, Any]],
-    oracle: dict[str, Any] | None,
-    old_events: list[dict[str, Any]] | None,
-    index_mapping: dict[str, Any] | None,
-    sigma_rules_path: str | None,
-    base_pipeline_override: dict[str, Any] | None,
-    es_adapter: ESAdapter,
-    es_read: ESReadClient,
-    cas: CASStore,
-    config: WorkbenchConfig,
-) -> None:
-    """Persist a `CaseBundle` on disk for every detected incident so `submit`/`oracle` work immediately."""
-    if scan_result.reason_code is not None or not scan_result.incidents:
-        return
-
-    try:
-        base_pipeline_body = (
-            base_pipeline_override
-            if base_pipeline_override is not None
-            else es_read.get_pipeline("sandbox-es", pipeline_id)
-        )
-    except WorkbenchError:
-        return
-
-    indexed_events: list[tuple[str, dict[str, Any]]] = []
-    for ev in events:
-        raw_msg = str(ev.get("message", ""))
-        raw_eid = str(ev.get("event_id", ""))
-        eid = (
-            raw_eid
-            if _HEX64_RE.fullmatch(raw_eid) is not None
-            else sha256_hex(raw_msg.encode("utf-8"))
-        )
-        indexed_events.append((eid, ev))
-
-    all_failing_ids: set[str] = {
-        str(eid)
-        for inc in scan_result.incidents
-        for eid in inc.get("failing_event_ids", [])
-        if isinstance(eid, str)
-    }
-    batch_passing = [ev for eid, ev in indexed_events if eid not in all_failing_ids]
-
-    resolved_oracle: dict[str, Any] = dict(oracle) if isinstance(oracle, dict) else {}
-    raw_exp_map = resolved_oracle.get("expected_by_event_id")
-    exp_by_id: dict[str, dict[str, Any]] = (
-        {str(k): v for k, v in raw_exp_map.items() if isinstance(v, dict)}
-        if isinstance(raw_exp_map, dict)
-        else {}
-    )
-
-    resolved_old_events: list[dict[str, Any]]
-    if old_events is not None:
-        resolved_old_events = [dict(ev) for ev in old_events]
-    elif batch_passing:
-        resolved_old_events = []
-        need_sim: list[tuple[int, dict[str, Any]]] = []
-        for ev in batch_passing:
-            cloned = dict(ev)
-            raw_msg = str(cloned.get("message", ""))
-            raw_eid = str(cloned.get("event_id", ""))
-            eid = (
-                raw_eid
-                if _HEX64_RE.fullmatch(raw_eid) is not None
-                else sha256_hex(raw_msg.encode("utf-8"))
-            )
-            if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
-                need_sim.append((len(resolved_old_events), cloned))
-            resolved_old_events.append(cloned)
-        if need_sim:
-            try:
-                sim_resp = es_read.simulate(
-                    "sandbox-es",
-                    base_pipeline_body,
-                    [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
-                    verbose=False,
-                )
-                sim_docs = sim_resp.get("docs", [])
-                if isinstance(sim_docs, list):
-                    for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
-                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
-                            src = sim_entry.get("doc", {}).get("_source")
-                            if isinstance(src, dict):
-                                resolved_old_events[pos]["expected"] = src
-            except WorkbenchError:
-                pass
-    else:
-        resolved_old_events = []
-        oracle_legacy_candidates: list[tuple[str, str, str, dict[str, Any]]] = []
-        for eid, exp_doc in exp_by_id.items():
-            if eid in all_failing_ids:
-                continue
-            msg = exp_doc.get("message")
-            if not isinstance(msg, str) or not msg:
-                continue
-            obs = exp_doc.get("observer")
-            device = (
-                str(obs.get("hostname"))
-                if isinstance(obs, dict) and obs.get("hostname")
-                else "legacy-device"
-            )
-            oracle_legacy_candidates.append((eid, device, msg, exp_doc))
-
-        if oracle_legacy_candidates:
-            try:
-                sim_resp = es_read.simulate(
-                    "sandbox-es",
-                    base_pipeline_body,
-                    [{"_source": {"message": msg}} for _, _, msg, _ in oracle_legacy_candidates],
-                    verbose=False,
-                )
-                sim_docs = sim_resp.get("docs", [])
-                if isinstance(sim_docs, list):
-                    for (eid, device, msg, exp_doc), sim_entry in zip(
-                        oracle_legacy_candidates, sim_docs, strict=False
-                    ):
-                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
-                            src = sim_entry.get("doc", {}).get("_source")
-                            if isinstance(src, dict) and canonical_json_bytes(
-                                src
-                            ) == canonical_json_bytes(exp_doc):
-                                resolved_old_events.append(
-                                    {
-                                        "event_id": eid,
-                                        "device": device,
-                                        "message": msg,
-                                        "expected": exp_doc,
-                                    }
-                                )
-            except WorkbenchError:
-                pass
-
-        if not resolved_old_events and pipeline_id == "logs-cisco_asa.log-default":
-            old_fixture = config.configs_dir / "fixtures" / "asa_events_old.jsonl"
-            if old_fixture.is_file():
-                try:
-                    fixture_events = [
-                        json.loads(line)
-                        for line in old_fixture.read_text(encoding="utf-8").splitlines()
-                        if line.strip()
-                    ]
-                    sim_resp = es_read.simulate(
-                        "sandbox-es",
-                        base_pipeline_body,
-                        [
-                            {"_source": {"message": str(ev.get("message", ""))}}
-                            for ev in fixture_events
-                            if isinstance(ev, dict)
-                        ],
-                        verbose=False,
-                    )
-                    sim_docs = sim_resp.get("docs", [])
-                    if isinstance(sim_docs, list):
-                        for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
-                            if (
-                                isinstance(ev, dict)
-                                and isinstance(sim_entry, dict)
-                                and "error" not in sim_entry
-                            ):
-                                src = sim_entry.get("doc", {}).get("_source")
-                                if isinstance(src, dict):
-                                    ev_copy = dict(ev)
-                                    ev_copy.setdefault("expected", src)
-                                    resolved_old_events.append(ev_copy)
-                except (OSError, ValueError, WorkbenchError):
-                    pass
-
-    resolved_mapping: dict[str, Any]
-    if index_mapping is not None:
-        resolved_mapping = dict(index_mapping)
-    else:
-        resolved_mapping = {}
-        getter = getattr(es_adapter, "get_index_mapping", None)
-        if callable(getter):
-            try:
-                cand_map = getter(pipeline_id)
-                if isinstance(cand_map, dict) and cand_map:
-                    resolved_mapping = cand_map
-            except Exception:  # noqa: BLE001
-                resolved_mapping = {}
-        if not resolved_mapping and pipeline_id == "logs-cisco_asa.log-default":
-            map_path = config.configs_dir / "fixtures" / "asa_index_mapping.json"
-            if map_path.is_file():
-                try:
-                    loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded_map, dict):
-                        resolved_mapping = loaded_map
-                except (OSError, ValueError):
-                    pass
-
-    resolved_sigma: str
-    if sigma_rules_path is not None:
-        resolved_sigma = sigma_rules_path
-    elif (stream == "cisco-asa" or "cisco_asa" in pipeline_id) and (
-        config.configs_dir / "fixtures" / "sigma_rules_asa.yml"
-    ).is_file():
-        resolved_sigma = "configs/fixtures/sigma_rules_asa.yml"
-    else:
-        resolved_sigma = ""
-
-    for incident, inc_digest in zip(
-        scan_result.incidents,
-        scan_result.incident_digests,
-        strict=True,
-    ):
-        inc_case_id = incident.get("case_id")
-        if not isinstance(inc_case_id, str) or not inc_case_id:
-            continue
-        inc_fail_ids = {str(x) for x in incident.get("failing_event_ids", [])}
-        inc_failing = [ev for eid, ev in indexed_events if eid in inc_fail_ids]
-        if not inc_failing:
-            continue
-        c2_store.create_case_bundle(
-            case_id=inc_case_id,
-            stream=stream,
-            base_pipeline=pipeline_id,
-            base_pipeline_body=base_pipeline_body,
-            incident_sha256=inc_digest,
-            failing_events=inc_failing,
-            passing_events=batch_passing,
-            old_events=resolved_old_events,
-            oracle=resolved_oracle,
-            index_mapping=resolved_mapping,
-            sigma_rules_path=resolved_sigma,
-            config=config,
-            cas=cas,
-        )
+    return control_plane.build_local_adapters(config)[1]
 
 
 def create_app(
@@ -769,6 +509,7 @@ def create_app(
     except WorkbenchError as exc:
         if exc.reason_code == ReasonCode.REFUSE_RUN:
             db_init_error = exc.detail
+            logger.error("API database init latched refuse_run: %s", exc.reason_code.value)
         else:
             raise
     cas = CASStore(cfg.cas_dir)
@@ -779,9 +520,14 @@ def create_app(
         schemas=schemas,
     )
 
-    resolved_es = _default_es_adapter(cfg) if es_adapter is None else es_adapter
+    if es_adapter is None or llm_adapter is None:
+        default_es, default_llm = control_plane.build_local_adapters(cfg)
+        resolved_es = default_es if es_adapter is None else es_adapter
+        resolved_llm = default_llm if llm_adapter is None else llm_adapter
+    else:
+        resolved_es = es_adapter
+        resolved_llm = llm_adapter
     es_read = ESReadClient(resolved_es)
-    resolved_llm = _default_llm_adapter(cfg) if llm_adapter is None else llm_adapter
     resolved_rsigma = RSigmaRunner(rsigma_bin=cfg.rsigma_bin) if rsigma is None else rsigma
 
     worker = RepairWorker(
@@ -796,10 +542,44 @@ def create_app(
         rsigma=resolved_rsigma,
     )
 
+    startup_refuse_run = db_init_error is not None
+
+    @asynccontextmanager
+    async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal startup_refuse_run
+        if db_init_error is not None:
+            startup_refuse_run = True
+            fastapi_app.state.startup_result = None
+            logger.error("API lifespan startup_check skipped due to database init error")
+        else:
+            res = startup_check.run_startup_check(
+                db=db,
+                cas=cas,
+                outbox=outbox,
+                es_read=es_read,
+                config=cfg,
+                recover_orphans=True,
+            )
+            fastapi_app.state.startup_result = res
+            startup_refuse_run = bool(res.refuse_run)
+            if res.refuse_run:
+                logger.error(
+                    "API lifespan startup_check latched refuse_run=True (errors=%d)",
+                    len(res.errors),
+                )
+            else:
+                logger.info(
+                    "API lifespan startup_check passed (recovered_jobs=%d, recovered_activations=%d)",
+                    len(res.recovered_jobs),
+                    res.recovered_activations,
+                )
+        yield
+
     app = FastAPI(
         title="Parser Repair Workbench Control API",
         version=PACKAGE_VERSION,
         description="Loopback-only control plane for AI-assisted security-log parser repair.",
+        lifespan=_lifespan,
     )
     app.state.config = cfg
     app.state.schemas = schemas
@@ -812,6 +592,7 @@ def create_app(
     app.state.rsigma = resolved_rsigma
     app.state.worker = worker
     app.state.db_init_error = db_init_error
+    app.state.startup_result = None
 
     @app.exception_handler(WorkbenchError)
     async def _handle_workbench_error(_request: Request, exc: WorkbenchError) -> JSONResponse:
@@ -851,7 +632,8 @@ def create_app(
         )
 
     @app.exception_handler(Exception)
-    async def _handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+    async def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled route exception (%s)", exc.__class__.__name__)
         return JSONResponse(
             status_code=500,
             content={
@@ -862,30 +644,23 @@ def create_app(
         )
 
     def _adapter_mode() -> Literal["live", "mock"]:
-        return "mock" if (es_read.meta.is_mock or resolved_llm.meta.is_mock) else "live"
+        return control_plane.adapter_mode_for(cfg, es_read=es_read, llm=resolved_llm)
 
     def _rsigma_mode() -> Literal["live", "mock"]:
-        return "live" if shutil.which(cfg.rsigma_bin) is not None else "mock"
+        return control_plane.rsigma_mode_for(cfg)
 
     def _load_expected_token() -> str:
-        check_secret_file_permissions(cfg.api_token_file)
-        try:
-            token = cfg.api_token_file.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError) as exc:
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                "API bearer token file is invalid or unreadable",
-                http_status=503,
-            ) from exc
-        if not token:
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                "API bearer token file is empty",
-                http_status=503,
-            )
-        return token
+        return control_plane.load_api_bearer_token(cfg)
 
-    app.add_middleware(_WorkbenchSecurityMiddleware, token_loader=_load_expected_token)
+    allow_testserver = (
+        cfg.adapter_mode == "mock"
+        or os.environ.get("WORKBENCH_ALLOW_TESTSERVER") == "1"
+    )
+    app.add_middleware(
+        _WorkbenchSecurityMiddleware,
+        token_loader=_load_expected_token,
+        allow_testserver=allow_testserver,
+    )
 
     def _require_bearer_auth(request: Request) -> None:
         raw_headers = request.scope.get("headers", [])
@@ -893,52 +668,49 @@ def create_app(
         _validate_bearer_headers_raw(auth_vals, _load_expected_token)
 
     def _build_job_detail(job: JobRow) -> JobDetailResponse:
-        attempts_used = db.count_job_attempts(job.job_id)
-        latest_receipt = db.get_latest_receipt_for_job(job.job_id)
-        approval = db.get_approval_for_job(job.job_id)
-        report_available = (cfg.reports_dir / f"{job.job_id}.html").is_file()
-        timings: dict[str, float | None] | None = None
-        for rec in reversed(outbox.iter_records()):
-            if rec.get("job_id") == job.job_id and isinstance(rec.get("timings_ms"), dict):
-                timings = dict(rec["timings_ms"])
-                break
-        return JobDetailResponse(
-            job_id=job.job_id,
-            stream=job.stream,
-            case_id=job.case_id,
-            method=job.method,
-            mode=job.mode,
-            state=job.state,
-            reason_code=job.reason_code,
-            queued_at=job.queued_at,
-            attempts_used=attempts_used,
-            latest_receipt_sha256=(
-                str(latest_receipt["receipt_sha256"]) if latest_receipt is not None else None
-            ),
-            approval_sha256=(str(approval["approval_sha256"]) if approval is not None else None),
-            report_available=report_available,
-            timings_ms=timings,
+        detail = control_plane.build_job_detail_dict(
+            db,
+            outbox,
+            cas,
+            job.job_id,
+            config=cfg,
+            job=job,
         )
+        return JobDetailResponse(**detail)
 
     # 1. GET /health (Public)
     @app.get("/health", response_model=HealthResponse)
     def get_health(response: Response) -> HealthResponse:
         sqlite_ok = db_init_error is None
         head_seq = 0
-        refuse_run = db_init_error is not None
+        refuse_run = startup_refuse_run or (db_init_error is not None)
         if sqlite_ok:
             try:
                 head_seq, _ = db.get_chain_head()
-                refuse_run = outbox.get_system_alarm_state().refuse_run
-            except Exception:  # noqa: BLE001
+                refuse_run = refuse_run or outbox.get_system_alarm_state().refuse_run
+            except Exception as exc:
+                logger.error("Health check SQLite probe failed (%s)", exc.__class__.__name__)
                 sqlite_ok = False
                 refuse_run = True
+
+        try:
+            _load_expected_token()
+            api_token_ok = True
+        except WorkbenchError:
+            api_token_ok = False
 
         eval_es_ok = bool(es_read.health("eval-es"))
         sandbox_es_ok = bool(es_read.health("sandbox-es"))
         llm_ok = bool(resolved_llm.health())
 
-        healthy = sqlite_ok and eval_es_ok and sandbox_es_ok and llm_ok and (not refuse_run)
+        healthy = (
+            sqlite_ok
+            and api_token_ok
+            and eval_es_ok
+            and sandbox_es_ok
+            and llm_ok
+            and (not refuse_run)
+        )
         amode = _adapter_mode()
         rmode = _rsigma_mode()
         banner = (
@@ -953,6 +725,7 @@ def create_app(
             adapter_mode=amode,
             rsigma_mode=rmode,
             sqlite_ok=sqlite_ok,
+            api_token_ok=api_token_ok,
             chain_head_seq=head_seq,
             refuse_run=refuse_run,
             eval_es_ok=eval_es_ok,
@@ -968,20 +741,16 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def get_status() -> StatusResponse:
-        alarm_state = outbox.get_system_alarm_state()
-        queue_depth = db.count_jobs(status="queued")
-        running = db.list_jobs(state="running", limit=10)
-        head_seq, _ = db.get_chain_head()
-        return StatusResponse(
-            adapter_mode=_adapter_mode(),
-            rsigma_mode=_rsigma_mode(),
-            refuse_run=alarm_state.refuse_run,
-            open_alarms=alarm_state.open_alarms,
-            queue_depth=queue_depth,
-            running_job_id=running[0].job_id if running else None,
-            active_streams=db.list_active_streams(),
-            chain_head_seq=head_seq,
+        status_dict, _ = control_plane.compute_status_and_metrics(
+            db,
+            outbox,
+            cfg,
+            es_read=es_read,
+            llm=resolved_llm,
+            include_metrics=False,
+            extra_refuse_run=startup_refuse_run,
         )
+        return StatusResponse(**status_dict)
 
     # 3. GET /v1/metrics
     @app.get(
@@ -990,40 +759,16 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def get_metrics() -> MetricsResponse:
-        records = outbox.iter_records()
-        jobs = db.list_jobs(limit=10000)
-        jobs_by_state: dict[str, int] = {}
-        for j in jobs:
-            jobs_by_state[j.state] = jobs_by_state.get(j.state, 0) + 1
-
-        ttft_vals: list[float] = []
-        itl_vals: list[float] = []
-        gate_total = 0
-        gate_passed = 0
-        for rec in records:
-            metrics = rec.get("metrics")
-            if isinstance(metrics, dict):
-                t_val = metrics.get("ttft_ms")
-                if isinstance(t_val, (int, float)) and not isinstance(t_val, bool):
-                    ttft_vals.append(float(t_val))
-                i_val = metrics.get("itl_ms")
-                if isinstance(i_val, (int, float)) and not isinstance(i_val, bool):
-                    itl_vals.append(float(i_val))
-                op_val = metrics.get("overall_pass")
-                if isinstance(op_val, bool):
-                    gate_total += 1
-                    if op_val:
-                        gate_passed += 1
-
-        return MetricsResponse(
-            total_records=len(records),
-            jobs_by_state=jobs_by_state,
-            ttft_ms_p50=_percentile(ttft_vals, 50.0),
-            ttft_ms_p95=_percentile(ttft_vals, 95.0),
-            itl_ms_p50=_percentile(itl_vals, 50.0),
-            itl_ms_p95=_percentile(itl_vals, 95.0),
-            gate_pass_rate=round(gate_passed / gate_total, 4) if gate_total > 0 else None,
+        _, metrics_dict = control_plane.compute_status_and_metrics(
+            db,
+            outbox,
+            cfg,
+            es_read=es_read,
+            llm=resolved_llm,
+            include_metrics=True,
+            extra_refuse_run=startup_refuse_run,
         )
+        return MetricsResponse(**metrics_dict)
 
     # 4. POST /v1/scan
     @app.post(
@@ -1032,6 +777,8 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def post_scan(req: ScanRequest, response: Response) -> ScanResponse:
+        # Enforce strict configs_dir containment on sigma_rules_path BEFORE touching ES/DB.
+        control_plane.resolve_sigma_rules_path(cfg, req.sigma_rules_path)
         res = c1_monitor.scan_batch(
             stream=req.stream,
             pipeline_id=req.pipeline_id,
@@ -1045,7 +792,7 @@ def create_app(
             config=cfg,
             base_pipeline_override=req.base_pipeline_override,
         )
-        _materialize_scan_case_bundles(
+        control_plane.materialize_scan_case_bundles(
             scan_result=res,
             stream=req.stream,
             pipeline_id=req.pipeline_id,
@@ -1055,7 +802,6 @@ def create_app(
             index_mapping=req.index_mapping,
             sigma_rules_path=req.sigma_rules_path,
             base_pipeline_override=req.base_pipeline_override,
-            es_adapter=resolved_es,
             es_read=es_read,
             cas=cas,
             config=cfg,
@@ -1077,59 +823,25 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def post_jobs(req: CreateJobRequest, response: Response) -> JobDetailResponse:
-        alarm_state = outbox.get_system_alarm_state()
-        if alarm_state.refuse_run:
-            raise WorkbenchError(
-                ReasonCode.REFUSE_RUN,
-                "Cannot submit jobs while system refuse_run alarm is active",
-                http_status=503,
-            )
-
-        # Verify case exists (404 if absent).
-        c2_store.load_case_bundle(req.case_id, cfg.cases_dir)
-
-        manual_bytes: bytes | None = None
-        if req.method == "manual":
-            if req.manual_patch_json is None:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "Manual job submission requires manual_patch_json",
-                    http_status=422,
-                )
-            if isinstance(req.manual_patch_json, str):
-                manual_bytes = req.manual_patch_json.encode("utf-8")
-            else:
-                manual_bytes = json.dumps(
-                    req.manual_patch_json,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                    allow_nan=False,
-                ).encode("utf-8")
-            if len(manual_bytes) > MAX_MANUAL_PATCH_BYTES:
-                raise WorkbenchError(
-                    ReasonCode.OVERSIZE,
-                    f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
-                    http_status=422,
-                )
-
-        job_id = f"job-{uuid.uuid4().hex[:12]}"
-        job = db.enqueue_job(
-            job_id=job_id,
-            stream=req.stream,
+        manual_bytes = (
+            control_plane.encode_manual_patch_bytes(req.manual_patch_json)
+            if req.method == "manual"
+            else None
+        )
+        job = control_plane.submit_job(
             case_id=req.case_id,
+            stream=req.stream,
             method=req.method,
             mode=req.mode,
+            manual_bytes=manual_bytes,
+            run_immediately=req.run_immediately,
+            db=db,
+            outbox=outbox,
+            worker=worker,
+            config=cfg,
+            extra_refuse_run=startup_refuse_run,
         )
-        if manual_bytes is not None:
-            manual_file = cfg.cases_dir / f"{job_id}.manual.json"
-            manual_file.parent.mkdir(parents=True, exist_ok=True)
-            manual_file.write_bytes(manual_bytes)
-
-        if req.run_immediately:
-            job = worker.run_job_by_id(job_id, manual_patch_bytes=manual_bytes)
-            response.status_code = 201
-        else:
-            response.status_code = 202
+        response.status_code = 201 if req.run_immediately else 202
         return _build_job_detail(job)
 
     # 6. GET /v1/jobs
@@ -1182,14 +894,8 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def get_job(job_id: str) -> JobDetailResponse:
-        job = db.get_job(job_id)
-        if job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {job_id}",
-                http_status=404,
-            )
-        return _build_job_detail(job)
+        detail = control_plane.build_job_detail_dict(db, outbox, cas, job_id, config=cfg)
+        return JobDetailResponse(**detail)
 
     # 8. POST /v1/jobs/{job_id}/re-attempt
     @app.post(
@@ -1197,8 +903,19 @@ def create_app(
         response_model=JobDetailResponse,
         dependencies=[Depends(_require_bearer_auth)],
     )
-    def post_re_attempt(job_id: str, _req: ReAttemptRequest | None = None) -> JobDetailResponse:
-        updated = worker.re_attempt(job_id)
+    def post_re_attempt(
+        job_id: str,
+        response: Response,
+        req: ReAttemptRequest | None = None,
+    ) -> JobDetailResponse:
+        effective = req if req is not None else ReAttemptRequest()
+        manual_bytes = control_plane.encode_manual_patch_bytes(effective.manual_patch_json)
+        updated = worker.re_attempt(
+            job_id,
+            run_immediately=effective.run_immediately,
+            manual_patch_bytes=manual_bytes,
+        )
+        response.status_code = 200 if effective.run_immediately else 202
         return _build_job_detail(updated)
 
     # 9. POST /v1/jobs/{job_id}/approve
@@ -1208,23 +925,7 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def post_approve(job_id: str, req: ApproveRequest) -> ApprovalResponse:
-        job = db.get_job(job_id)
-        if job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {job_id}",
-                http_status=404,
-            )
-        bundle = c2_store.load_case_bundle(job.case_id, cfg.cases_dir)
-        env_sha = c6_c7_gates.resolve_environment_sha256(cfg)
-        bun_sha = c6_c7_gates.compute_bundle_sha256(cfg, schemas)
-
-        live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
-        live_base_sha = sha256_prefixed(
-            canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
-        )
-
-        approval_doc, approval_sha = c8_report.approve_receipt(
+        result = control_plane.approve_job_receipt(
             job_id=job_id,
             receipt_sha256=req.receipt_sha256,
             approver=req.approver,
@@ -1232,20 +933,10 @@ def create_app(
             cas=cas,
             outbox=outbox,
             schemas=schemas,
+            es_read=es_read,
             config=cfg,
-            current_oracle_sha256=bundle.oracle_sha256,
-            current_env_sha256=env_sha,
-            current_bundle_sha256=bun_sha,
-            live_base_sha256=live_base_sha,
         )
-        updated = db.get_job(job_id)
-        return ApprovalResponse(
-            approval_sha256=approval_sha,
-            job_id=job_id,
-            approval_kind=str(approval_doc["approval_kind"]),
-            report_sha256=str(approval_doc["report_sha256"]),
-            state=updated.state if updated is not None else "approved",
-        )
+        return ApprovalResponse(**result)
 
     # 10. POST /v1/jobs/{job_id}/reject
     @app.post(
@@ -1262,14 +953,8 @@ def create_app(
             outbox=outbox,
             config=cfg,
         )
-        updated = db.get_job(job_id)
-        if updated is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found after rejection: {job_id}",
-                http_status=404,
-            )
-        return _build_job_detail(updated)
+        detail = control_plane.build_job_detail_dict(db, outbox, cas, job_id, config=cfg)
+        return JobDetailResponse(**detail)
 
     # 11. POST /v1/jobs/{job_id}/activate
     @app.post(
@@ -1278,17 +963,7 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def post_activate(job_id: str, req: ActivateRequest) -> ActivationResponse:
-        job = db.get_job(job_id)
-        if job is None:
-            raise WorkbenchError(
-                ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {job_id}",
-                http_status=404,
-            )
-        bundle = c2_store.load_case_bundle(job.case_id, cfg.cases_dir)
-        env_sha = c6_c7_gates.resolve_environment_sha256(cfg)
-        bun_sha = c6_c7_gates.compute_bundle_sha256(cfg, schemas)
-        outcome = c9_release.activate_job(
+        result = control_plane.activate_approved_job(
             job_id=job_id,
             pipeline_id=req.pipeline_id,
             es_adapter=resolved_es,
@@ -1298,22 +973,8 @@ def create_app(
             outbox=outbox,
             schemas=schemas,
             config=cfg,
-            current_oracle_sha256=bundle.oracle_sha256,
-            current_env_sha256=env_sha,
-            current_bundle_sha256=bun_sha,
-            expected_old_events=bundle.old_events,
         )
-        updated = db.get_job(job_id)
-        return ActivationResponse(
-            ok=outcome.ok,
-            stream=outcome.stream,
-            seq=outcome.seq,
-            parser_sha256=outcome.parser_sha256,
-            manifest_sha256=outcome.manifest_sha256,
-            state=updated.state if updated is not None else "activated",
-            reason_code=outcome.reason_code.value if outcome.reason_code is not None else None,
-            reinstalled_prior_sha256=outcome.reinstalled_prior_sha256,
-        )
+        return ActivationResponse(**result)
 
     # 12. POST /v1/approvals/baseline
     @app.post(
@@ -1404,6 +1065,14 @@ def create_app(
         dependencies=[Depends(_require_bearer_auth)],
     )
     def post_ack(req: AckRequest) -> AckResponse:
+        nonlocal startup_refuse_run
+        resolved_streams_map = control_plane.resolve_ack_stream_map(
+            stream=req.stream,
+            pipeline_id=req.pipeline_id,
+            db=db,
+            config=cfg,
+            explicit_map=req.streams_to_pipelines,
+        )
         ack_res = c9_release.ack_alarms(
             stream=req.stream,
             pipeline_id=req.pipeline_id,
@@ -1414,7 +1083,10 @@ def create_app(
             cas=cas,
             outbox=outbox,
             config=cfg,
+            streams_to_pipelines=resolved_streams_map,
         )
+        if bool(ack_res["acked"]) and not bool(ack_res["refuse_run"]):
+            startup_refuse_run = False
         return AckResponse(
             acked=bool(ack_res["acked"]),
             refuse_run=bool(ack_res["refuse_run"]),

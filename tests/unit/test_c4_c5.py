@@ -1214,3 +1214,152 @@ def test_h5_oversize_http_error_routes_to_c5_rejection_and_retries(
     assert len(rej_objs) == 1 and rej_objs[0]["reason_code"] == "oversize"
 
 
+def test_c5_char_class_hex_range_exact_and_no_grok_macro_drift(
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> None:
+    from parser_repair.adapters import es_mock
+    from parser_repair.core import c5_linter, c6_c7_gates, grok_mapping
+
+    # 1. Exact 0 Grok macro drift across C5, C6, and MockES (all reference Layer-0 dict)
+    assert c5_linter._STANDARD_GROK_MACROS is grok_mapping.STANDARD_GROK_MACROS
+    assert c6_c7_gates._GROK_MACROS is grok_mapping.STANDARD_GROK_MACROS
+    assert es_mock._STANDARD_GROK_MACROS is grok_mapping.STANDARD_GROK_MACROS
+
+    # 2. Hex-escape right-hand range [\x21-\x5a] parses to exact 58 chars (0x21..0x5a), NOT 88 (!..x)
+    ast_hex = c5_linter._RegexParser(r"[\x21-\x5a]").parse()
+    cs_node = ast_hex.branches[0][0]
+    assert isinstance(cs_node, c5_linter._CharSetNode)
+    assert cs_node.chars == frozenset(range(0x21, 0x5B))
+    assert len(cs_node.chars) == 58
+    assert ord("[") not in cs_node.chars
+    assert ord("x") not in cs_node.chars
+
+    # Control escape range [\t-\r] parses to exact 5 chars (9..13), NOT \t..'r'
+    ast_ctrl = c5_linter._RegexParser(r"[\t-\r]").parse()
+    ctrl_node = ast_ctrl.branches[0][0]
+    assert isinstance(ctrl_node, c5_linter._CharSetNode)
+    assert ctrl_node.chars == frozenset(range(ord("\t"), ord("\r") + 1))
+    assert len(ctrl_node.chars) == 5
+
+    # SYSLOGPROG uses [\x21-\x5a\x5c\x5e-\x7e]+(?:\[[1-9][0-9]*\])? -> passes C5 cleanly
+    raw_syslog = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": _PIPELINE_ID,
+                "pointer": "/processors/0",
+                "processor": {
+                    "grok": {
+                        "field": "message",
+                        "patterns": ["%{SYSLOGPROG:process.name}: %{GREEDYDATA:cisco.asa.msg}"],
+                    }
+                },
+            }
+        ]
+    )
+    assert _lint(raw_syslog, schemas=schemas, cas=cas).ok is True
+
+
+def test_c5_gsub_java_replacement_validation_and_multi_pipeline_candidate_sha(
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> None:
+    # 1. Valid Java ES $N / ${N} / \$ / ${name} replacements PASS
+    for pat, repl in (
+        (r"([a-z]+)-([0-9]+)", r"$2-$1"),
+        (r"([a-z]+)", r"\$${1}"),
+        (r"foo", r"$0"),
+        (r"(?<tok>[a-z]+)", r"${tok}"),
+    ):
+        raw_ok = _patch_bytes(
+            [
+                {
+                    "op": "replace",
+                    "pipeline": _PIPELINE_ID,
+                    "pointer": "/processors/0",
+                    "processor": {"gsub": {"field": "message", "pattern": pat, "replacement": repl}},
+                }
+            ]
+        )
+        res_ok = _lint(raw_ok, schemas=schemas, cas=cas)
+        assert res_ok.ok is True, f"Expected valid Java gsub replacement {repl!r} to pass: {res_ok.rejection}"
+
+    # 2. Out-of-range $99 / ${99}, bare $, unknown ${missing}, Python-only \g<1> & \1 REJECTED
+    for pat, bad_repl in (
+        (r"([a-z]+)", r"$99"),
+        (r"([a-z]+)", r"${99}"),
+        (r"([a-z]+)", r"\g<1>"),
+        (r"([a-z]+)", r"\1"),
+        (r"([a-z]+)", r"$"),
+        (r"([a-z]+)", r"$foo"),
+        (r"(?<tok>[a-z]+)", r"${missing}"),
+        (r"([a-z]+)", r"${}"),
+    ):
+        raw_bad = _patch_bytes(
+            [
+                {
+                    "op": "replace",
+                    "pipeline": _PIPELINE_ID,
+                    "pointer": "/processors/0",
+                    "processor": {"gsub": {"field": "message", "pattern": pat, "replacement": bad_repl}},
+                }
+            ]
+        )
+        res_bad = _lint(raw_bad, schemas=schemas, cas=cas)
+        assert res_bad.ok is False, f"Expected invalid gsub replacement {bad_repl!r} to fail"
+        assert res_bad.rejection["reason_code"] == "schema_violation"
+
+    # 3. Multi-pipeline candidate_sha256 hashes ALL affected pipelines (not only ops[0]["pipeline"])
+    pipe_a = _sample_pipeline()
+    pipe_b = _sample_pipeline()
+    base_multi = {"pipe-a": pipe_a, "pipe-b": pipe_b}
+
+    raw_multi_1 = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": "pipe-a",
+                "pointer": "/processors/2",
+                "processor": {"set": {"field": "event.module", "value": "mod_a"}},
+            },
+            {
+                "op": "replace",
+                "pipeline": "pipe-b",
+                "pointer": "/processors/2",
+                "processor": {"set": {"field": "event.module", "value": "mod_b_v1"}},
+            },
+        ]
+    )
+    raw_multi_2 = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": "pipe-a",
+                "pointer": "/processors/2",
+                "processor": {"set": {"field": "event.module", "value": "mod_a"}},
+            },
+            {
+                "op": "replace",
+                "pipeline": "pipe-b",
+                "pointer": "/processors/2",
+                "processor": {"set": {"field": "event.module", "value": "mod_b_v2"}},
+            },
+        ]
+    )
+    res_m1 = _lint(raw_multi_1, schemas=schemas, cas=cas, base_pipelines=base_multi)
+    res_m2 = _lint(raw_multi_2, schemas=schemas, cas=cas, base_pipelines=base_multi)
+    assert res_m1.ok is True and res_m2.ok is True
+    assert res_m1.candidate_sha256 != res_m2.candidate_sha256
+    expected_multi_sha = sha256_prefixed(
+        canonical_json_bytes(
+            {
+                "pipe-a": strip_es_pipeline_timestamps(res_m1.candidate_pipelines["pipe-a"]),
+                "pipe-b": strip_es_pipeline_timestamps(res_m1.candidate_pipelines["pipe-b"]),
+            }
+        )
+    )
+    assert res_m1.candidate_sha256 == expected_multi_sha
+
+
+

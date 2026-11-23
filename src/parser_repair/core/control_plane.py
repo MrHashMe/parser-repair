@@ -1,0 +1,963 @@
+"""Shared pure-Python control-plane orchestration and projection helpers (Layer 4).
+
+Eliminates duplicated orchestration, projection, adapter construction, and path
+containment logic between `api/app.py` and `cli/main.py` while preserving strict
+ADR-005 core purity (ZERO `fastapi`, `starlette`, `uvicorn`, or `pydantic` imports)
+and ADR-020 C9 write-chokepoint boundaries.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import uuid
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, Literal
+
+from parser_repair.adapters.base import ESAdapter, LLMAdapter
+from parser_repair.adapters.es_docker import DockerESAdapter
+from parser_repair.adapters.es_mock import MockESAdapter
+from parser_repair.adapters.llm_http import HttpLLMAdapter
+from parser_repair.adapters.llm_mock import MockLLMAdapter
+from parser_repair.config import WorkbenchConfig
+from parser_repair.core import (
+    c1_monitor,
+    c2_store,
+    c6_c7_gates,
+    c8_report,
+    c9_release,
+)
+from parser_repair.core.cas import CASStore
+from parser_repair.core.db import Database, JobRow
+from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.outbox import OutboxWriter
+from parser_repair.core.platform_io import check_secret_file_permissions
+from parser_repair.core.schemas import (
+    SchemaRegistry,
+    canonical_json_bytes,
+    sha256_hex,
+    sha256_prefixed,
+    strip_es_pipeline_timestamps,
+)
+from parser_repair.core.worker import RepairWorker
+from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
+
+MAX_MANUAL_PATCH_BYTES: int = 65_536
+_HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
+_SIGMA_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".yml", ".yaml"})
+
+
+def _is_junction_or_symlink(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return False
+    return False
+
+
+def percentile(values: list[float], pct: float) -> float | None:
+    """Compute nearest-rank percentile rounded to 3 decimal places, or `None` if empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = max(0, min(len(ordered) - 1, math.ceil((pct / 100.0) * len(ordered)) - 1))
+    return round(ordered[idx], 3)
+
+
+def adapter_mode_for(
+    config: WorkbenchConfig,
+    es_read: ESReadClient | None = None,
+    llm: LLMAdapter | None = None,
+) -> Literal["live", "mock"]:
+    """Report effective adapter mode honestly (`mock` if any active adapter is mocked)."""
+    if es_read is not None or llm is not None:
+        es_mock = es_read.meta.is_mock if es_read is not None else (config.adapter_mode == "mock")
+        llm_mock = llm.meta.is_mock if llm is not None else (config.adapter_mode == "mock")
+        return "mock" if (es_mock or llm_mock) else "live"
+    return config.adapter_mode
+
+
+def rsigma_mode_for(config: WorkbenchConfig) -> Literal["live", "mock"]:
+    """Report effective rsigma execution mode honestly."""
+    return "live" if shutil.which(config.rsigma_bin) is not None else "mock"
+
+
+def load_api_bearer_token(config: WorkbenchConfig) -> str:
+    """Validate permissions and read the loopback API bearer token file fail-closed."""
+    check_secret_file_permissions(config.api_token_file)
+    try:
+        token = config.api_token_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "API bearer token file is invalid or unreadable",
+            http_status=503,
+        ) from exc
+    if not token:
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "API bearer token file is empty",
+            http_status=503,
+        )
+    return token
+
+
+def resolve_sigma_rules_path(
+    config: WorkbenchConfig,
+    raw_path: str | None,
+) -> Path | None:
+    """Strictly contain `sigma_rules_path` inside `config.configs_dir`.
+
+    Rejects absolute paths, `..`, `.`, UNC (`\\\\`/`//`), `:` (drive letters & Windows ADS),
+    NUL / control characters, symlinks/junctions, non-YAML files, and paths outside
+    `config.configs_dir` with `WorkbenchError(ReasonCode.SCHEMA_VIOLATION, ..., http_status=422)`.
+    Accepts clean relative paths such as `"configs/fixtures/sigma_rules_asa.yml"` or
+    `"fixtures/sigma_rules_asa.yml"` that resolve to a regular `.yml`/`.yaml` file inside
+    `config.configs_dir`.
+    """
+    if raw_path is None:
+        return None
+    if not isinstance(raw_path, str):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must be a string",
+            http_status=422,
+        )
+    if raw_path == "":
+        return None
+    if raw_path != raw_path.strip() or not raw_path.strip():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must not be whitespace or have leading/trailing spaces",
+            http_status=422,
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_path):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must not contain NUL or control characters",
+            http_status=422,
+        )
+    if raw_path.startswith(("\\\\", "//")):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must not be a UNC path",
+            http_status=422,
+        )
+    if ":" in raw_path:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must not contain drive letters or ':'",
+            http_status=422,
+        )
+    if (
+        raw_path.startswith(("/", "\\"))
+        or PurePosixPath(raw_path).is_absolute()
+        or PureWindowsPath(raw_path).is_absolute()
+        or Path(raw_path).is_absolute()
+    ):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must be a relative path inside configs_dir",
+            http_status=422,
+        )
+
+    parts = raw_path.replace("\\", "/").split("/")
+    if any(seg in ("", ".", "..") for seg in parts):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path contains unsafe path segments",
+            http_status=422,
+        )
+
+    configs_root = config.configs_dir.resolve()
+    project_root = config.project_root.resolve()
+    try:
+        configs_rel_parts = configs_root.relative_to(project_root).parts
+    except ValueError:
+        configs_rel_parts = ()
+
+    if configs_rel_parts and tuple(parts[: len(configs_rel_parts)]) == configs_rel_parts:
+        sub_parts = parts[len(configs_rel_parts) :]
+        if not sub_parts:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "sigma_rules_path must point to a rule file inside configs_dir",
+                http_status=422,
+            )
+    else:
+        # Reject repo-relative escapes (e.g. "pyproject.toml", "docs/specs/schema.sql").
+        proj_cand = project_root / Path(*parts)
+        try:
+            proj_resolved = proj_cand.resolve()
+        except OSError as exc:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Invalid sigma_rules_path",
+                http_status=422,
+            ) from exc
+        if proj_cand.exists() and not proj_resolved.is_relative_to(configs_root):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "sigma_rules_path must reside inside configs_dir",
+                http_status=422,
+            )
+        sub_parts = parts
+
+    cur = configs_root
+    for seg in sub_parts:
+        cur = cur / seg
+        if _is_junction_or_symlink(cur):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "sigma_rules_path must not traverse a symlink or junction",
+                http_status=422,
+            )
+        if cur.exists():
+            try:
+                if not cur.resolve().is_relative_to(configs_root):
+                    raise WorkbenchError(
+                        ReasonCode.SCHEMA_VIOLATION,
+                        "sigma_rules_path escapes configs_dir",
+                        http_status=422,
+                    )
+            except OSError as exc:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "Invalid sigma_rules_path",
+                    http_status=422,
+                ) from exc
+
+    try:
+        resolved = cur.resolve()
+    except OSError as exc:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Invalid sigma_rules_path",
+            http_status=422,
+        ) from exc
+
+    if not resolved.is_relative_to(configs_root) or resolved == configs_root:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path escapes configs_dir",
+            http_status=422,
+        )
+    if resolved.suffix.lower() not in _SIGMA_ALLOWED_SUFFIXES:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path must reference a .yml or .yaml file inside configs_dir",
+            http_status=422,
+        )
+    if not resolved.is_file():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "sigma_rules_path does not exist inside configs_dir",
+            http_status=422,
+        )
+    return resolved
+
+
+def format_sigma_rules_relpath(config: WorkbenchConfig, resolved: Path) -> str:
+    """Format a validated Sigma rules path for `CaseBundle.sigma_rules_path`."""
+    project_root = config.project_root.resolve()
+    try:
+        return resolved.relative_to(project_root).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
+def build_local_adapters(config: WorkbenchConfig) -> tuple[ESAdapter, LLMAdapter]:
+    """Instantiate live or mock ES + LLM adapters for the API or direct CLI."""
+    if config.adapter_mode == "live":
+        es: ESAdapter = DockerESAdapter(
+            eval_container=config.eval_es_container,
+            sandbox_container=config.sandbox_es_container,
+            ca_cert_path=config.es_ca_cert_path,
+            allow_insecure_tls=config.es_allow_insecure_tls,
+        )
+        llm: LLMAdapter = HttpLLMAdapter(
+            base_url=config.llm_base_url,
+            api_key_file=config.llm_api_key_file,
+        )
+        return (es, llm)
+
+    initial_pipelines: dict[str, dict[str, Any]] = {}
+    index_mappings: dict[str, dict[str, Any]] = {}
+    fixtures_dir = config.configs_dir / "fixtures"
+    base_pipe_path = fixtures_dir / "asa_base_pipeline.json"
+    if base_pipe_path.is_file():
+        initial_pipelines["logs-cisco_asa.log-default"] = json.loads(
+            base_pipe_path.read_text(encoding="utf-8")
+        )
+    mapping_path = fixtures_dir / "asa_index_mapping.json"
+    if mapping_path.is_file():
+        index_mappings["logs-cisco_asa.log-default"] = json.loads(
+            mapping_path.read_text(encoding="utf-8")
+        )
+    return (
+        MockESAdapter(initial_pipelines=initial_pipelines, index_mappings=index_mappings),
+        MockLLMAdapter(scenario="valid_asa_patch"),
+    )
+
+
+def _resolve_old_events_for_scan(
+    *,
+    pipeline_id: str,
+    base_pipeline_body: dict[str, Any],
+    old_events: list[dict[str, Any]] | None,
+    batch_passing: list[dict[str, Any]],
+    all_failing_ids: set[str],
+    exp_by_id: dict[str, dict[str, Any]],
+    es_read: ESReadClient,
+    config: WorkbenchConfig,
+) -> list[dict[str, Any]]:
+    if old_events is not None:
+        return [dict(ev) for ev in old_events]
+
+    if batch_passing:
+        resolved_old: list[dict[str, Any]] = []
+        need_sim: list[tuple[int, dict[str, Any]]] = []
+        for ev in batch_passing:
+            cloned = dict(ev)
+            raw_msg = str(cloned.get("message", ""))
+            raw_eid = str(cloned.get("event_id", ""))
+            eid = (
+                raw_eid
+                if _HEX64_RE.fullmatch(raw_eid) is not None
+                else sha256_hex(raw_msg.encode("utf-8"))
+            )
+            if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
+                need_sim.append((len(resolved_old), cloned))
+            resolved_old.append(cloned)
+        if need_sim:
+            try:
+                sim_resp = es_read.simulate(
+                    "sandbox-es",
+                    base_pipeline_body,
+                    [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
+                    verbose=False,
+                )
+                sim_docs = sim_resp.get("docs", [])
+                if isinstance(sim_docs, list):
+                    for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
+                        if isinstance(sim_entry, dict) and sim_entry.get("error") is None:
+                            src = sim_entry.get("doc", {}).get("_source")
+                            if isinstance(src, dict):
+                                resolved_old[pos]["expected"] = src
+            except WorkbenchError as exc:
+                logger.debug("Passing-event baseline simulation skipped (%s)", exc.reason_code.value)
+        return resolved_old
+
+    resolved_old = []
+    oracle_legacy_candidates: list[tuple[str, str, str, dict[str, Any]]] = []
+    for eid, exp_doc in exp_by_id.items():
+        if eid in all_failing_ids:
+            continue
+        msg = exp_doc.get("message")
+        if not isinstance(msg, str) or not msg:
+            continue
+        obs = exp_doc.get("observer")
+        device = (
+            str(obs.get("hostname"))
+            if isinstance(obs, dict) and obs.get("hostname")
+            else "legacy-device"
+        )
+        oracle_legacy_candidates.append((eid, device, msg, exp_doc))
+
+    if oracle_legacy_candidates:
+        try:
+            sim_resp = es_read.simulate(
+                "sandbox-es",
+                base_pipeline_body,
+                [{"_source": {"message": msg}} for _, _, msg, _ in oracle_legacy_candidates],
+                verbose=False,
+            )
+            sim_docs = sim_resp.get("docs", [])
+            if isinstance(sim_docs, list):
+                for (eid, device, msg, exp_doc), sim_entry in zip(
+                    oracle_legacy_candidates, sim_docs, strict=False
+                ):
+                    if isinstance(sim_entry, dict) and sim_entry.get("error") is None:
+                        src = sim_entry.get("doc", {}).get("_source")
+                        if isinstance(src, dict) and canonical_json_bytes(
+                            src
+                        ) == canonical_json_bytes(exp_doc):
+                            resolved_old.append(
+                                {
+                                    "event_id": eid,
+                                    "device": device,
+                                    "message": msg,
+                                    "expected": exp_doc,
+                                }
+                            )
+        except WorkbenchError as exc:
+            logger.debug("Oracle legacy candidate simulation skipped (%s)", exc.reason_code.value)
+
+    if not resolved_old and pipeline_id == "logs-cisco_asa.log-default":
+        old_fixture = config.configs_dir / "fixtures" / "asa_events_old.jsonl"
+        if old_fixture.is_file():
+            try:
+                fixture_events = [
+                    json.loads(line)
+                    for line in old_fixture.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                sim_resp = es_read.simulate(
+                    "sandbox-es",
+                    base_pipeline_body,
+                    [
+                        {"_source": {"message": str(ev.get("message", ""))}}
+                        for ev in fixture_events
+                        if isinstance(ev, dict)
+                    ],
+                    verbose=False,
+                )
+                sim_docs = sim_resp.get("docs", [])
+                if isinstance(sim_docs, list):
+                    for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
+                        if (
+                            isinstance(ev, dict)
+                            and isinstance(sim_entry, dict)
+                            and sim_entry.get("error") is None
+                        ):
+                            src = sim_entry.get("doc", {}).get("_source")
+                            if isinstance(src, dict):
+                                ev_copy = dict(ev)
+                                ev_copy.setdefault("expected", src)
+                                resolved_old.append(ev_copy)
+            except (OSError, ValueError, WorkbenchError) as exc:
+                logger.debug("Fixture old-event fallback skipped (%s)", exc.__class__.__name__)
+
+    return resolved_old
+
+
+def _resolve_index_mapping_for_scan(
+    *,
+    pipeline_id: str,
+    index_mapping: dict[str, Any] | None,
+    es_read: ESReadClient,
+    config: WorkbenchConfig,
+) -> dict[str, Any]:
+    if index_mapping is not None:
+        return dict(index_mapping)
+    resolved_mapping: dict[str, Any] = {}
+    try:
+        cand_map = es_read.get_index_mapping(pipeline_id)
+        if isinstance(cand_map, dict) and cand_map:
+            resolved_mapping = cand_map
+    except WorkbenchError as exc:
+        logger.debug("ES index mapping lookup skipped (%s)", exc.reason_code.value)
+        resolved_mapping = {}
+
+    if not resolved_mapping and pipeline_id == "logs-cisco_asa.log-default":
+        map_path = config.configs_dir / "fixtures" / "asa_index_mapping.json"
+        if map_path.is_file():
+            try:
+                loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_map, dict):
+                    resolved_mapping = loaded_map
+            except (OSError, ValueError) as exc:
+                logger.debug("Fixture index mapping fallback skipped (%s)", exc.__class__.__name__)
+    return resolved_mapping
+
+
+def materialize_scan_case_bundles(
+    *,
+    scan_result: c1_monitor.ScanResult,
+    stream: str,
+    pipeline_id: str,
+    events: list[dict[str, Any]],
+    oracle: dict[str, Any] | None,
+    old_events: list[dict[str, Any]] | None,
+    index_mapping: dict[str, Any] | None,
+    sigma_rules_path: str | None,
+    es_read: ESReadClient,
+    cas: CASStore,
+    config: WorkbenchConfig,
+    base_pipeline_override: dict[str, Any] | None = None,
+) -> None:
+    """Persist a `CaseBundle` for every detected incident so `submit`/`oracle` work immediately."""
+    validated_sigma = resolve_sigma_rules_path(config, sigma_rules_path)
+
+    if scan_result.reason_code is not None or not scan_result.incidents:
+        return
+
+    try:
+        base_pipeline_body = (
+            base_pipeline_override
+            if base_pipeline_override is not None
+            else es_read.get_pipeline("sandbox-es", pipeline_id)
+        )
+    except WorkbenchError as exc:
+        logger.warning(
+            "Skipping CaseBundle materialization: could not fetch base pipeline (%s)",
+            exc.reason_code.value,
+        )
+        return
+
+    indexed_events: list[tuple[str, dict[str, Any]]] = []
+    for ev in events:
+        raw_msg = str(ev.get("message", ""))
+        raw_eid = str(ev.get("event_id", ""))
+        eid = (
+            raw_eid
+            if _HEX64_RE.fullmatch(raw_eid) is not None
+            else sha256_hex(raw_msg.encode("utf-8"))
+        )
+        indexed_events.append((eid, ev))
+
+    all_failing_ids: set[str] = {
+        str(eid)
+        for inc in scan_result.incidents
+        for eid in inc.get("failing_event_ids", [])
+        if isinstance(eid, str)
+    }
+    batch_passing = [ev for eid, ev in indexed_events if eid not in all_failing_ids]
+
+    resolved_oracle: dict[str, Any] = dict(oracle) if isinstance(oracle, dict) else {}
+    raw_exp_map = resolved_oracle.get("expected_by_event_id")
+    exp_by_id: dict[str, dict[str, Any]] = (
+        {str(k): v for k, v in raw_exp_map.items() if isinstance(v, dict)}
+        if isinstance(raw_exp_map, dict)
+        else {}
+    )
+
+    resolved_old_events = _resolve_old_events_for_scan(
+        pipeline_id=pipeline_id,
+        base_pipeline_body=base_pipeline_body,
+        old_events=old_events,
+        batch_passing=batch_passing,
+        all_failing_ids=all_failing_ids,
+        exp_by_id=exp_by_id,
+        es_read=es_read,
+        config=config,
+    )
+    resolved_mapping = _resolve_index_mapping_for_scan(
+        pipeline_id=pipeline_id,
+        index_mapping=index_mapping,
+        es_read=es_read,
+        config=config,
+    )
+
+    if validated_sigma is not None:
+        resolved_sigma = format_sigma_rules_relpath(config, validated_sigma)
+    elif sigma_rules_path == "":
+        resolved_sigma = ""
+    elif (stream == "cisco-asa" or "cisco_asa" in pipeline_id) and (
+        config.configs_dir / "fixtures" / "sigma_rules_asa.yml"
+    ).is_file():
+        resolved_sigma = "configs/fixtures/sigma_rules_asa.yml"
+    else:
+        resolved_sigma = ""
+
+    for incident, inc_digest in zip(
+        scan_result.incidents,
+        scan_result.incident_digests,
+        strict=True,
+    ):
+        inc_case_id = incident.get("case_id")
+        if not isinstance(inc_case_id, str) or not inc_case_id:
+            continue
+        inc_fail_ids = {str(x) for x in incident.get("failing_event_ids", [])}
+        inc_failing = [ev for eid, ev in indexed_events if eid in inc_fail_ids]
+        if not inc_failing:
+            continue
+        c2_store.create_case_bundle(
+            case_id=inc_case_id,
+            stream=stream,
+            base_pipeline=pipeline_id,
+            base_pipeline_body=base_pipeline_body,
+            incident_sha256=inc_digest,
+            failing_events=inc_failing,
+            passing_events=batch_passing,
+            old_events=resolved_old_events,
+            oracle=resolved_oracle,
+            index_mapping=resolved_mapping,
+            sigma_rules_path=resolved_sigma,
+            config=config,
+            cas=cas,
+        )
+
+
+def build_job_detail_dict(
+    db: Database,
+    outbox: OutboxWriter,
+    cas: CASStore,
+    job_id: str,
+    *,
+    config: WorkbenchConfig | None = None,
+    job: JobRow | None = None,
+) -> dict[str, Any]:
+    """Build a canonical job-detail dict using indexed SQLite lookups (no full outbox scan)."""
+    _ = outbox  # Retained in canonical control-plane signature
+    with db.read_conn() as rconn:
+        resolved_job = job if job is not None else db.get_job(job_id, conn=rconn)
+        if resolved_job is None:
+            raise WorkbenchError(
+                ReasonCode.ILLEGAL_TRANSITION,
+                f"Job not found: {job_id}",
+                http_status=404,
+            )
+        attempts_used = db.count_job_attempts(resolved_job.job_id, conn=rconn)
+        latest_receipt = db.get_latest_receipt_for_job(resolved_job.job_id, conn=rconn)
+        approval = db.get_approval_for_job(resolved_job.job_id, conn=rconn)
+        latest_rec = db.get_latest_outbox_record_for_job(resolved_job.job_id, conn=rconn)
+
+    reports_dir = config.reports_dir if config is not None else (cas.cas_dir.parent / "reports")
+    report_available = (reports_dir / f"{resolved_job.job_id}.html").is_file()
+    timings: dict[str, float | None] | None = None
+    if latest_rec is not None and isinstance(latest_rec.get("timings_ms"), dict):
+        timings = dict(latest_rec["timings_ms"])
+
+    return {
+        "job_id": resolved_job.job_id,
+        "stream": resolved_job.stream,
+        "case_id": resolved_job.case_id,
+        "method": resolved_job.method,
+        "mode": resolved_job.mode,
+        "state": resolved_job.state,
+        "reason_code": resolved_job.reason_code,
+        "queued_at": resolved_job.queued_at,
+        "attempts_used": attempts_used,
+        "latest_receipt_sha256": (
+            str(latest_receipt["receipt_sha256"]) if latest_receipt is not None else None
+        ),
+        "approval_sha256": (str(approval["approval_sha256"]) if approval is not None else None),
+        "report_available": report_available,
+        "timings_ms": timings,
+    }
+
+
+def compute_status_and_metrics(
+    db: Database,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+    *,
+    es_read: ESReadClient | None = None,
+    llm: LLMAdapter | None = None,
+    include_metrics: bool = True,
+    extra_refuse_run: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compute status & operational telemetry via `GROUP BY state` and SQLite `json_extract`."""
+    alarm_state = outbox.get_system_alarm_state()
+    with db.read_conn() as rconn:
+        jobs_by_state = db.count_jobs_by_state(conn=rconn)
+        running = db.list_jobs(state="running", limit=1, conn=rconn)
+        active_streams = db.list_active_streams(conn=rconn)
+        head_seq, _ = db.get_chain_head(conn=rconn)
+
+        metrics_dict: dict[str, Any] = {}
+        if include_metrics:
+            cnt_row = rconn.execute("SELECT COUNT(*) AS cnt FROM record_outbox").fetchone()
+            total_records = 0 if cnt_row is None else int(cnt_row["cnt"])
+            metric_rows = rconn.execute(
+                """
+                SELECT
+                    json_extract(record_json, '$.metrics.ttft_ms') AS ttft_ms,
+                    json_type(record_json, '$.metrics.ttft_ms') AS ttft_type,
+                    json_extract(record_json, '$.metrics.itl_ms') AS itl_ms,
+                    json_type(record_json, '$.metrics.itl_ms') AS itl_type,
+                    json_extract(record_json, '$.metrics.overall_pass') AS overall_pass,
+                    json_type(record_json, '$.metrics.overall_pass') AS op_type
+                FROM record_outbox
+                WHERE json_type(record_json, '$.metrics.ttft_ms') IN ('integer', 'real')
+                   OR json_type(record_json, '$.metrics.itl_ms') IN ('integer', 'real')
+                   OR json_type(record_json, '$.metrics.overall_pass') IN ('true', 'false')
+                """
+            ).fetchall()
+
+            ttft_vals: list[float] = []
+            itl_vals: list[float] = []
+            gate_total = 0
+            gate_passed = 0
+            for row in metric_rows:
+                if row["ttft_type"] in ("integer", "real"):
+                    ttft_vals.append(float(row["ttft_ms"]))
+                if row["itl_type"] in ("integer", "real"):
+                    itl_vals.append(float(row["itl_ms"]))
+                if row["op_type"] in ("true", "false"):
+                    gate_total += 1
+                    if row["op_type"] == "true":
+                        gate_passed += 1
+
+            metrics_dict = {
+                "total_records": total_records,
+                "jobs_by_state": jobs_by_state,
+                "ttft_ms_p50": percentile(ttft_vals, 50.0),
+                "ttft_ms_p95": percentile(ttft_vals, 95.0),
+                "itl_ms_p50": percentile(itl_vals, 50.0),
+                "itl_ms_p95": percentile(itl_vals, 95.0),
+                "gate_pass_rate": round(gate_passed / gate_total, 4) if gate_total > 0 else None,
+            }
+
+    status_dict: dict[str, Any] = {
+        "adapter_mode": adapter_mode_for(config, es_read=es_read, llm=llm),
+        "rsigma_mode": rsigma_mode_for(config),
+        "refuse_run": bool(alarm_state.refuse_run or extra_refuse_run),
+        "open_alarms": alarm_state.open_alarms,
+        "queue_depth": int(jobs_by_state.get("queued", 0)),
+        "running_job_id": running[0].job_id if running else None,
+        "active_streams": active_streams,
+        "chain_head_seq": head_seq,
+    }
+    return (status_dict, metrics_dict)
+
+
+def encode_manual_patch_bytes(payload: dict[str, Any] | str | None) -> bytes | None:
+    """Encode a manual patch DTO (`str` or `dict`) to UTF-8 bytes and enforce the 64 KiB cap."""
+    if payload is None:
+        return None
+    if isinstance(payload, str):
+        raw = payload.encode("utf-8")
+    else:
+        raw = json.dumps(
+            payload,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    if len(raw) > MAX_MANUAL_PATCH_BYTES:
+        raise WorkbenchError(
+            ReasonCode.OVERSIZE,
+            f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
+            http_status=422,
+        )
+    return raw
+
+
+def submit_job(
+    *,
+    case_id: str,
+    stream: str,
+    method: str,
+    mode: str,
+    manual_bytes: bytes | None,
+    run_immediately: bool,
+    db: Database,
+    outbox: OutboxWriter,
+    worker: RepairWorker,
+    config: WorkbenchConfig,
+    extra_refuse_run: bool = False,
+) -> JobRow:
+    """Validate refuse_run, case existence, and manual patch cap; enqueue and optionally execute."""
+    if extra_refuse_run or outbox.get_system_alarm_state().refuse_run:
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN,
+            "Cannot submit jobs while system refuse_run alarm is active",
+            http_status=503,
+        )
+
+    c2_store.load_case_bundle(case_id, config.cases_dir)
+
+    if method == "manual":
+        if manual_bytes is None:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Manual job submission requires manual_patch_json",
+                http_status=422,
+            )
+        if len(manual_bytes) > MAX_MANUAL_PATCH_BYTES:
+            raise WorkbenchError(
+                ReasonCode.OVERSIZE,
+                f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
+                http_status=422,
+            )
+
+    job_id = f"job-{uuid.uuid4().hex[:12]}"
+    job = db.enqueue_job(
+        job_id=job_id,
+        stream=stream,
+        case_id=case_id,
+        method=method,
+        mode=mode,
+    )
+    if manual_bytes is not None:
+        manual_file = config.cases_dir / f"{job_id}.manual.json"
+        manual_file.parent.mkdir(parents=True, exist_ok=True)
+        manual_file.write_bytes(manual_bytes)
+
+    if run_immediately:
+        job = worker.run_job_by_id(job_id, manual_patch_bytes=manual_bytes)
+    return job
+
+
+def approve_job_receipt(
+    *,
+    job_id: str,
+    receipt_sha256: str,
+    approver: str,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    es_read: ESReadClient,
+    config: WorkbenchConfig,
+) -> dict[str, Any]:
+    """Load current oracle/env/bundle/live-base digests and approve `receipt_sha256`."""
+    job = db.get_job(job_id)
+    if job is None:
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job not found: {job_id}",
+            http_status=404,
+        )
+    bundle = c2_store.load_case_bundle(job.case_id, config.cases_dir)
+    env_sha = c6_c7_gates.resolve_environment_sha256(config)
+    bun_sha = c6_c7_gates.compute_bundle_sha256(config, schemas)
+    live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
+    live_base_sha = sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe)))
+
+    approval_doc, approval_sha = c8_report.approve_receipt(
+        job_id=job_id,
+        receipt_sha256=receipt_sha256,
+        approver=approver,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=config,
+        current_oracle_sha256=bundle.oracle_sha256,
+        current_env_sha256=env_sha,
+        current_bundle_sha256=bun_sha,
+        live_base_sha256=live_base_sha,
+    )
+    updated = db.get_job(job_id)
+    return {
+        "approval_sha256": approval_sha,
+        "job_id": job_id,
+        "approval_kind": str(approval_doc["approval_kind"]),
+        "report_sha256": str(approval_doc["report_sha256"]),
+        "state": updated.state if updated is not None else "approved",
+    }
+
+
+def activate_approved_job(
+    *,
+    job_id: str,
+    pipeline_id: str,
+    es_adapter: ESAdapter,
+    es_read: ESReadClient,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> dict[str, Any]:
+    """Load current case bundle & digests and execute C9 activation for `job_id`."""
+    job = db.get_job(job_id)
+    if job is None:
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job not found: {job_id}",
+            http_status=404,
+        )
+    bundle = c2_store.load_case_bundle(job.case_id, config.cases_dir)
+    env_sha = c6_c7_gates.resolve_environment_sha256(config)
+    bun_sha = c6_c7_gates.compute_bundle_sha256(config, schemas)
+    outcome = c9_release.activate_job(
+        job_id=job_id,
+        pipeline_id=pipeline_id,
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=config,
+        current_oracle_sha256=bundle.oracle_sha256,
+        current_env_sha256=env_sha,
+        current_bundle_sha256=bun_sha,
+        expected_old_events=bundle.old_events,
+    )
+    updated = db.get_job(job_id)
+    return {
+        "ok": outcome.ok,
+        "stream": outcome.stream,
+        "seq": outcome.seq,
+        "parser_sha256": outcome.parser_sha256,
+        "manifest_sha256": outcome.manifest_sha256,
+        "state": updated.state if updated is not None else "activated",
+        "reason_code": outcome.reason_code.value if outcome.reason_code is not None else None,
+        "reinstalled_prior_sha256": outcome.reinstalled_prior_sha256,
+    }
+
+
+def resolve_ack_stream_map(
+    *,
+    stream: str,
+    pipeline_id: str,
+    db: Database,
+    config: WorkbenchConfig,
+    explicit_map: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build active-stream -> pipeline_id map for `ack_alarms` using CaseBundle metadata.
+
+    Preserves fail-closed behavior: active streams with zero or ambiguous `base_pipeline`
+    mappings are intentionally omitted so `c9_release.ack_alarms` refuses with `REFUSE_RUN`.
+    """
+    stream_map: dict[str, str] = {}
+    if explicit_map is not None:
+        for k, v in explicit_map.items():
+            stream_map[k] = v
+    if stream in stream_map and stream_map[stream] != pipeline_id:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Conflicting pipeline_id mapping supplied for stream '{stream}'",
+            http_status=422,
+        )
+    stream_map[stream] = pipeline_id
+
+    active_streams = set(db.list_active_streams())
+    missing = active_streams - set(stream_map.keys())
+    if not missing or not config.cases_dir.is_dir():
+        return stream_map
+
+    candidates: dict[str, set[str]] = {s: set() for s in missing}
+    for case_file in sorted(config.cases_dir.glob("*.json")):
+        if case_file.name.endswith(".manual.json"):
+            continue
+        try:
+            data = json.loads(case_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        st = data.get("stream")
+        bp = data.get("base_pipeline")
+        if isinstance(st, str) and st in candidates and isinstance(bp, str) and bp.strip():
+            candidates[st].add(bp.strip())
+
+    for st, pipes in candidates.items():
+        if len(pipes) == 1:
+            stream_map[st] = next(iter(pipes))
+    return stream_map
+
+
+__all__ = [
+    "MAX_MANUAL_PATCH_BYTES",
+    "activate_approved_job",
+    "adapter_mode_for",
+    "approve_job_receipt",
+    "build_job_detail_dict",
+    "build_local_adapters",
+    "compute_status_and_metrics",
+    "encode_manual_patch_bytes",
+    "format_sigma_rules_relpath",
+    "load_api_bearer_token",
+    "materialize_scan_case_bundles",
+    "percentile",
+    "resolve_ack_stream_map",
+    "resolve_sigma_rules_path",
+    "rsigma_mode_for",
+    "submit_job",
+]

@@ -221,7 +221,11 @@ def test_api_all_21_routes_end_to_end(
 
     # Route 8: POST /v1/jobs/{job_id}/re-attempt (voids R1, runs attempt 3!)
     llm.set_scenario("valid_asa_patch")
-    r_re = client.post(f"/v1/jobs/{job_id}/re-attempt", headers=headers, json={"reason": "Retry"})
+    r_re = client.post(
+        f"/v1/jobs/{job_id}/re-attempt",
+        headers=headers,
+        json={"reason": "Retry", "run_immediately": True},
+    )
     assert r_re.status_code == 200, r_re.text
     jdata2 = r_re.json()
     assert jdata2["state"] == "awaiting_review"
@@ -668,7 +672,7 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
     token_val = workbench_config.api_token_file.read_text(encoding="utf-8").strip()
 
     class _StubAPIHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def do_GET(self) -> None:
@@ -764,13 +768,18 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
         cas=app.state.cas,
     )
 
+    recorded_timeouts: list[tuple[str, float]] = []
+
     def _dispatch_to_testclient(
         _cfg: WorkbenchConfig,
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
         query: dict[str, Any] | None = None,
+        *,
+        timeout_s: float = 30.0,
     ) -> tuple[int, dict[str, Any]]:
+        recorded_timeouts.append((path, timeout_s))
         resp = client.request(
             method,
             path,
@@ -809,6 +818,7 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
         ]
     )
     assert rc_man == 0
+    assert any(p == "/v1/jobs" and t >= 930.0 for p, t in recorded_timeouts)
     man_out = json.loads(capsys.readouterr().out)
     assert man_out["method"] == "manual"
     assert man_out["state"] == "gates_failed"
@@ -853,7 +863,7 @@ def test_m5_cli_hygiene_live_http_api_request_serve_manual_raw_and_out_dir(
     assert rc_sub == 0
     direct_job_id = json.loads(capsys.readouterr().out)["job_id"]
     rc_re = cli_mod.main(
-        ["--var-dir", str(workbench_config.var_dir), "--json", "re-attempt", direct_job_id],
+        ["--var-dir", str(workbench_config.var_dir), "--json", "re-attempt", direct_job_id, "--run"],
         es_adapter=es,
         llm_adapter=llm,
     )
@@ -1007,5 +1017,1005 @@ def test_api_and_cli_default_adapters_and_error_guards(
     monkeypatch.setattr(cli_mod, "_dispatch_direct", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
     assert cli_mod.main(["--var-dir", str(workbench_config.var_dir), "--json", "status"]) == 1
     capsys.readouterr()
+
+
+def test_scan_sigma_rules_path_containment_blocks_traversal_and_accepts_configs_paths(
+    workbench_config: WorkbenchConfig,
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from parser_repair.core import control_plane
+    from parser_repair.errors import ReasonCode, WorkbenchError
+
+    fx = _load_asa_fixtures(project_root)
+    es = MockESAdapter(
+        initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
+        index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    app = create_app(workbench_config, es_adapter=es, llm_adapter=MockLLMAdapter())
+    client = TestClient(app)
+    headers = _auth_headers(workbench_config)
+
+    # 1. Hostile traversal / escape / non-YAML / missing sigma_rules_path values -> HTTP 422!
+    bad_paths = [
+        "pyproject.toml",
+        "../pyproject.toml",
+        "configs/../pyproject.toml",
+        "/etc/passwd",
+        "C:\\Windows\\win.ini",
+        "\\\\server\\share\\rules.yml",
+        "//server/share/rules.yml",
+        "configs/fixtures/sigma_rules_asa.yml:ads",
+        "configs/model.lock.json",
+        "configs/fixtures/does_not_exist.yml",
+        "configs",
+        "   ",
+        "configs/fixtures/sigma_rules_asa.yml\n",
+    ]
+    for bad_path in bad_paths:
+        resp = client.post(
+            "/v1/scan",
+            headers=headers,
+            json={
+                "stream": _STREAM,
+                "pipeline_id": _PIPE_ID,
+                "events": fx["drift_events"],
+                "oracle": fx["oracle"],
+                "sigma_rules_path": bad_path,
+            },
+        )
+        assert resp.status_code == 422, f"Expected 422 for {bad_path!r}, got {resp.status_code}: {resp.text}"
+        assert resp.json()["reason_code"] == "schema_violation"
+
+    # 2. Symlink/junction rejection inside configs_dir
+    monkeypatch.setattr(control_plane, "_is_junction_or_symlink", lambda _p: True)
+    with pytest.raises(WorkbenchError) as e_sym:
+        control_plane.resolve_sigma_rules_path(workbench_config, "configs/fixtures/sigma_rules_asa.yml")
+    assert e_sym.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+    assert e_sym.value.http_status == 422
+    monkeypatch.undo()
+
+    # 3. Valid repo-relative AND configs-relative paths both succeed and normalize cleanly!
+    for good_path in ("configs/fixtures/sigma_rules_asa.yml", "fixtures/sigma_rules_asa.yml"):
+        r_ok = client.post(
+            "/v1/scan",
+            headers=headers,
+            json={
+                "stream": _STREAM,
+                "pipeline_id": _PIPE_ID,
+                "events": fx["drift_events"],
+                "oracle": fx["oracle"],
+                "sigma_rules_path": good_path,
+            },
+        )
+        assert r_ok.status_code == 200, f"Failed for {good_path!r}: {r_ok.text}"
+        cid = r_ok.json()["case_ids"][0]
+        bundle = c2_store.load_case_bundle(cid, workbench_config.cases_dir)
+        assert bundle.sigma_rules_path == "configs/fixtures/sigma_rules_asa.yml"
+
+    # 4. Empty string explicitly disables sigma rules without error.
+    r_empty = client.post(
+        "/v1/scan",
+        headers=headers,
+        json={
+            "stream": _STREAM,
+            "pipeline_id": _PIPE_ID,
+            "events": fx["drift_events"],
+            "oracle": fx["oracle"],
+            "sigma_rules_path": "",
+        },
+    )
+    assert r_empty.status_code == 200
+    cid_empty = r_empty.json()["case_ids"][0]
+    assert c2_store.load_case_bundle(cid_empty, workbench_config.cases_dir).sigma_rules_path == ""
+
+    # 5. Direct resolve_sigma_rules_path handles isolated custom configs_dir outside project_root.
+    ext_cfg = WorkbenchConfig(
+        project_root=project_root,
+        configs_dir=tmp_path / "ext_configs",
+        var_dir=tmp_path / "ext_var",
+    )
+    ext_rule = ext_cfg.configs_dir / "custom.yaml"
+    ext_rule.parent.mkdir(parents=True, exist_ok=True)
+    ext_rule.write_text("title: test\n", encoding="utf-8")
+    resolved_ext = control_plane.resolve_sigma_rules_path(ext_cfg, "custom.yaml")
+    assert resolved_ext == ext_rule.resolve()
+    assert control_plane.format_sigma_rules_relpath(ext_cfg, resolved_ext) == ext_rule.resolve().as_posix()
+
+
+def test_api_lifespan_startup_check_latches_refuse_run_on_corrupt_cas_and_outbox(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from parser_repair.core.platform_io import make_writable_for_cleanup
+
+    fx = _load_asa_fixtures(project_root)
+
+    def _make_cfg(name: str) -> WorkbenchConfig:
+        cfg = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / name, adapter_mode="mock")
+        cfg.ensure_var_dirs()
+        cfg.api_token_file.write_text("lifespan-test-token\n", encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(cfg.api_token_file, 0o600)
+        return cfg
+
+    # 1. Clean boot via lifespan context manager -> startup_result.ok=True, /health 200.
+    cfg_clean = _make_cfg("var_clean")
+    es_clean = MockESAdapter(
+        initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
+        index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    app_clean = create_app(cfg_clean, es_adapter=es_clean, llm_adapter=MockLLMAdapter())
+    with TestClient(app_clean) as client_clean:
+        assert app_clean.state.startup_result is not None
+        assert app_clean.state.startup_result.ok is True
+        assert app_clean.state.startup_result.refuse_run is False
+        r_ok = client_clean.get("/health")
+        assert r_ok.status_code == 200
+        assert r_ok.json()["api_token_ok"] is True
+        assert r_ok.json()["refuse_run"] is False
+
+        # Seed a baseline approval so CAS blobs + flushed outbox records exist on disk.
+        headers = {"Authorization": "Bearer lifespan-test-token"}
+        r_base = client_clean.post(
+            "/v1/approvals/baseline",
+            headers=headers,
+            json={
+                "stream": _STREAM,
+                "parser_pipeline": fx["base_pipeline"],
+                "package_version": "1.0.0",
+                "git_commit": "abcdef123456",
+                "approver": "alice",
+            },
+        )
+        assert r_base.status_code == 201
+        parser_sha = r_base.json()["parser_sha256"]
+
+    # 2. Tamper CAS blob on disk -> rebooting API lifespan immediately latches refuse_run=True!
+    blob_path = cfg_clean.cas_dir / parser_sha[7:9] / f"{parser_sha[7:]}.bin"
+    assert blob_path.is_file()
+    orig_blob = blob_path.read_bytes()
+    make_writable_for_cleanup(blob_path)
+    blob_path.write_bytes(orig_blob + b"TAMPERED")
+
+    app_cas_bad = create_app(cfg_clean, es_adapter=es_clean, llm_adapter=MockLLMAdapter())
+    with TestClient(app_cas_bad) as client_bad:
+        assert app_cas_bad.state.startup_result is not None
+        assert app_cas_bad.state.startup_result.ok is False
+        assert app_cas_bad.state.startup_result.refuse_run is True
+        r_h_bad = client_bad.get("/health")
+        assert r_h_bad.status_code == 503
+        assert r_h_bad.json()["refuse_run"] is True
+        r_st_bad = client_bad.get("/v1/status", headers={"Authorization": "Bearer lifespan-test-token"})
+        assert r_st_bad.status_code == 200
+        assert r_st_bad.json()["refuse_run"] is True
+        r_job_refused = client_bad.post(
+            "/v1/jobs",
+            headers={"Authorization": "Bearer lifespan-test-token"},
+            json={"case_id": "case-0123456789abcdef", "stream": _STREAM, "method": "c4"},
+        )
+        assert r_job_refused.status_code == 503
+        assert r_job_refused.json()["reason_code"] == "refuse_run"
+
+    # 3. Tamper flushed run_records.jsonl -> rebooting API lifespan latches refuse_run=True!
+    cfg_ob = _make_cfg("var_outbox_bad")
+    es_ob = MockESAdapter(
+        initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
+        index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    app_ob1 = create_app(cfg_ob, es_adapter=es_ob, llm_adapter=MockLLMAdapter())
+    with TestClient(app_ob1) as c_ob1:
+        assert (
+            c_ob1.post(
+                "/v1/approvals/baseline",
+                headers={"Authorization": "Bearer lifespan-test-token"},
+                json={
+                    "stream": _STREAM,
+                    "parser_pipeline": fx["base_pipeline"],
+                    "package_version": "1.0.0",
+                    "git_commit": "abcdef123456",
+                    "approver": "alice",
+                },
+            ).status_code
+            == 201
+        )
+    raw_jsonl = cfg_ob.records_path.read_bytes()
+    assert b'"approve_baseline"' in raw_jsonl
+    cfg_ob.records_path.write_bytes(raw_jsonl.replace(b'"approve_baseline"', b'"tampered_record!"'))
+
+    app_ob2 = create_app(cfg_ob, es_adapter=es_ob, llm_adapter=MockLLMAdapter())
+    with TestClient(app_ob2) as c_ob2:
+        assert app_ob2.state.startup_result is not None
+        assert app_ob2.state.startup_result.refuse_run is True
+        r_h_ob = c_ob2.get("/health")
+        assert r_h_ob.status_code == 503
+        assert r_h_ob.json()["refuse_run"] is True
+        r_j_ob = c_ob2.post(
+            "/v1/jobs",
+            headers={"Authorization": "Bearer lifespan-test-token"},
+            json={"case_id": "case-0123456789abcdef", "stream": _STREAM, "method": "c4"},
+        )
+        assert r_j_ob.status_code == 503
+        assert r_j_ob.json()["reason_code"] == "refuse_run"
+
+
+def test_api_async_re_attempt_and_manual_re_attempt_409_preserves_receipt(
+    workbench_config: WorkbenchConfig,
+    project_root: Path,
+) -> None:
+    fx = _load_asa_fixtures(project_root)
+    es = MockESAdapter(
+        initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
+        index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    llm = MockLLMAdapter(scenario="valid_asa_patch")
+    app = create_app(workbench_config, es_adapter=es, llm_adapter=llm)
+    client = TestClient(app)
+    headers = _auth_headers(workbench_config)
+
+    r_scan = client.post(
+        "/v1/scan",
+        headers=headers,
+        json={
+            "stream": _STREAM,
+            "pipeline_id": _PIPE_ID,
+            "events": fx["drift_events"],
+            "oracle": fx["oracle"],
+        },
+    )
+    assert r_scan.status_code == 200
+    case_id = r_scan.json()["case_ids"][0]
+
+    # 1. Async re-attempt on c4 job (NO body defaults to run_immediately=False -> 202 queued!)
+    r_c4 = client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={"case_id": case_id, "stream": _STREAM, "method": "c4", "run_immediately": True},
+    )
+    assert r_c4.status_code == 201
+    c4_job_id = r_c4.json()["job_id"]
+    r1_sha = r_c4.json()["latest_receipt_sha256"]
+    assert r1_sha is not None
+
+    r_async_no_body = client.post(f"/v1/jobs/{c4_job_id}/re-attempt", headers=headers)
+    assert r_async_no_body.status_code == 202, r_async_no_body.text
+    assert r_async_no_body.json()["state"] == "queued"
+
+    # Prior receipt R1 is voided immediately, and approving while queued fails closed (409).
+    voided_row = app.state.db.get_latest_receipt_for_job(c4_job_id)
+    assert voided_row is not None and voided_row["voided_at"] is not None
+    r_app_queued = client.post(
+        f"/v1/jobs/{c4_job_id}/approve",
+        headers=headers,
+        json={"receipt_sha256": r1_sha, "approver": "alice"},
+    )
+    assert r_app_queued.status_code == 409
+
+    # Worker claims queued re-attempt at attempt_no=2 and finishes cleanly!
+    ran = app.state.worker.run_once()
+    assert ran is not None and ran.job_id == c4_job_id and ran.state == "awaiting_review"
+    r_after = client.get(f"/v1/jobs/{c4_job_id}", headers=headers)
+    assert r_after.status_code == 200
+    assert r_after.json()["attempts_used"] == 2
+    assert r_after.json()["latest_receipt_sha256"] != r1_sha
+
+    # Approving voided R1 once back in awaiting_review MUST return 409 receipt_changed!
+    r_app_old = client.post(
+        f"/v1/jobs/{c4_job_id}/approve",
+        headers=headers,
+        json={"receipt_sha256": r1_sha, "approver": "alice"},
+    )
+    assert r_app_old.status_code == 409
+    assert r_app_old.json()["reason_code"] == "receipt_changed"
+
+    # 2. Manual job re-attempt WITHOUT new patch bytes -> 409 preserving valid unvoided receipt!
+    fixed_pattern = fx["base_pipeline"]["processors"][0]["grok"]["patterns"][0].replace(
+        "%ASA-", "%(?:ASA|FTD)-"
+    )
+    manual_patch = {
+        "schema_version": "1.0.0",
+        "kind": "patch",
+        "ops": [
+            {
+                "op": "replace",
+                "pipeline": _PIPE_ID,
+                "pointer": "/processors/0",
+                "processor": {"grok": {"field": "message", "patterns": [fixed_pattern]}},
+            }
+        ],
+        "explanation": "Manual alternation fix.",
+    }
+    r_man = client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={
+            "case_id": case_id,
+            "stream": _STREAM,
+            "method": "manual",
+            "mode": "benchmark",
+            "manual_patch_json": manual_patch,
+            "run_immediately": True,
+        },
+    )
+    assert r_man.status_code == 201, r_man.text
+    man_id = r_man.json()["job_id"]
+    man_receipt = r_man.json()["latest_receipt_sha256"]
+    assert r_man.json()["state"] == "awaiting_review" and man_receipt is not None
+
+    r_man_re_fail = client.post(
+        f"/v1/jobs/{man_id}/re-attempt",
+        headers=headers,
+        json={"run_immediately": True},
+    )
+    assert r_man_re_fail.status_code == 409
+    assert r_man_re_fail.json()["reason_code"] == "illegal_transition"
+    assert "new patch bytes" in r_man_re_fail.json()["detail"]
+
+    # Receipt MUST remain unvoided and job MUST still be approvable!
+    rec_row = app.state.db.get_latest_receipt_for_job(man_id)
+    assert rec_row is not None and rec_row["voided_at"] is None
+    r_man_app = client.post(
+        f"/v1/jobs/{man_id}/approve",
+        headers=headers,
+        json={"receipt_sha256": man_receipt, "approver": "alice"},
+    )
+    assert r_man_app.status_code == 200, r_man_app.text
+    assert r_man_app.json()["state"] == "approved"
+
+    # 3. Manual job re-attempt WITH explicit new manual_patch_json succeeds cleanly!
+    r_man2 = client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={
+            "case_id": case_id,
+            "stream": _STREAM,
+            "method": "manual",
+            "mode": "benchmark",
+            "manual_patch_json": manual_patch,
+            "run_immediately": True,
+        },
+    )
+    assert r_man2.status_code == 201
+    man2_id = r_man2.json()["job_id"]
+    man2_r1 = r_man2.json()["latest_receipt_sha256"]
+    updated_patch = {**manual_patch, "explanation": "Manual alternation fix v2."}
+    r_man2_re = client.post(
+        f"/v1/jobs/{man2_id}/re-attempt",
+        headers=headers,
+        json={"run_immediately": True, "manual_patch_json": updated_patch},
+    )
+    assert r_man2_re.status_code == 200, r_man2_re.text
+    assert r_man2_re.json()["state"] == "awaiting_review"
+    assert r_man2_re.json()["attempts_used"] == 2
+    assert r_man2_re.json()["latest_receipt_sha256"] != man2_r1
+
+
+def test_api_health_api_token_ok_live_host_testserver_and_replay_receive_disconnect(
+    workbench_config: WorkbenchConfig,
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import os
+
+    from parser_repair.api.app import _WorkbenchSecurityMiddleware
+
+    # 1. GET /health reports api_token_ok truthfully and returns 503 when api.token missing/empty!
+    app = create_app(
+        workbench_config,
+        es_adapter=MockESAdapter(),
+        llm_adapter=MockLLMAdapter(),
+    )
+    client = TestClient(app)
+    r_ok = client.get("/health")
+    assert r_ok.status_code == 200
+    assert r_ok.json()["api_token_ok"] is True
+
+    orig_token = workbench_config.api_token_file.read_bytes()
+    try:
+        workbench_config.api_token_file.unlink()
+        r_missing = client.get("/health")
+        assert r_missing.status_code == 503
+        assert r_missing.json()["status"] == "degraded"
+        assert r_missing.json()["api_token_ok"] is False
+
+        workbench_config.api_token_file.write_text("   \n", encoding="utf-8")
+        r_empty = client.get("/health")
+        assert r_empty.status_code == 503
+        assert r_empty.json()["api_token_ok"] is False
+    finally:
+        workbench_config.api_token_file.write_bytes(orig_token)
+
+    assert client.get("/health").status_code == 200
+
+    # 2. Live-mode API rejects Host: testserver (400) unless WORKBENCH_ALLOW_TESTSERVER=1!
+    live_var = tmp_path / "var_live_host"
+    live_cfg = WorkbenchConfig(
+        project_root=project_root,
+        var_dir=live_var,
+        adapter_mode="live",
+        es_ca_cert_path="/etc/es/ca.crt",
+    )
+    live_cfg.ensure_var_dirs()
+    live_cfg.api_token_file.write_text("live-host-token\n", encoding="utf-8")
+    if os.name == "posix":
+        os.chmod(live_cfg.api_token_file, 0o600)
+
+    monkeypatch.delenv("WORKBENCH_ALLOW_TESTSERVER", raising=False)
+    live_app = create_app(live_cfg, es_adapter=MockESAdapter(), llm_adapter=MockLLMAdapter())
+    live_client = TestClient(live_app)
+
+    r_ts_blocked = live_client.get("/health")  # Default TestClient Host is "testserver"
+    assert r_ts_blocked.status_code == 400
+    assert live_client.get("/health", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+    assert live_client.get("/health", headers={"Host": "localhost:8000"}).status_code == 200
+    assert live_client.get("/health", headers={"Host": "[::1]:8000"}).status_code == 200
+
+    monkeypatch.setenv("WORKBENCH_ALLOW_TESTSERVER", "1")
+    live_app_opt = create_app(live_cfg, es_adapter=MockESAdapter(), llm_adapter=MockLLMAdapter())
+    assert TestClient(live_app_opt).get("/health").status_code == 200
+    monkeypatch.delenv("WORKBENCH_ALLOW_TESTSERVER", raising=False)
+
+    # 3. _replay_receive() delegates 2nd receive() call to upstream ASGI receive() for disconnect!
+    received_msgs: list[dict[str, Any]] = []
+
+    async def _downstream_app(_scope: Any, receive: Any, send: Any) -> None:
+        m1 = await receive()
+        m2 = await receive()
+        received_msgs.append(dict(m1))
+        received_msgs.append(dict(m2))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+    upstream_queue = [
+        {"type": "http.request", "body": b'{"ok":true}', "more_body": False},
+        {"type": "http.disconnect"},
+    ]
+
+    async def _upstream_receive() -> dict[str, Any]:
+        return upstream_queue.pop(0)
+
+    sent_events: list[dict[str, Any]] = []
+
+    async def _send(msg: Any) -> None:
+        sent_events.append(dict(msg))
+
+    mw = _WorkbenchSecurityMiddleware(_downstream_app, token_loader=lambda: "tok", allow_testserver=True)
+    scope: dict[str, Any] = {
+        "type": "http",
+        "method": "POST",
+        "path": "/health",
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1:8000"), (b"content-length", b"11")],
+    }
+    asyncio.run(mw(scope, _upstream_receive, _send))
+    assert received_msgs[0]["body"] == b'{"ok":true}'
+    assert received_msgs[1]["type"] == "http.disconnect"
+    assert sent_events[0]["status"] == 200
+
+
+def test_cli_timeout_manual_utf8_streams_map_and_branch_coverage(
+    workbench_config: WorkbenchConfig,
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import http.client
+    import http.server
+    import threading
+
+    import parser_repair.cli.main as cli_mod
+    from parser_repair.errors import ReasonCode, WorkbenchError
+
+    # 1. _resolve_http_timeout & _parse_streams_map & _extract_delete_manifest_items & _emit
+    monkeypatch.delenv("WORKBENCH_HTTP_TIMEOUT_S", raising=False)
+    assert cli_mod._resolve_http_timeout(None) == 30.0
+    assert cli_mod._resolve_http_timeout(None, sync_run=True) == 930.0
+    assert cli_mod._resolve_http_timeout(1000.0, sync_run=True) == 1000.0
+    monkeypatch.setenv("WORKBENCH_HTTP_TIMEOUT_S", "45.5")
+    assert cli_mod._resolve_http_timeout(None) == 45.5
+    assert cli_mod._resolve_http_timeout(12.0) == 12.0
+    monkeypatch.setenv("WORKBENCH_HTTP_TIMEOUT_S", "not-a-float")
+    with pytest.raises(WorkbenchError) as e_env_to:
+        cli_mod._resolve_http_timeout(None)
+    assert e_env_to.value.reason_code == ReasonCode.SCHEMA_VIOLATION
+    monkeypatch.delenv("WORKBENCH_HTTP_TIMEOUT_S", raising=False)
+    for bad_to in (0.0, -3.0, float("nan"), float("inf")):
+        with pytest.raises(WorkbenchError):
+            cli_mod._resolve_http_timeout(bad_to)
+
+    assert cli_mod._parse_streams_map(None) is None
+    assert cli_mod._parse_streams_map('{"cisco-asa":"logs-cisco_asa.log-default"}') == {
+        "cisco-asa": "logs-cisco_asa.log-default"
+    }
+    smap_file = tmp_path / "smap.json"
+    smap_file.write_text('{"s1":"p1","s2":"p2"}', encoding="utf-8")
+    assert cli_mod._parse_streams_map(str(smap_file)) == {"s1": "p1", "s2": "p2"}
+    for bad_smap in ("   ", "{bad json", "{}", '{"a": 123}'):
+        with pytest.raises(WorkbenchError):
+            cli_mod._parse_streams_map(bad_smap)
+
+    assert cli_mod._extract_delete_manifest_items({"target_items": [{"k": "v"}]}) == [{"k": "v"}]
+    with pytest.raises(WorkbenchError):
+        cli_mod._extract_delete_manifest_items({"target_items": "not-list"})
+    with pytest.raises(WorkbenchError):
+        cli_mod._extract_delete_manifest_items(["not-a-dict"])
+
+    cli_mod._emit({"nested": {"a": 1}, "items": [1, 2], "flag": True}, as_json=False)
+    emitted = capsys.readouterr().out
+    assert "nested:" in emitted and "items:" in emitted and "flag: True" in emitted
+
+    assert cli_mod._exit_code_for_error(WorkbenchError(ReasonCode.REFUSE_RUN, "x", 503)) == 2
+    assert cli_mod._exit_code_for_error(WorkbenchError(ReasonCode.DEPENDENCY_ERROR, "x", 503)) == 1
+
+    # 2. Manual patch 64 KiB cap & strict UTF-8 rejection (no replacement corruption!)
+    oversized_manual = tmp_path / "oversized_manual.json"
+    oversized_manual.write_bytes(b"a" * (cli_mod.MAX_MANUAL_PATCH_BYTES + 1))
+    with pytest.raises(WorkbenchError) as e_big:
+        cli_mod._read_manual_patch_bytes(oversized_manual)
+    assert e_big.value.reason_code == ReasonCode.OVERSIZE
+
+    with pytest.raises(WorkbenchError) as e_utf:
+        cli_mod._decode_manual_patch_utf8(b"\xff\xfe\x80", "bad.json")
+    assert e_utf.value.reason_code == ReasonCode.NOT_JSON
+
+    # 3. _api_request edge paths: oversize >4 MiB, list JSON, plain text, unknown reason_code, HTTPS
+    token_val = workbench_config.api_token_file.read_text(encoding="utf-8").strip()
+    stub_mode = {"kind": "list"}
+
+    class _EdgeAPIHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            k = stub_mode["kind"]
+            if k == "list":
+                body = b"[1,2,3]"
+                self.send_response(200)
+            elif k == "plain":
+                body = b"not-json-body"
+                self.send_response(200)
+            elif k == "unknown_rc":
+                body = b'{"reason_code":"brand_new_unknown","detail":"oops"}'
+                self.send_response(500)
+            else:
+                body = b"X" * (cli_mod.MAX_API_RESP_BYTES + 10)
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _EdgeAPIHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        api_cfg = WorkbenchConfig(
+            project_root=project_root,
+            var_dir=workbench_config.var_dir,
+            api_token_file=workbench_config.api_token_file,
+            api_url=f"http://127.0.0.1:{port}",
+        )
+        assert token_val
+        _, d_list = cli_mod._api_request(api_cfg, "GET", "/v1/x")
+        assert d_list == {"result": [1, 2, 3]}
+
+        stub_mode["kind"] = "plain"
+        _, d_plain = cli_mod._api_request(api_cfg, "GET", "/v1/x")
+        assert d_plain == {"raw": "not-json-body"}
+
+        stub_mode["kind"] = "unknown_rc"
+        with pytest.raises(WorkbenchError) as e_urc:
+            cli_mod._api_request(api_cfg, "GET", "/v1/x")
+        assert e_urc.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+
+        stub_mode["kind"] = "oversize"
+        with pytest.raises(WorkbenchError) as e_ov:
+            cli_mod._api_request(api_cfg, "GET", "/v1/x")
+        assert e_ov.value.reason_code == ReasonCode.OVERSIZE
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # HTTPS connection construction branch via monkeypatched HTTPSConnection
+    class _FakeResp:
+        status = 200
+
+        def read(self, _n: int) -> bytes:
+            return b'{"ok":true}'
+
+    class _FakeHTTPSConn:
+        def __init__(self, host: str, port: int, *, timeout: float, context: Any) -> None:
+            self.host = host
+            self.port = port
+            self.timeout = timeout
+            self.context = context
+
+        def request(self, *_a: Any, **_kw: Any) -> None:
+            return
+
+        def getresponse(self) -> _FakeResp:
+            return _FakeResp()
+
+        def close(self) -> None:
+            return
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", _FakeHTTPSConn)
+    https_cfg = WorkbenchConfig(
+        project_root=project_root,
+        var_dir=workbench_config.var_dir,
+        api_token_file=workbench_config.api_token_file,
+        api_url="https://127.0.0.1:8443",
+    )
+    st_https, data_https = cli_mod._api_request(https_cfg, "GET", "/v1/status", timeout_s=15.0)
+    assert st_https == 200 and data_https == {"ok": True}
+    monkeypatch.undo()
+
+    # 4. Direct CLI error & edge branches (scan, submit, jobs, ack --streams-map, backup fail, worker)
+    fx = _load_asa_fixtures(project_root)
+    es = MockESAdapter(
+        initial_pipelines={_PIPE_ID: fx["base_pipeline"]},
+        index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    llm = MockLLMAdapter(scenario="valid_asa_patch")
+    var_arg = str(workbench_config.var_dir)
+    drift_file = project_root / "configs" / "fixtures" / "asa_events_ftd_drift.jsonl"
+    oracle_file = project_root / "configs" / "fixtures" / "asa_oracle_expected.json"
+    base_file = project_root / "configs" / "fixtures" / "asa_base_pipeline.json"
+
+    # Non-dict index mapping file -> exit 2
+    bad_map = tmp_path / "bad_map.json"
+    bad_map.write_text("[1, 2]", encoding="utf-8")
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "scan",
+                "--stream",
+                _STREAM,
+                "--pipeline",
+                _PIPE_ID,
+                "--events",
+                str(drift_file),
+                "--index-mapping",
+                str(bad_map),
+            ],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    # Traversal sigma-rules in direct CLI -> exit 2
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "scan",
+                "--stream",
+                _STREAM,
+                "--pipeline",
+                _PIPE_ID,
+                "--events",
+                str(drift_file),
+                "--sigma-rules",
+                "pyproject.toml",
+            ],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    # Stopped ES during scan -> ES_ERROR exit 1
+    es.set_stopped("sandbox-es", True)
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "scan",
+                "--stream",
+                _STREAM,
+                "--pipeline",
+                _PIPE_ID,
+                "--events",
+                str(drift_file),
+            ],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 1
+    )
+    es.set_stopped("sandbox-es", False)
+    capsys.readouterr()
+
+    # Invalid jobs --limit / --offset -> exit 2
+    assert cli_mod.main(["--var-dir", var_arg, "--json", "jobs", "--limit", "0"], es_adapter=es, llm_adapter=llm) == 2
+    assert cli_mod.main(["--var-dir", var_arg, "--json", "jobs", "--offset", "-1"], es_adapter=es, llm_adapter=llm) == 2
+    capsys.readouterr()
+
+    # Manual submit missing --manual -> exit 2
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "submit",
+                "--case",
+                "case-0123456789abcdef",
+                "--stream",
+                _STREAM,
+                "--method",
+                "manual",
+            ],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    # Worker --once on empty queue -> exit 0, processed=0
+    assert cli_mod.main(["--var-dir", var_arg, "--json", "worker", "--once"], es_adapter=es, llm_adapter=llm) == 0
+    assert json.loads(capsys.readouterr().out)["processed"] == 0
+
+    # Worker run_forever branch (monkeypatched to return immediately)
+    monkeypatch.setattr(cli_mod.RepairWorker, "run_forever", lambda _self, **_kw: 0)
+    assert cli_mod.main(["--var-dir", var_arg, "--json", "worker"], es_adapter=es, llm_adapter=llm) == 0
+    assert json.loads(capsys.readouterr().out)["processed"] == 0
+    monkeypatch.undo()
+
+    # Direct ack with --streams-map & backup --simulate-failure -> exit 1
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "approve-baseline",
+                "--stream",
+                _STREAM,
+                "--pipeline-file",
+                str(base_file),
+                "--package-version",
+                "1.0.0",
+                "--git-commit",
+                "abcdef123456",
+                "--approver",
+                "alice",
+            ],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert (
+        cli_mod.main(
+            ["--var-dir", var_arg, "--json", "backup", "--simulate-failure"],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 1
+    )
+    capsys.readouterr()
+
+    assert cli_mod.main(["--var-dir", var_arg, "--json", "backup"], es_adapter=es, llm_adapter=llm) == 0
+    capsys.readouterr()
+
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "ack",
+                "--stream",
+                _STREAM,
+                "--pipeline",
+                _PIPE_ID,
+                "--operator",
+                "alice",
+                "--reason",
+                "Ack with streams map",
+                "--streams-map",
+                json.dumps({_STREAM: _PIPE_ID}),
+            ],
+            es_adapter=es,
+            llm_adapter=llm,
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["acked"] is True
+
+    # API-mode CLI: scan with --old-events / --index-mapping / --sigma-rules, async re-attempt, ack --streams-map
+    app_api = create_app(workbench_config, es_adapter=es, llm_adapter=llm)
+    tclient = TestClient(app_api)
+    headers = _auth_headers(workbench_config)
+    seen_api_calls: list[tuple[str, str, float]] = []
+
+    def _fake_api(
+        _cfg: WorkbenchConfig,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        query: dict[str, Any] | None = None,
+        *,
+        timeout_s: float = 30.0,
+    ) -> tuple[int, dict[str, Any]]:
+        seen_api_calls.append((method, path, timeout_s))
+        resp = tclient.request(
+            method,
+            path,
+            json=body,
+            params={k: v for k, v in (query or {}).items() if v is not None},
+            headers=headers,
+        )
+        data = resp.json()
+        if resp.status_code >= 400:
+            raise WorkbenchError(
+                ReasonCode(data.get("reason_code", "dependency_error")),
+                str(data.get("detail", "error")),
+                http_status=resp.status_code,
+            )
+        return (resp.status_code, data)
+
+    monkeypatch.setenv("WORKBENCH_API_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(cli_mod, "_api_request", _fake_api)
+
+    old_file = project_root / "configs" / "fixtures" / "asa_events_old.jsonl"
+    map_file = project_root / "configs" / "fixtures" / "asa_index_mapping.json"
+    rc_api_scan = cli_mod.main(
+        [
+            "--var-dir",
+            var_arg,
+            "--http-timeout",
+            "25",
+            "--json",
+            "scan",
+            "--stream",
+            _STREAM,
+            "--pipeline",
+            _PIPE_ID,
+            "--events",
+            str(drift_file),
+            "--oracle",
+            str(oracle_file),
+            "--old-events",
+            str(old_file),
+            "--index-mapping",
+            str(map_file),
+            "--sigma-rules",
+            "configs/fixtures/sigma_rules_asa.yml",
+        ]
+    )
+    assert rc_api_scan == 0
+    api_cid = json.loads(capsys.readouterr().out)["case_ids"][0]
+
+    # Submit + run via API mode, then async re-attempt (default timeout 25s) & sync --run re-attempt (>=930s)
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--http-timeout",
+                "25",
+                "--json",
+                "submit",
+                "--case",
+                api_cid,
+                "--stream",
+                _STREAM,
+                "--method",
+                "c4",
+                "--run",
+            ]
+        )
+        == 0
+    )
+    api_jid = json.loads(capsys.readouterr().out)["job_id"]
+    assert seen_api_calls[-1] == ("POST", "/v1/jobs", 930.0)
+
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--http-timeout",
+                "25",
+                "--json",
+                "re-attempt",
+                api_jid,
+                "--reason",
+                "async queue check",
+            ]
+        )
+        == 0
+    )
+    re_async_out = json.loads(capsys.readouterr().out)
+    assert re_async_out["state"] == "queued"
+    assert seen_api_calls[-1] == ("POST", f"/v1/jobs/{api_jid}/re-attempt", 25.0)
+
+    # Run queued job then sync --run re-attempt verifying 930s timeout!
+    assert app_api.state.worker.run_once() is not None
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--http-timeout",
+                "25",
+                "--json",
+                "re-attempt",
+                api_jid,
+                "--run",
+            ]
+        )
+        == 0
+    )
+    re_sync_out = json.loads(capsys.readouterr().out)
+    assert re_sync_out["state"] == "awaiting_review" and re_sync_out["attempts_used"] == 3
+    assert seen_api_calls[-1] == ("POST", f"/v1/jobs/{api_jid}/re-attempt", 930.0)
+
+    # API-mode ack --streams-map
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "ack",
+                "--stream",
+                _STREAM,
+                "--pipeline",
+                _PIPE_ID,
+                "--operator",
+                "alice",
+                "--reason",
+                "API ack streams map",
+                "--streams-map",
+                json.dumps({_STREAM: _PIPE_ID}),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["acked"] is True
+
+    # API-mode non-UTF8 manual patch file fails closed with exit 2!
+    bad_utf8_man = tmp_path / "bad_utf8_manual.json"
+    bad_utf8_man.write_bytes(b"\xff\xfe\x80\x81")
+    assert (
+        cli_mod.main(
+            [
+                "--var-dir",
+                var_arg,
+                "--json",
+                "submit",
+                "--case",
+                api_cid,
+                "--stream",
+                _STREAM,
+                "--manual",
+                str(bad_utf8_man),
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
 
 

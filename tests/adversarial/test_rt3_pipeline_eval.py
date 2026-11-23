@@ -41,8 +41,10 @@ from parser_repair.core.evaluator import (
     BootstrapCI,
     cluster_bootstrap_ci,
     compute_mde_80,
+    compute_mde_80_details,
     run_paired_benchmark,
     symmetric_verdict,
+    symmetric_verdict_reason,
 )
 from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.repair_case import build_and_check_budget
@@ -63,49 +65,71 @@ def test_crit2_symmetric_verdict_adr033_all_branches() -> None:
     # 1. Empty corpus (n_cases == 0) -> Inconclusive (NEVER Negative)
     empty_ci = cluster_bootstrap_ci({})
     assert symmetric_verdict(empty_ci, empty_ci) == "Inconclusive"
+    assert symmetric_verdict_reason(empty_ci, empty_ci) == "empty_corpus"
 
-    # 2. Single cluster (n_clusters == 1 < 2) -> Inconclusive (NEVER Positive or Negative)
+    # 2. Single cluster (n_clusters == 1 < 2) -> Inconclusive even at n_cases >= 30!
     single_c4 = cluster_bootstrap_ci({"f1": [1.0, 0.0]})
     single_gain = cluster_bootstrap_ci({"f1": [1.0, 0.0]})
     assert single_c4.n_clusters == 1
     assert symmetric_verdict(single_c4, single_gain) == "Inconclusive"
-    single_fail_c4 = BootstrapCI(0.0, 0.0, 0.0, 1, 2, 10000)
-    single_fail_gain = BootstrapCI(-0.5, -0.5, -0.5, 1, 2, 10000)
+    single_pos_c4 = BootstrapCI(0.90, 0.80, 1.0, 1, 35, 10000)
+    single_pos_gain = BootstrapCI(0.30, 0.15, 0.45, 1, 35, 10000)
+    assert symmetric_verdict(single_pos_c4, single_pos_gain) == "Inconclusive"
+    assert symmetric_verdict_reason(single_pos_c4, single_pos_gain) == "below_min_clusters_k2"
+    single_fail_c4 = BootstrapCI(0.0, 0.0, 0.0, 1, 35, 10000)
+    single_fail_gain = BootstrapCI(-0.5, -0.5, -0.5, 1, 35, 10000)
     assert symmetric_verdict(single_fail_c4, single_fail_gain) == "Inconclusive"
 
-    # 3. Tiny gain +5 pp CI [+1 pp, +9 pp], C4 60% [45%, 75%] -> Negative (gain_ci.ci_hi < 0.15)
-    c4_60 = BootstrapCI(0.60, 0.45, 0.75, 8, 16, 10000)
-    gain_tiny = BootstrapCI(0.05, 0.01, 0.09, 8, 16, 10000)
-    assert symmetric_verdict(c4_60, gain_tiny) == "Negative"
-
-    # 4. Regression -30 pp CI [-50 pp, -10 pp], C4 50% [40%, 60%] -> Negative
-    c4_50 = BootstrapCI(0.50, 0.40, 0.60, 8, 16, 10000)
-    gain_reg = BootstrapCI(-0.30, -0.50, -0.10, 8, 16, 10000)
-    assert symmetric_verdict(c4_50, gain_reg) == "Negative"
-
-    # 5. Exact tie 0.0 [0.0, 0.0], C4 50% [40%, 60%] -> Negative (gain_ci.ci_hi < 0.15)
-    gain_tie = BootstrapCI(0.0, 0.0, 0.0, 8, 16, 10000)
-    assert symmetric_verdict(c4_50, gain_tie) == "Negative"
-
-    # 6. C4 55% [35%, 75%] (point >= 0.40 even with ci_lo < 0.40), gain +25 pp [+5 pp, +45 pp] -> Positive
-    c4_55 = BootstrapCI(0.55, 0.35, 0.75, 8, 16, 10000)
-    gain_25 = BootstrapCI(0.25, 0.05, 0.45, 8, 16, 10000)
-    assert symmetric_verdict(c4_55, gain_25) == "Positive"
-
-    # 7. Tier-1 16-case corpus rates (c4=93.75%, gain=+25.0%, ci_lo=+4.0%, n_clusters=8) -> Positive
+    # 3. Pre-registered ADR-033 n >= 30 gate: Tier-1 n=16 MUST be formal Inconclusive,
+    #    while directional smoke (require_min_cases=1) tracks Positive/Negative harness signal!
     c4_tier1 = BootstrapCI(0.9375, 0.8125, 1.0, 8, 16, 10000)
     gain_tier1 = BootstrapCI(0.25, 0.04, 0.46, 8, 16, 10000)
-    assert symmetric_verdict(c4_tier1, gain_tier1) == "Positive"
+    assert symmetric_verdict(c4_tier1, gain_tier1) == "Inconclusive"
+    assert symmetric_verdict_reason(c4_tier1, gain_tier1) == "below_min_cases_n30"
+    assert symmetric_verdict(c4_tier1, gain_tier1, require_min_cases=1) == "Positive"
 
-    # 8. Failing C4 floor (c4_ci.ci_hi < 0.40) even with positive gain -> Negative
+    c4_neg_16 = BootstrapCI(0.20, 0.05, 0.35, 8, 16, 10000)
+    gain_neg_16 = BootstrapCI(-0.10, -0.30, 0.05, 8, 16, 10000)
+    assert symmetric_verdict(c4_neg_16, gain_neg_16) == "Inconclusive"
+    assert symmetric_verdict(c4_neg_16, gain_neg_16, require_min_cases=1) == "Negative"
+
+    # 4. Tiny gain +5 pp CI [+1 pp, +9 pp], C4 60% [45%, 75%] at n=30 -> Negative (gain_ci.ci_hi < 0.15)
+    c4_60 = BootstrapCI(0.60, 0.45, 0.75, 8, 30, 10000)
+    gain_tiny = BootstrapCI(0.05, 0.01, 0.09, 8, 30, 10000)
+    assert symmetric_verdict(c4_60, gain_tiny) == "Negative"
+
+    # 5. Regression -30 pp CI [-50 pp, -10 pp], C4 50% [40%, 60%] at n=30 -> Negative
+    c4_50 = BootstrapCI(0.50, 0.40, 0.60, 8, 30, 10000)
+    gain_reg = BootstrapCI(-0.30, -0.50, -0.10, 8, 30, 10000)
+    assert symmetric_verdict(c4_50, gain_reg) == "Negative"
+
+    # 6. Exact tie 0.0 [0.0, 0.0], C4 50% [40%, 60%] at n=30 -> Negative (gain_ci.ci_hi < 0.15)
+    gain_tie = BootstrapCI(0.0, 0.0, 0.0, 8, 30, 10000)
+    assert symmetric_verdict(c4_50, gain_tie) == "Negative"
+
+    # 7. C4 55% [35%, 75%] (point >= 0.40 even with ci_lo < 0.40), gain +25 pp [+5 pp, +45 pp] at n=30 -> Positive
+    c4_55 = BootstrapCI(0.55, 0.35, 0.75, 8, 30, 10000)
+    gain_25 = BootstrapCI(0.25, 0.05, 0.45, 8, 30, 10000)
+    assert symmetric_verdict(c4_55, gain_25) == "Positive"
+
+    # 8. Optional post-cutoff check-set gain veto (ADR-033 Table 21)
+    assert symmetric_verdict(c4_55, gain_25, check_set_gain=0.12) == "Positive"
+    assert symmetric_verdict(c4_55, gain_25, check_set_gain=0.0) == "Inconclusive"
+    assert symmetric_verdict_reason(c4_55, gain_25, check_set_gain=0.0) == "check_set_gain_veto"
+    assert symmetric_verdict(c4_55, gain_25, check_set_gain=-0.05) == "Inconclusive"
+    assert symmetric_verdict(c4_55, gain_25, check_set_gain=float("nan")) == "Inconclusive"
+
+    # 9. Failing C4 floor (c4_ci.ci_hi < 0.40) even with positive gain at n=61 -> Negative
     c4_low = BootstrapCI(0.22, 0.10, 0.36, 8, 61, 10000)
-    assert symmetric_verdict(c4_low, gain_25) == "Negative"
+    gain_61 = BootstrapCI(0.25, 0.05, 0.45, 8, 61, 10000)
+    assert symmetric_verdict(c4_low, gain_61) == "Negative"
 
-    # 9. Straddling thresholds -> Inconclusive (never "Neutral")
+    # 10. Straddling thresholds at n=61 -> Inconclusive (never "Neutral")
     c4_cliff = BootstrapCI(0.39, 0.27, 0.52, 8, 61, 10000)
+    c4_60_61 = BootstrapCI(0.60, 0.45, 0.75, 8, 61, 10000)
     gain_straddle = BootstrapCI(0.18, -0.02, 0.38, 8, 61, 10000)
     assert symmetric_verdict(c4_cliff, gain_straddle) == "Inconclusive"
-    assert symmetric_verdict(c4_60, gain_straddle) == "Inconclusive"
+    assert symmetric_verdict(c4_60_61, gain_straddle) == "Inconclusive"
 
 
 # ---------------------------------------------------------------------------
@@ -670,9 +694,16 @@ def test_low1_compute_mde_80_clamped_to_feasible_upper_bound() -> None:
     assert compute_mde_80(16, 1.0) == 0.0
     assert compute_mde_80(16, 0.95) == pytest.approx(0.05)
 
-    mde_tier1 = compute_mde_80(16, 0.6875)
+    mde_tier1, unclamped_tier1, reachable_tier1 = compute_mde_80_details(16, 0.6875)
     assert math.isfinite(mde_tier1)
     assert 0.0 < mde_tier1 <= 1.0 - 0.6875 + 1e-6
+    assert mde_tier1 == pytest.approx(0.3125, abs=1e-6)
+    assert unclamped_tier1 == pytest.approx(0.332038, abs=1e-6)
+    assert reachable_tier1 is False
+
+    mde_t2, unclamped_t2, reachable_t2 = compute_mde_80_details(61, 0.25)
+    assert reachable_t2 is True
+    assert mde_t2 == unclamped_t2
 
     for n in (1, 10, 16, 30, 61, 100):
         for p0 in (0.0, 0.1, 0.25, 0.5, 0.6875, 0.85, 0.95, 0.99, 1.0):

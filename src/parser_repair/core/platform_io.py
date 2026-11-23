@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import shutil
 import stat
@@ -26,6 +27,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import TracebackType
 
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 if sys.platform == "win32":
     import msvcrt
@@ -491,7 +494,8 @@ def sample_host_memory() -> MemorySample:
             return _sample_linux_meminfo()
         if sys.platform == "darwin":
             return _sample_darwin_memory()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:
+        logger.debug("Host memory sampling failed; returning zeroed sample: %s", exc)
         return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
     return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
 

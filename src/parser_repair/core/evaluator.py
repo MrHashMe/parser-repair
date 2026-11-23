@@ -14,10 +14,12 @@ from __future__ import annotations
 import copy
 import csv
 import json
+import logging
 import math
 import random
 import statistics
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -51,6 +53,8 @@ from parser_repair.core.schemas import (
 from parser_repair.core.worker import OfflineTokenizerAdapter
 from parser_repair.errors import ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+
 RUNS_CSV_COLUMNS: tuple[str, ...] = (
     "run_order",
     "job_id",
@@ -69,6 +73,8 @@ RUNS_CSV_COLUMNS: tuple[str, ...] = (
     "passed",
     "abstained",
     "audit_rejected",
+    "g6_rejected",
+    "human_audit_rejected",
     "failure_category",
     "reason_code",
     "attempts_used",
@@ -122,6 +128,30 @@ class WilsonCI:
     confidence: float
 
 
+def _bootstrap_ci_to_dict(ci: BootstrapCI) -> dict[str, Any]:
+    return {
+        "point": ci.point,
+        "ci_lo": ci.ci_lo,
+        "ci_hi": ci.ci_hi,
+        "n_clusters": ci.n_clusters,
+        "n_cases": ci.n_cases,
+        "n_reps": ci.n_reps,
+    }
+
+
+def _wilson_ci_to_dict(ci: WilsonCI | None) -> dict[str, Any] | None:
+    if ci is None:
+        return None
+    return {
+        "k": ci.k,
+        "n": ci.n,
+        "point": ci.point,
+        "ci_lo": ci.ci_lo,
+        "ci_hi": ci.ci_hi,
+        "confidence": ci.confidence,
+    }
+
+
 @dataclass(frozen=True)
 class PairedEvalSummary:
     """Estimation-first paired benchmark evaluation summary with 3-axis Pareto & taxonomy."""
@@ -140,6 +170,17 @@ class PairedEvalSummary:
     adapter_mode: str = "mock"
     rsigma_mode: str = "mock"
     seed: int = 42
+    verdict_reason: str = ""
+    directional_smoke_verdict: Literal["Positive", "Inconclusive", "Negative"] = "Inconclusive"
+    require_min_cases: int = 30
+    mde_80_unclamped: float = 0.0
+    mde_80_reachable: bool = False
+    mcnemar_exact: dict[str, int | float] = field(default_factory=dict)
+    cluster_sign_test: dict[str, int | float] = field(default_factory=dict)
+    arm_bootstrap_cis: dict[str, BootstrapCI] = field(default_factory=dict)
+    g6_rejected: int = 0
+    human_audit_rejected: int | None = None
+    human_audit_pending: bool = True
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize complete estimation-first summary for `artifacts/eval_summary.json`."""
@@ -150,55 +191,25 @@ class PairedEvalSummary:
             "rsigma_mode": self.rsigma_mode,
             "seed": self.seed,
             "verdict": self.verdict,
+            "verdict_reason": self.verdict_reason,
+            "directional_smoke_verdict": self.directional_smoke_verdict,
+            "require_min_cases": self.require_min_cases,
             "mde_80": self.mde_80,
-            "c4_rate": {
-                "point": self.c4_rate.point,
-                "ci_lo": self.c4_rate.ci_lo,
-                "ci_hi": self.c4_rate.ci_hi,
-                "n_clusters": self.c4_rate.n_clusters,
-                "n_cases": self.c4_rate.n_cases,
-                "n_reps": self.c4_rate.n_reps,
+            "mde_80_unclamped": self.mde_80_unclamped,
+            "mde_80_reachable": self.mde_80_reachable,
+            "mcnemar_exact": dict(self.mcnemar_exact),
+            "cluster_sign_test": dict(self.cluster_sign_test),
+            "g6_rejected": self.g6_rejected,
+            "human_audit_rejected": self.human_audit_rejected,
+            "human_audit_pending": self.human_audit_pending,
+            "c4_rate": _bootstrap_ci_to_dict(self.c4_rate),
+            "b1_rate": _bootstrap_ci_to_dict(self.b1_rate),
+            "paired_gain": _bootstrap_ci_to_dict(self.paired_gain),
+            "arm_bootstrap_cis": {
+                arm: _bootstrap_ci_to_dict(ci) for arm, ci in self.arm_bootstrap_cis.items()
             },
-            "b1_rate": {
-                "point": self.b1_rate.point,
-                "ci_lo": self.b1_rate.ci_lo,
-                "ci_hi": self.b1_rate.ci_hi,
-                "n_clusters": self.b1_rate.n_clusters,
-                "n_cases": self.b1_rate.n_cases,
-                "n_reps": self.b1_rate.n_reps,
-            },
-            "paired_gain": {
-                "point": self.paired_gain.point,
-                "ci_lo": self.paired_gain.ci_lo,
-                "ci_hi": self.paired_gain.ci_hi,
-                "n_clusters": self.paired_gain.n_clusters,
-                "n_cases": self.paired_gain.n_cases,
-                "n_reps": self.paired_gain.n_reps,
-            },
-            "c4_wilson": (
-                {
-                    "k": self.c4_wilson.k,
-                    "n": self.c4_wilson.n,
-                    "point": self.c4_wilson.point,
-                    "ci_lo": self.c4_wilson.ci_lo,
-                    "ci_hi": self.c4_wilson.ci_hi,
-                    "confidence": self.c4_wilson.confidence,
-                }
-                if self.c4_wilson is not None
-                else None
-            ),
-            "b1_wilson": (
-                {
-                    "k": self.b1_wilson.k,
-                    "n": self.b1_wilson.n,
-                    "point": self.b1_wilson.point,
-                    "ci_lo": self.b1_wilson.ci_lo,
-                    "ci_hi": self.b1_wilson.ci_hi,
-                    "confidence": self.b1_wilson.confidence,
-                }
-                if self.b1_wilson is not None
-                else None
-            ),
+            "c4_wilson": _wilson_ci_to_dict(self.c4_wilson),
+            "b1_wilson": _wilson_ci_to_dict(self.b1_wilson),
             "failure_taxonomy": self.failure_taxonomy,
             "pareto_summary": self.pareto_summary,
             "ablation_summary": self.ablation_summary,
@@ -306,21 +317,86 @@ def cluster_bootstrap_ci(
     )
 
 
-def compute_mde_80(n_cases: int, baseline_rate: float) -> float:
-    """Compute two-sided 80%-power Minimum Detectable Effect (alpha=0.05) at `n_cases`.
+def exact_two_sided_binomial_p(k_pos: int, k_neg: int) -> float:
+    """Compute exact two-sided binomial p-value under H0: p = 0.5 for counts `(k_pos, k_neg)`."""
+    pos = int(k_pos)
+    neg = int(k_neg)
+    if pos < 0 or neg < 0:
+        raise ValueError(f"Binomial counts must be non-negative: k_pos={pos}, k_neg={neg}")
+    n = pos + neg
+    if n == 0:
+        return 1.0
+    m = min(pos, neg)
+    tail_num = sum(math.comb(n, k) for k in range(m + 1))
+    p_val = min(1.0, (2 * tail_num) / (1 << n))
+    return round(p_val, 6)
 
-    Clamps the returned MDE cleanly to `[0.0, max(0.0, 1.0 - p0)]` for `n_cases > 0`
-    so `p0 + mde_80` never exceeds `1.0`.
+
+def mcnemar_exact_test(
+    c4_outcomes: Sequence[int | float | bool],
+    b1_outcomes: Sequence[int | float | bool],
+) -> dict[str, int | float]:
+    """Compute exact two-sided McNemar test on paired binary `(C4, B1 v1)` outcomes."""
+    if len(c4_outcomes) != len(b1_outcomes):
+        raise ValueError(
+            f"Paired outcome lengths must match: {len(c4_outcomes)} != {len(b1_outcomes)}"
+        )
+    b_c4_only = 0
+    c_b1_only = 0
+    for c4_val, b1_val in zip(c4_outcomes, b1_outcomes, strict=True):
+        c4_pass = bool(int(c4_val))
+        b1_pass = bool(int(b1_val))
+        if c4_pass and not b1_pass:
+            b_c4_only += 1
+        elif b1_pass and not c4_pass:
+            c_b1_only += 1
+    return {
+        "b_c4_only": b_c4_only,
+        "c_b1_only": c_b1_only,
+        "p_value": exact_two_sided_binomial_p(b_c4_only, c_b1_only),
+    }
+
+
+def cluster_sign_test(
+    diff_by_cluster: dict[str, list[float]],
+) -> dict[str, int | float]:
+    """Compute exact two-sided sign test across package clusters on paired `C4 - B1` sums."""
+    pos_clusters = 0
+    neg_clusters = 0
+    tied_clusters = 0
+    for cid in sorted(diff_by_cluster.keys()):
+        diffs = diff_by_cluster[cid]
+        if not diffs:
+            continue
+        net = sum(float(v) for v in diffs)
+        if net > 1e-12:
+            pos_clusters += 1
+        elif net < -1e-12:
+            neg_clusters += 1
+        else:
+            tied_clusters += 1
+    return {
+        "pos_clusters": pos_clusters,
+        "neg_clusters": neg_clusters,
+        "tied_clusters": tied_clusters,
+        "p_value": exact_two_sided_binomial_p(pos_clusters, neg_clusters),
+    }
+
+
+def compute_mde_80_details(n_cases: int, baseline_rate: float) -> tuple[float, float, bool]:
+    """Compute `(mde_80_clamped, mde_80_unclamped, mde_80_reachable)` at 80% power (alpha=0.05).
+
+    - `mde_80_unclamped` reports the unclamped normal-approximation MDE delta.
+    - `mde_80_clamped` clamps delta to `[0.0, max(0.0, 1.0 - p0)]` so `p0 + mde_80 <= 1.0`.
+    - `mde_80_reachable` is `False` whenever `delta > 1.0 - p0` (or `n_cases <= 0`).
     """
     if n_cases <= 0:
-        return 1.0
+        return 1.0, 1.0, False
     raw_rate = float(baseline_rate)
     if not math.isfinite(raw_rate):
-        return 1.0
+        return 1.0, 1.0, False
     raw_p0 = min(max(raw_rate, 0.0), 1.0)
     max_feasible = max(0.0, 1.0 - raw_p0)
-    if max_feasible <= 0.0:
-        return 0.0
 
     p0 = min(max(raw_p0, 0.05), 0.95)
     z_alpha = statistics.NormalDist().inv_cdf(0.975)
@@ -336,20 +412,38 @@ def compute_mde_80(n_cases: int, baseline_rate: float) -> float:
             delta = next_delta
             break
         delta = next_delta
-    clamped = min(max(delta, 0.0), max_feasible)
-    return round(clamped, 6)
+
+    unclamped = round(max(delta, 0.0), 6)
+    reachable = bool(max_feasible > 0.0 and delta <= max_feasible + 1e-9)
+    clamped = round(min(max(delta, 0.0), max_feasible), 6)
+    return clamped, unclamped, reachable
+
+
+def compute_mde_80(n_cases: int, baseline_rate: float) -> float:
+    """Compute two-sided 80%-power Minimum Detectable Effect (alpha=0.05) at `n_cases`.
+
+    Clamps the returned MDE cleanly to `[0.0, max(0.0, 1.0 - p0)]` for `n_cases > 0`
+    so `p0 + mde_80` never exceeds `1.0`.
+    """
+    clamped, _unclamped, _reachable = compute_mde_80_details(n_cases, baseline_rate)
+    return clamped
 
 
 def symmetric_verdict(
     c4_ci: BootstrapCI,
     gain_ci: BootstrapCI,
+    *,
+    require_min_cases: int = 30,
+    check_set_gain: float | None = None,
 ) -> Literal["Positive", "Inconclusive", "Negative"]:
     """ADR-033 symmetric 3-way decision rule (`PROPOSAL_FIXED.md §13.2` / `Table 21`).
 
-    - Unmet cluster/case prerequisites (`n_cases <= 0` or `n_clusters < 2`) -> `"Inconclusive"`.
+    - Unmet cluster/case prerequisites (`n_cases <= 0`, `n_clusters < 2`, or
+      `n_cases < require_min_cases`) -> `"Inconclusive"`.
     - `"Negative"` iff `c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15`.
-    - `"Positive"` iff `c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0`.
-    - Otherwise `"Inconclusive"`.
+    - `"Positive"` iff `c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0`
+      and (when supplied) `check_set_gain > 0.0`.
+    - Otherwise `"Inconclusive"` (including non-positive `check_set_gain <= 0.0` veto).
     """
     if (
         c4_ci.n_cases <= 0
@@ -358,11 +452,48 @@ def symmetric_verdict(
         or gain_ci.n_clusters < 2
     ):
         return "Inconclusive"
+    min_req = max(1, int(require_min_cases))
+    if c4_ci.n_cases < min_req or gain_ci.n_cases < min_req:
+        return "Inconclusive"
     if c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15:
         return "Negative"
     if c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0:
+        if check_set_gain is not None and (
+            not math.isfinite(check_set_gain) or check_set_gain <= 0.0
+        ):
+            return "Inconclusive"
         return "Positive"
     return "Inconclusive"
+
+
+def symmetric_verdict_reason(
+    c4_ci: BootstrapCI,
+    gain_ci: BootstrapCI,
+    *,
+    require_min_cases: int = 30,
+    check_set_gain: float | None = None,
+) -> str:
+    """Return machine-readable ADR-033 verdict rationale matching `symmetric_verdict`."""
+    if c4_ci.n_cases <= 0 or gain_ci.n_cases <= 0:
+        return "empty_corpus"
+    if c4_ci.n_clusters < 2 or gain_ci.n_clusters < 2:
+        return "below_min_clusters_k2"
+    min_req = max(1, int(require_min_cases))
+    if c4_ci.n_cases < min_req or gain_ci.n_cases < min_req:
+        return f"below_min_cases_n{min_req}"
+    if c4_ci.ci_hi < 0.40 and gain_ci.ci_hi < 0.15:
+        return "c4_floor_and_gain_ceiling_failed"
+    if c4_ci.ci_hi < 0.40:
+        return "c4_ci_hi_below_40pp"
+    if gain_ci.ci_hi < 0.15:
+        return "gain_ci_hi_below_15pp"
+    if c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0:
+        if check_set_gain is not None and (
+            not math.isfinite(check_set_gain) or check_set_gain <= 0.0
+        ):
+            return "check_set_gain_veto"
+        return "adr033_positive_clauses_met"
+    return "ci_straddles_thresholds"
 
 
 def write_eval_summary_json(summary: PairedEvalSummary, output_path: Path) -> Path:
@@ -917,6 +1048,12 @@ def _execute_single_arm(
         outcome = "failed"
         final_job_state = "failed"
         reason_code = exc.reason_code.value
+        logger.warning(
+            "Benchmark arm=%s case_id=%s failed with reason_code=%s",
+            arm,
+            bundle.case_id,
+            reason_code,
+        )
 
     c5_ms_rounded = round(c5_ms, 3)
     phase_sum = sum(
@@ -1030,7 +1167,8 @@ def _execute_single_arm(
         c5_failed=c5_failed,
         reason_code=reason_code,
     )
-    audit_rejected = 1 if (gate_res is not None and g6_st == "False") else 0
+    g6_rejected = 1 if (gate_res is not None and g6_st == "False") else 0
+    audit_rejected = g6_rejected
 
     return {
         "run_order": run_order,
@@ -1050,6 +1188,8 @@ def _execute_single_arm(
         "passed": 1 if outcome == "passed" else 0,
         "abstained": 1 if outcome == "abstained" else 0,
         "audit_rejected": audit_rejected,
+        "g6_rejected": g6_rejected,
+        "human_audit_rejected": None,
         "failure_category": failure_cat,
         "reason_code": reason_code or "",
         "attempts_used": attempts_used,
@@ -1085,7 +1225,9 @@ def _write_runs_csv(rows: list[dict[str, Any]], output_csv: Path) -> None:
         writer = csv.DictWriter(fh, fieldnames=list(RUNS_CSV_COLUMNS))
         writer.writeheader()
         for row in rows:
-            writer.writerow({col: row.get(col, "") for col in RUNS_CSV_COLUMNS})
+            writer.writerow(
+                {col: ("" if row.get(col) is None else row.get(col, "")) for col in RUNS_CSV_COLUMNS}
+            )
 
 
 def run_paired_benchmark(
@@ -1098,6 +1240,8 @@ def run_paired_benchmark(
     output_csv: Path,
     include_ablations: bool = True,
     summary_json: Path | None = None,
+    require_min_cases: int = 30,
+    check_set_gain: float | None = None,
 ) -> PairedEvalSummary:
     """Execute paired C4 vs. B1 v1 benchmark (plus optional ablations) across all cases."""
     config.ensure_var_dirs()
@@ -1168,6 +1312,8 @@ def run_paired_benchmark(
     b1_by_cluster: dict[str, list[float]] = {}
     diff_by_cluster: dict[str, list[float]] = {}
 
+    c4_paired_vals: list[int] = []
+    b1_paired_vals: list[int] = []
     c4_pass_count = 0
     b1_pass_count = 0
     paired_case_count = 0
@@ -1183,6 +1329,8 @@ def run_paired_benchmark(
         c4_by_cluster.setdefault(fam, []).append(p_c4)
         b1_by_cluster.setdefault(fam, []).append(p_b1)
         diff_by_cluster.setdefault(fam, []).append(p_c4 - p_b1)
+        c4_paired_vals.append(int(r_c4["passed"]))
+        b1_paired_vals.append(int(r_b1["passed"]))
         c4_pass_count += int(r_c4["passed"])
         b1_pass_count += int(r_b1["passed"])
         paired_case_count += 1
@@ -1192,16 +1340,56 @@ def run_paired_benchmark(
     gain_ci = cluster_bootstrap_ci(diff_by_cluster, n_reps=10000, seed=config.global_seed)
     c4_wil = wilson_ci(c4_pass_count, paired_case_count)
     b1_wil = wilson_ci(b1_pass_count, paired_case_count)
-    mde_80 = compute_mde_80(paired_case_count, b1_ci.point)
-    verdict = symmetric_verdict(c4_ci, gain_ci)
+    mde_80, mde_80_unclamped, mde_80_reachable = compute_mde_80_details(
+        paired_case_count,
+        b1_ci.point,
+    )
+    verdict = symmetric_verdict(
+        c4_ci,
+        gain_ci,
+        require_min_cases=require_min_cases,
+        check_set_gain=check_set_gain,
+    )
+    verdict_reason = symmetric_verdict_reason(
+        c4_ci,
+        gain_ci,
+        require_min_cases=require_min_cases,
+        check_set_gain=check_set_gain,
+    )
+    directional_smoke_verdict = symmetric_verdict(
+        c4_ci,
+        gain_ci,
+        require_min_cases=1,
+        check_set_gain=check_set_gain,
+    )
+    mcnemar_res = mcnemar_exact_test(c4_paired_vals, b1_paired_vals)
+    sign_res = cluster_sign_test(diff_by_cluster)
 
-    # Failure taxonomy & 3-axis Pareto frontier across all arms
+    # 10,000-rep cluster-bootstrap CIs, failure taxonomy & 3-axis Pareto frontier across all arms
+    arm_bootstrap_cis: dict[str, BootstrapCI] = {
+        "c4": c4_ci,
+        "b1_v1": b1_ci,
+    }
     failure_taxonomy: dict[str, dict[str, int]] = {}
     pareto_summary: list[dict[str, Any]] = []
     ablation_summary: dict[str, dict[str, Any]] = {}
+    total_g6_rejected = 0
 
     for arm in arms:
         arm_rows = [r for r in all_rows if r["arm"] == arm]
+        if arm not in arm_bootstrap_cis:
+            arm_rows_by_cid = {str(r["case_id"]): r for r in arm_rows}
+            arm_by_cluster: dict[str, list[float]] = {}
+            for cid in sorted(arm_rows_by_cid.keys()):
+                row_a = arm_rows_by_cid[cid]
+                arm_by_cluster.setdefault(str(row_a["family"]), []).append(float(row_a["passed"]))
+            arm_bootstrap_cis[arm] = cluster_bootstrap_ci(
+                arm_by_cluster,
+                n_reps=10000,
+                seed=config.global_seed,
+            )
+        arm_ci = arm_bootstrap_cis[arm]
+
         tax: dict[str, int] = {}
         for r in arm_rows:
             cat = str(r["failure_category"])
@@ -1211,24 +1399,34 @@ def run_paired_benchmark(
         n_arm = len(arm_rows)
         n_pass = sum(int(r["passed"]) for r in arm_rows)
         n_abstain = sum(int(r["abstained"]) for r in arm_rows)
-        n_audit_rej = sum(int(r["audit_rejected"]) for r in arm_rows)
+        n_g6_rej = sum(int(r.get("g6_rejected", r["audit_rejected"])) for r in arm_rows)
+        total_g6_rejected += n_g6_rej
         latencies = sorted(float(r["total_ms"]) for r in arm_rows)
         p50 = round(_percentile(latencies, 0.50), 3) if latencies else 0.0
         p95 = round(_percentile(latencies, 0.95), 3) if latencies else 0.0
         max_lat = round(max(latencies), 3) if latencies else 0.0
         wil = wilson_ci(n_pass, n_arm)
+        pass_rate = round(n_pass / n_arm, 6) if n_arm else 0.0
+        g6_rej_rate = round(n_g6_rej / n_arm, 6) if n_arm else 0.0
 
         pareto_entry = {
             "arm": arm,
             "n_cases": n_arm,
             "passed_count": n_pass,
-            "audited_pass_rate": round(n_pass / n_arm, 6) if n_arm else 0.0,
+            "audited_pass_rate": pass_rate,
+            "automated_gate_pass_rate": pass_rate,
+            "bootstrap_ci_lo": arm_ci.ci_lo,
+            "bootstrap_ci_hi": arm_ci.ci_hi,
             "wilson_ci_lo": wil.ci_lo,
             "wilson_ci_hi": wil.ci_hi,
             "p50_latency_ms": p50,
             "p95_latency_ms": p95,
             "max_latency_ms": max_lat,
-            "audit_reject_rate": round(n_audit_rej / n_arm, 6) if n_arm else 0.0,
+            "audit_reject_rate": g6_rej_rate,
+            "g6_rejected": n_g6_rej,
+            "g6_reject_rate": g6_rej_rate,
+            "human_audit_rejected": None,
+            "human_audit_pending": True,
             "abstain_rate": round(n_abstain / n_arm, 6) if n_arm else 0.0,
         }
         pareto_summary.append(pareto_entry)
@@ -1256,6 +1454,26 @@ def run_paired_benchmark(
         adapter_mode=adapter_mode_str,
         rsigma_mode=rsigma_mode_str,
         seed=config.global_seed,
+        verdict_reason=verdict_reason,
+        directional_smoke_verdict=directional_smoke_verdict,
+        require_min_cases=max(1, int(require_min_cases)),
+        mde_80_unclamped=mde_80_unclamped,
+        mde_80_reachable=mde_80_reachable,
+        mcnemar_exact=mcnemar_res,
+        cluster_sign_test=sign_res,
+        arm_bootstrap_cis=arm_bootstrap_cis,
+        g6_rejected=total_g6_rejected,
+        human_audit_rejected=None,
+        human_audit_pending=True,
+    )
+    logger.info(
+        "Paired benchmark complete: cases=%d arms=%s mode=%s verdict=%s (%s) directional=%s",
+        paired_case_count,
+        arms,
+        adapter_mode_str,
+        verdict,
+        verdict_reason,
+        directional_smoke_verdict,
     )
     if summary_json is not None:
         write_eval_summary_json(summary, summary_json)
@@ -1269,9 +1487,14 @@ __all__ = [
     "PairedEvalSummary",
     "WilsonCI",
     "cluster_bootstrap_ci",
+    "cluster_sign_test",
     "compute_mde_80",
+    "compute_mde_80_details",
+    "exact_two_sided_binomial_p",
+    "mcnemar_exact_test",
     "run_paired_benchmark",
     "symmetric_verdict",
+    "symmetric_verdict_reason",
     "wilson_ci",
     "write_eval_summary_json",
 ]

@@ -8,6 +8,7 @@ Operates strictly on visible `RepairCase v1` inputs (`pipeline_excerpt`,
 from __future__ import annotations
 
 import copy
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -17,15 +18,21 @@ from parser_repair.config import WorkbenchConfig
 from parser_repair.core.c5_linter import C5LintResult, lint_raw_reply
 from parser_repair.core.c6_c7_gates import (
     CaseBundleLike,
-    _flatten_leaf_fields,
     _json_value_equal,
     check_g6_static,
     evaluate_candidate,
 )
 from parser_repair.core.cas import CASStore
 from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.grok_mapping import flatten_leaf_fields, infer_dissect_pattern
 from parser_repair.core.rsigma_runner import RSigmaRunner
-from parser_repair.core.schemas import SchemaRegistry, canonical_json_bytes
+from parser_repair.core.schemas import (
+    SchemaRegistry,
+    canonical_json_bytes,
+    strip_es_pipeline_timestamps,
+)
+
+logger = logging.getLogger(__name__)
 
 _PRESERVED_METADATA_KEYS: frozenset[str] = frozenset(
     {"if", "on_failure", "ignore_failure", "tag", "description"}
@@ -38,7 +45,6 @@ _IPV4_RE = re.compile(
     r"^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
     r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$"
 )
-_DISSECT_TOKEN_RE = re.compile(r"%\{([^}]*)\}")
 
 
 @dataclass(frozen=True)
@@ -126,60 +132,8 @@ def _infer_dissect_pattern(
     sample_text: str,
     expected_flat: dict[str, Any],
 ) -> str | None:
-    """Synthesize a delimiter-updated dissect pattern from visible expected values."""
-    tokens = _DISSECT_TOKEN_RE.findall(old_pattern)
-    keys = [
-        tok.lstrip("+").rstrip("->").split("/")[0]
-        for tok in tokens
-        if tok and not tok.startswith("?")
-    ]
-    if not keys:
-        return None
-
-    located: list[tuple[int, int, str]] = []
-    search_start = 0
-    for key in keys:
-        exp_val = expected_flat.get(key)
-        if exp_val is None:
-            return None
-        sval = str(exp_val)
-        pos = sample_text.find(sval, search_start)
-        if pos == -1:
-            return None
-        located.append((pos, pos + len(sval), key))
-        search_start = pos + len(sval)
-
-    if not located:
-        return None
-
-    parts: list[str] = []
-    first_start = located[0][0]
-    if old_pattern.startswith("%{}"):
-        prefix_slice = sample_text[:first_start]
-        m_delim = re.search(r"(\s*[\[\(\{<:=,->]+\s*|\s+\S+=\s*|\s+)$", prefix_slice)
-        delim = m_delim.group(1) if m_delim else sample_text[max(0, first_start - 1) : first_start]
-        parts.append("%{}")
-        parts.append(delim)
-    else:
-        parts.append(sample_text[:first_start])
-
-    for i, (_start, end, key) in enumerate(located):
-        parts.append(f"%{{{key}}}")
-        if i + 1 < len(located):
-            next_start = located[i + 1][0]
-            parts.append(sample_text[end:next_start])
-        else:
-            tail = sample_text[end:]
-            if tail:
-                m_tail = re.match(r"^([\]\)\}>]+)", tail)
-                if m_tail:
-                    parts.append(m_tail.group(1))
-                    if len(tail) > len(m_tail.group(1)):
-                        parts.append("%{}")
-                elif old_pattern.endswith("%{}"):
-                    parts.append("%{}")
-    rebuilt = "".join(parts)
-    return rebuilt if rebuilt != old_pattern else None
+    """Synthesize a delimiter-updated dissect pattern via canonical Layer-0 helper."""
+    return infer_dissect_pattern(sample_text, old_pattern, expected_flat, require_change=True)
 
 
 def _generate_single_ops(
@@ -244,9 +198,9 @@ def _generate_single_ops(
 
     sample0 = shown_failing[0]
     msg0 = str(sample0.get("message", ""))
-    exp0 = _flatten_leaf_fields(sample0.get("expected", {}) if isinstance(sample0.get("expected"), dict) else {})
+    exp0 = flatten_leaf_fields(sample0.get("expected", {}) if isinstance(sample0.get("expected"), dict) else {})
     all_exp = [
-        _flatten_leaf_fields(item.get("expected", {}) if isinstance(item.get("expected"), dict) else {})
+        flatten_leaf_fields(item.get("expected", {}) if isinstance(item.get("expected"), dict) else {})
         for item in shown_failing
     ]
     append_pointer = f"/processors/{len(base_procs)}"
@@ -557,14 +511,14 @@ def _passes_tier_b_shown(
         return False
 
     for ev, entry in zip(bounded_shown, sim_docs, strict=True):
-        if "error" in entry:
+        if entry.get("error") is not None:
             return False
         actual_source = entry.get("doc", {}).get("_source", {})
         expected_doc = ev.get("expected")
         if not isinstance(actual_source, dict) or not isinstance(expected_doc, dict):
             return False
-        exp_flat = _flatten_leaf_fields(expected_doc)
-        act_flat = _flatten_leaf_fields(actual_source)
+        exp_flat = flatten_leaf_fields(expected_doc)
+        act_flat = flatten_leaf_fields(actual_source)
         for fk, exp_val in exp_flat.items():
             if fk not in act_flat or not _json_value_equal(act_flat[fk], exp_val):
                 return False
@@ -587,7 +541,7 @@ def _cache_baseline_old_outputs(
     for idx, ev in enumerate(old_events):
         eid = str(ev["event_id"])
         sim_entry = sim_docs[idx] if idx < len(sim_docs) else {}
-        if "error" not in sim_entry and isinstance(sim_entry.get("doc", {}).get("_source"), dict):
+        if sim_entry.get("error") is None and isinstance(sim_entry.get("doc", {}).get("_source"), dict):
             cached[eid] = sim_entry["doc"]["_source"]
         elif isinstance(ev.get("expected"), dict):
             cached[eid] = ev["expected"]
@@ -644,7 +598,7 @@ def run_b1_search(
         }
         raw_bytes = canonical_json_bytes(raw_payload)
 
-        # Tier A: In-process C5 lint + G6 static overfit check (microseconds, 0 ES calls)
+        # Tier A: In-process C5 lint + G6 static overfit check (in-memory: 0 CAS blobs on rejects!)
         lint_res = lint_raw_reply(
             raw_bytes,
             job_id=job_id,
@@ -657,6 +611,7 @@ def run_b1_search(
             base_pipelines={pipeline_name: base_pipeline_body},
             schemas=schemas,
             cas=cas,
+            persist_to_cas=False,
         )
         if (
             not lint_res.ok
@@ -677,9 +632,13 @@ def run_b1_search(
         if copied_lits or broadened_caps:
             continue
 
-        # Tier B: Non-verbose _simulate on <= 5 visible shown_failing lines ONLY
+        # Tier B: Non-verbose _simulate on <= 5 visible shown_failing lines ONLY (still 0 CAS writes!)
         if not _passes_tier_b_shown(cand_pipeline, shown_failing, es_read):
             continue
+
+        # Persist candidate & proposal blobs to CAS ONLY once Tier A + Tier B pass into Tier C!
+        persisted_prop_sha = cas.put_json(lint_res.proposal)
+        persisted_cand_sha = cas.put_json(strip_es_pipeline_timestamps(cand_pipeline))
 
         # Tier C: Cached G1 + full search_pass gates (G1/G2/G4/G5/G6; distinct_heldout_count == 0!)
         gate_res = evaluate_candidate(
@@ -689,9 +648,9 @@ def run_b1_search(
             scope="search_pass",
             bundle=bundle,
             proposal=lint_res.proposal,
-            proposal_sha256=lint_res.proposal_sha256,
+            proposal_sha256=persisted_prop_sha,
             candidate_pipeline=cand_pipeline,
-            candidate_sha256=lint_res.candidate_sha256,
+            candidate_sha256=persisted_cand_sha,
             es_read=es_read,
             rsigma=rsigma,
             schemas=schemas,
@@ -703,6 +662,12 @@ def run_b1_search(
         )
         if gate_res.overall_pass:
             elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
+            logger.debug(
+                "B1 search succeeded for job=%s after %d eval(s) in %.2f ms",
+                job_id,
+                evaluations_used,
+                elapsed_ms,
+            )
             return B1SearchResult(
                 lint_result=lint_res,
                 evaluations_used=evaluations_used,
