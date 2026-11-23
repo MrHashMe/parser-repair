@@ -1,69 +1,75 @@
 flowchart TB
-    %% Implemented System Architecture — parser-repair v1.0.0 (MAAI-7102-002)
-    %% Strict 5-Layer ADR-020 DAG (38 modules) + 4-Service Local Isolation Topology
+    %% Implemented System Architecture — parser-repair v1.1.0 (MAAI-7102-002)
+    %% Strict 5-Layer ADR-020 DAG (40 modules) + 4-Service Local Isolation Topology
     %% Zero raw HTML tags; verified by tools/ast_check.py and tools/lints.py
 
     subgraph Z4["Boundary 1: Operator UX and Review (Z4)"]
-        CLI["Thin CLI Client\nsrc/parser_repair/cli/main.py\n21 subcommands · Direct SQLite OR HTTP\nGlobal --json / --version / --var-dir"]
+        CLI["Thin CLI Client\nsrc/parser_repair/cli/main.py\n21 subcommands · Direct SQLite OR HTTP\nGlobal --json / --version / --var-dir / --http-timeout"]
         SWAGGER["OpenAPI Swagger UI (/docs)\nLoopback Only 127.0.0.1:8000"]
-        C8HTML["Static Escaped C8 HTML Report\nvar/reports/{job_id}.html\nDeny-All CSP · Rationale Stripped · Mock Badge"]
+        C8HTML["Static Escaped C8 HTML Report\nvar/reports/{job_id}.html\nDeny-All CSP · Rationale Stripped · Mock/Live Badge"]
     end
 
     subgraph Z3API["Boundary 2: Loopback Control Plane — Service 1 (Layer 4)"]
-        API["FastAPI Control Plane (api/app.py + api/models.py)\n127.0.0.1:8000 · Public GET /health\n20 Bearer-Auth /v1/* Routes (hmac.compare_digest)\nHTTP 200/201/202/401/403/404/409/422/503"]
+        API["FastAPI Control Plane (api/app.py + api/models.py)\n127.0.0.1:8000 · Lifespan startup_check · Public GET /health\n20 Bearer-Auth /v1/* Routes (hmac.compare_digest)\nHTTP 200/201/202/400/401/403/404/409/413/422/503"]
     end
 
-    subgraph L4CORE["Boundary 3A: Orchestration and Evaluation (Layer 4)"]
+    subgraph L4CORE["Boundary 3A: Control Plane, Orchestration and Evaluation (Layer 4)"]
+        CP["Shared Control Plane (core/control_plane.py)\nPure-Python Projection, Scan Materialization and Path Guard\nZero FastAPI/Pydantic Imports (ADR-005)"]
         WRK["Single-Job Daemon (core/worker.py)\nvar/locks/worker.lock · 900s Cap · 5s Memory Watchdog\nc4 / b1_v1 / manual · re-attempt (cap 3)"]
-        EVAL["Paired Evaluator (core/evaluator.py)\n16-Case Corpus · 10k Cluster-Bootstrap CI · MDE(80%)\nAblations: C4, B1 v1, No-C3, No-Retry -> runs.csv"]
+        EVAL["Paired Evaluator (core/evaluator.py)\n16-Case Tier-1 + 32-Case Multi-Vendor Live-GPU Corpus\n10k Cluster-Bootstrap CI · Exact McNemar · Sign Test · MDE(80%)"]
     end
 
     subgraph L3CORE["Boundary 3B: Release Authority and Operations (Layer 3 — Zero L3-to-L3 Edges)"]
-        C9["C9 Release Authority (core/c9_release.py)\nSOLE sandbox-es Writer (AST-Enforced ROLE_C9)\nactivation.lock · PUT->GET Read-Back · T12b Reinstall\nMonotonic Restore (P2->P1->P0->[]) · ack_alarms"]
-        BOOT["Startup Integrity Gate (core/startup_check.py)\nLock Hashes · Outbox T7 Recovery · CAS + Tombstones\nOrphan Recovery · Reconcile · Alarm Projection"]
+        C9["C9 Release Authority (core/c9_release.py)\nSOLE sandbox-es Writer (AST-Enforced ROLE_C9)\nactivation.lock · PUT->GET Read-Back · T12b Reinstall\nMonotonic Restore (P2->P1->P0->[]) · Multi-Stream ack_alarms"]
+        BOOT["Startup Integrity Gate (core/startup_check.py)\nLock SHA-256 Validation · Outbox T7 Recovery · CAS + Tombstones\nOrphan Recovery · Reconcile · Alarm Projection"]
         EXP["Evidence Export and Retention (core/evidence_export.py)\nevidence_{job_id}.zip + POSIX MANIFEST.sha256\nDeletionRecord v1 Tombstones (delete-expired)"]
     end
 
     subgraph L2CORE["Boundary 3C: Deterministic Repair Pipeline (Layer 2 — Zero sandbox-es Writes)"]
-        C123["Detection, Store and Localization\nc1_monitor.py · c2_store.py · c3_localizer.py\nrepair_case.py (5 metadata keys stripped; pre-charge tokenize)"]
+        C123["Detection, Store and Localization\nc1_monitor.py (fill-rate drop + msg ID) · c2_store.py · c3_localizer.py\nrepair_case.py (5 metadata keys stripped; pre-charge tokenize)"]
         C45["Proposer Adapter and Raw-Bytes Linter\nc4_adapter.py (escaped data tags; 64 KiB cap)\nc5_linter.py (10-code Table B.1 precedence; metadata restore)"]
         C67B1["Verification Gates and Deterministic Baseline\nc6_c7_gates.py (G1, G2, G3=N/A, G4, G5, G6 subproc ReDoS)\nb1_baseline.py (Fast-Fail 3-Tier <=200 evals, <=2 edits)"]
         C8OPS["Review, Reconciliation and Backup\nc8_report.py (approve/baseline/reject/revoke; no C9 import)\nreconcile.py (T6 OOB check) · backup.py (online SQLite snap)"]
     end
 
     subgraph L1L0["Boundary 3D: Storage Engines, Adapters and Pure Foundation (Layers 0-1)"]
-        L1STORE["Layer 1 Storage and Engines\ncore/db.py (sole sqlite3.connect; WAL; BEGIN IMMEDIATE)\ncore/cas.py (0444 idempotent CAS) · core/outbox.py (sole JSONL writer)\ncore/rsigma_runner.py (rsigma 0.23.0 + 15-rule YAML engine)"]
+        L1STORE["Layer 1 Storage and Engines\ncore/db.py (sole sqlite3.connect; WAL; BEGIN IMMEDIATE)\ncore/cas.py (os.link 0444 CAS) · core/outbox.py (sole JSONL writer)\ncore/rsigma_runner.py (rsigma 0.23.0 NDJSON + 15-rule YAML)"]
         ESACC["Layer 1 Sole ES Chokepoint (core/es_access.py)\nESReadClient (l15-read, l15-g5-sim)\nwrite_pipeline_c9_only (l15-c9 — AST-restricted to c9_release)"]
-        ADAPT["Layer 1 Pluggable Adapters (adapters/)\nes_mock.py (10 processors + RBAC) | es_docker.py (docker exec stdin)\nllm_mock.py (scenarios + tokenize) | llm_http.py (loopback HTTP)"]
-        L0["Layer 0 Pure Foundation (strict left-to-right acyclic)\n__init__.py -> errors.py (11 states, 30 codes) -> config.py\n-> core/platform_io.py -> core/schemas.py (14 schemas) -> adapters/base.py"]
+        ADAPT["Layer 1 Pluggable Adapters (adapters/)\nes_mock.py (10 processors + RBAC) | es_docker.py (ES 9.x + fail-closed TLS)\nllm_mock.py (scenarios) | llm_http.py (SSE TTFT/ITL + /tokenize fallback)"]
+        L0["Layer 0 Pure Foundation (strict left-to-right acyclic)\n__init__.py -> errors.py (11 states, 30 codes) -> config.py -> core/platform_io.py\n-> core/grok_mapping.py (43 macros + G5) -> core/schemas.py (14) -> adapters/base.py"]
     end
 
     subgraph Z2LLM["Service 2: Local LLM Inference (Z2 — Zero ES Secrets)"]
-        LLM["llama-server :8080 (Tier-2 Mac: Qwen3.8-27B / gpt-oss-20b)\nOR mock-llm :8080 (Tier-1 Compose / llm_mock.py)\n127.0.0.1:8080 · 0600 llm.key · PID Liveness Check"]
+        LLM["LM Studio / llama-server :8080\nTier-2 RTX 5090 (Qwen2.5-Coder-7B) / Tier-2 Mac (Qwen3.8-27B)\nOR mock-llm :8080 (Tier-1 Compose / llm_mock.py)\n127.0.0.1:8080 · 0600 llm.key · SSE Streaming + PID Check"]
     end
 
     subgraph DATA["Boundary 4: ACID Write Spine, Immutable Specs and CQRS Projections (I7)"]
         SPECS[("Immutable Upstream Contracts\ndocs/specs/ (16 files)\nschema.sql: 9 tables, 23 triggers, 9 indexes\nallowlist-1.0.0.json + 14 Draft 2020-12 Schemas")]
         SQLITE[("SQLite WAL Write Model\nvar/jobs.sqlite\nrecord_outbox + chain_head\nZero-Table refuse_run State")]
         FILES[("Content-Addressed and Ledger Stores\nvar/cas/ (0444 SHA-256 blobs)\nvar/cases/ (CaseBundle JSON; held-out isolated)\nvar/records/run_records.jsonl (binary LF; outbox.lock)")]
-        CQRS[("CQRS Read Projections\nartifacts/runs.csv (64 rows)\nfig1..fig4 Vector PDF + 300-DPI PNG\neval_summary.md / .tex · validation-artifacts.zip")]
+        CQRS[("CQRS Read Projections\nruns.csv (Tier-1) + runs_live_gpu.csv (Tier-2 n=32)\nfig1..fig6 Vector PDF + 300-DPI PNG\neval_summary.{md,tex} · validation-artifacts.zip")]
     end
 
     subgraph INFRA["Boundary 5: Local-Only Infrastructure (Terraform kreuzwerker/docker + compose.yaml)"]
-        EVALES[("Service 3: eval-es (Z3 Evaluation)\nES 9.5.5 · --network none · 3 GiB RAM\ntmpfs /run/cm4 (0700) · Zero Host Ports\nRoles: l15-read, l15-g5-sim (or es_mock.py)")]
-        SANDES[("Service 4: sandbox-es (Z3/Z5 Release)\nES 9.5.5 · --network none · 3 GiB RAM\ntmpfs /run/cm4 (0700) · Zero Host Ports\nRoles: l15-read, l15-c9 (or es_mock.py)")]
+        EVALES[("Service 3: eval-es (Z3 Evaluation)\nES 9.5.5 · --network none · 3 GiB RAM\ntmpfs /run/cm4 (var.tmpfs_mode 0700) · Zero Host Ports\nRoles: l15-read, l15-g5-sim (or es_mock.py)")]
+        SANDES[("Service 4: sandbox-es (Z3/Z5 Release)\nES 9.5.5 · --network none · 3 GiB RAM\ntmpfs /run/cm4 (var.tmpfs_mode 0700) · Zero Host Ports\nRoles: l15-read, l15-c9 (or es_mock.py)")]
     end
 
     %% Client & API Edges
     CLI -- "I1: Loopback HTTP OR Direct SQLite" --> API
+    CLI --> CP
     SWAGGER --> API
+    API --> CP
     API --> WRK
     API --> C8OPS
     API --> C9
     API --> EXP
-    API --> BOOT
+    API -- "lifespan" --> BOOT
 
     %% Layer 4 -> Layer 2/3
+    CP --> WRK
+    CP --> C8OPS
+    CP --> C9
     EVAL --> WRK
     WRK --> C123
     WRK --> C45

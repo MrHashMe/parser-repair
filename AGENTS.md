@@ -10,11 +10,11 @@ NEVER edit, reformat, or overwrite any of the 16 files under `docs/specs/` (`sch
 
 All internal imports under `src/parser_repair/` MUST point strictly downward (`Layer N -> Layer 0..N-1`) with zero circular imports (enforced by `tools/ast_check.py`):
 
-- **Layer 0:** `__init__` -> `errors` -> `config` -> `core.platform_io` -> `core.schemas` -> `adapters.base`
+- **Layer 0:** `__init__` -> `errors` -> `config` -> `core.platform_io` -> `core.grok_mapping` -> `core.schemas` -> `adapters.base`
 - **Layer 1:** `core.db`, `core.cas`, `core.outbox` (may import `core.db` only), `core.es_access`, `core.rsigma_runner`, `adapters.{es_mock,es_docker,llm_mock,llm_http}`
 - **Layer 2:** `core.{c1_monitor,c2_store,c3_localizer,repair_case,c4_adapter,c5_linter,c6_c7_gates,b1_baseline,c8_report,reconcile,backup}` (zero `sandbox-es` writes; `c8_report` never imports `c9_release`)
 - **Layer 3:** `core.{c9_release,startup_check,evidence_export}` (no Layer-3 -> Layer-3 imports)
-- **Layer 4:** `core.{worker,evaluator}`, `api.{models,app}`, `cli.main`
+- **Layer 4:** `core.{control_plane,worker,evaluator}`, `api.{models,app}`, `cli.main`
 
 ### Hard AST Security & Purity Invariants
 
@@ -30,7 +30,7 @@ All internal imports under `src/parser_repair/` MUST point strictly downward (`L
 - `jobs.reason_code` MUST be `NULL` for every state except `failed` (7 allowed codes) and `superseded` (3 allowed codes).
 - **Zero Leakage:** Never include raw log lines, held-out lines, oracles, untrusted LLM explanations, or secrets in `RunRecord v1`, `C5Rejection v1`, `WorkbenchError.detail`, or `C8` HTML reports.
 - **Honest Labeling:** Mock/simulated adapters MUST stamp `adapter_is_mock=True` / `rsigma_is_mock=True` in `RunRecord v1.metrics` and display explicit `[MOCKED]` banners in `C8` HTML, `/health`, `runs.csv`, and charts.
-- **Cross-Platform I/O:** Use `core/platform_io.py` for file locking (`fcntl` vs `msvcrt`), `durable_fsync`, `0o444` CAS handling (check `dst.exists()` before `os.replace`, `chmod` after replace), POSIX-only `0o600` secret checks, and `.as_posix()` manifest paths.
+- **Cross-Platform I/O:** Use `core/platform_io.py` for file locking (`fcntl` on POSIX vs Win32 `kernel32.LockFileEx` on Windows), `durable_fsync`, lock-free `os.link` `0o444` CAS handling (check `dst.exists()`, `chmod` after publish), POSIX-only `0o600` secret checks, and `.as_posix()` manifest paths.
 
 ## 4. Verification & Git Hygiene
 
