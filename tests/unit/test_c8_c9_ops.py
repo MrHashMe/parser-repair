@@ -2511,4 +2511,1456 @@ def test_worker_and_evidence_export_error_branches_coverage(
     assert len(retro_doc["deleted_items"]) == 1
 
 
+def test_c9_multi_stream_ack_alarms_blocks_refuse_run_bypass(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    """Multi-stream bypass regression: acking clean stream-a MUST NEVER clear tampered stream-b."""
+    from parser_repair.core import reconcile
+
+    stream_a, pipe_a = "stream-a", "logs-stream_a-default"
+    stream_b, pipe_b = "stream-b", "logs-stream_b-default"
+    pa0 = _make_pipeline("a0")
+    pb0 = _make_pipeline("b0")
+    pb_rogue = _make_pipeline("b_tampered_oob")
+
+    es_adapter = MockESAdapter(initial_pipelines={pipe_a: pa0, pipe_b: pb0})
+    es_read = ESReadClient(es_adapter)
+
+    for s_name, p_doc in ((stream_a, pa0), (stream_b, pb0)):
+        c8_report.approve_baseline(
+            stream=s_name,
+            parser_pipeline=p_doc,
+            package_version="1.0.0",
+            git_commit="abcdef123456",
+            approver="alice",
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+        )
+
+    # Tamper stream-b out-of-band and detect it via reconcile -> refuse_run=True.
+    es_adapter.oob_mutate_pipeline(pipe_b, pb_rogue)
+    rec_b = reconcile.check_stream(
+        stream=stream_b,
+        pipeline_id=pipe_b,
+        es_read=es_read,
+        db=db,
+        outbox=outbox,
+        config=workbench_config,
+    )
+    assert rec_b.ok is False and rec_b.reason_code == ReasonCode.UNAPPROVED_WRITE
+    assert outbox.get_system_alarm_state().refuse_run is True
+
+    # 1. Bypass attempt: ack clean stream-a WITHOUT mapping stream-b -> MUST fail closed!
+    with pytest.raises(WorkbenchError) as exc_unmapped:
+        c9_release.ack_alarms(
+            stream=stream_a,
+            pipeline_id=pipe_a,
+            reason="Attempt bypass by acking clean stream-a only",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+        )
+    assert exc_unmapped.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_unmapped.value.http_status == 409
+    assert outbox.get_system_alarm_state().refuse_run is True
+
+    # 2. Supplying stream-b mapping while stream-b is STILL tampered -> MUST fail closed!
+    with pytest.raises(WorkbenchError) as exc_dirty_b:
+        c9_release.ack_alarms(
+            stream=stream_a,
+            pipeline_id=pipe_a,
+            reason="Attempt ack while stream-b still dirty",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+            streams_to_pipelines={stream_b: pipe_b},
+        )
+    assert exc_dirty_b.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_dirty_b.value.http_status == 409
+    assert outbox.get_system_alarm_state().refuse_run is True
+
+    # 3. Validation guards: blank stream/pipeline, blank map entry, conflicting map entry, ES error
+    with pytest.raises(WorkbenchError) as exc_blank_s:
+        c9_release.ack_alarms(
+            stream="   ",
+            pipeline_id=pipe_a,
+            reason="blank stream",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+        )
+    assert exc_blank_s.value.http_status == 422
+
+    with pytest.raises(WorkbenchError) as exc_blank_map:
+        c9_release.ack_alarms(
+            stream=stream_a,
+            pipeline_id=pipe_a,
+            reason="blank map",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+            streams_to_pipelines={stream_b: "  "},
+        )
+    assert exc_blank_map.value.http_status == 422
+
+    with pytest.raises(WorkbenchError) as exc_conflict:
+        c9_release.ack_alarms(
+            stream=stream_a,
+            pipeline_id=pipe_a,
+            reason="conflicting map",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+            streams_to_pipelines={stream_a: "other-pipe", stream_b: pipe_b},
+        )
+    assert exc_conflict.value.http_status == 422
+
+    with pytest.raises(WorkbenchError) as exc_es_err:
+        c9_release.ack_alarms(
+            stream=stream_a,
+            pipeline_id=pipe_a,
+            reason="missing pipeline on ES",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+            streams_to_pipelines={stream_b: "nonexistent-es-pipeline"},
+        )
+    assert exc_es_err.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_es_err.value.http_status == 409
+    assert outbox.get_system_alarm_state().refuse_run is True
+
+    # 4. Restore stream-b cleanly -> now acking with all active streams mapped clears refuse_run!
+    rst_b = c9_release.restore_stream(
+        stream=stream_b,
+        pipeline_id=pipe_b,
+        reason_code=ReasonCode.UNAPPROVED_WRITE,
+        operator="alice",
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    assert rst_b.ok is True
+
+    ack_ok = c9_release.ack_alarms(
+        stream=stream_a,
+        pipeline_id=pipe_a,
+        reason="All active streams verified clean after restoring stream-b",
+        operator="alice",
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        config=workbench_config,
+        streams_to_pipelines={stream_a: pipe_a, stream_b: pipe_b},
+    )
+    assert ack_ok["acked"] is True and ack_ok["refuse_run"] is False
+    assert outbox.get_system_alarm_state().refuse_run is False
+
+
+def test_c9_restore_stream_missing_or_corrupt_cas_leaves_zero_inflight_rows(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    """Missing/corrupt CAS during restore_stream MUST raise REFUSE_RUN with 0 orphaned ok=NULL rows."""
+    p0 = _make_pipeline("p0")
+    p1 = _make_pipeline("p1")
+    es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
+    es_read = ESReadClient(es_adapter)
+
+    _, _, p0_sha = c8_report.approve_baseline(
+        stream=_STREAM,
+        parser_pipeline=p0,
+        package_version="1.0.0",
+        git_commit="abcdef123456",
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    _, p1_sha, r1 = _seed_awaiting_review_job(
+        job_id="job-rst-cas-p1",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    _, p1_app_sha = c8_report.approve_receipt(
+        job_id="job-rst-cas-p1",
+        receipt_sha256=r1,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=p0_sha,
+    )
+    act1 = c9_release.activate_job(
+        job_id="job-rst-cas-p1",
+        pipeline_id=_PIPE_ID,
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        run_backup=False,
+    )
+    assert act1.ok is True
+
+    # 1. Missing CAS blob for P1 during UNAPPROVED_WRITE restore -> REFUSE_RUN, 0 in-flight rows!
+    p1_blob = cas.object_path(p1_sha)
+    p1_orig_bytes = p1_blob.read_bytes()
+    make_writable_for_cleanup(p1_blob)
+    p1_blob.unlink()
+
+    with pytest.raises(WorkbenchError) as exc_miss:
+        c9_release.restore_stream(
+            stream=_STREAM,
+            pipeline_id=_PIPE_ID,
+            reason_code=ReasonCode.UNAPPROVED_WRITE,
+            operator="ops",
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+        )
+    assert exc_miss.value.reason_code == ReasonCode.REFUSE_RUN
+    assert db.get_inflight_activations() == []
+
+    # Restore P1 blob, then corrupt P0 blob for OUTCOME_ALARM restore -> REFUSE_RUN, 0 in-flight rows!
+    cas.put_bytes(p1_orig_bytes)
+    p0_blob = cas.object_path(p0_sha)
+    p0_orig_bytes = p0_blob.read_bytes()
+    make_writable_for_cleanup(p0_blob)
+    p0_blob.write_bytes(b"corrupted-p0-bytes")
+
+    with pytest.raises(WorkbenchError) as exc_corrupt:
+        c9_release.restore_stream(
+            stream=_STREAM,
+            pipeline_id=_PIPE_ID,
+            reason_code=ReasonCode.OUTCOME_ALARM,
+            operator="ops",
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+        )
+    assert exc_corrupt.value.reason_code == ReasonCode.REFUSE_RUN
+    assert db.get_inflight_activations() == []
+    assert db.is_approval_revoked(p1_app_sha) is True
+
+    # 2. Repair P0 blob on disk -> subsequent restore_stream succeeds cleanly (no deadlock!).
+    make_writable_for_cleanup(p0_blob)
+    p0_blob.unlink()
+    cas.put_bytes(p0_orig_bytes)
+
+    rst_ok = c9_release.restore_stream(
+        stream=_STREAM,
+        pipeline_id=_PIPE_ID,
+        reason_code=ReasonCode.APPROVAL_REVOKED,
+        operator="ops",
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    assert rst_ok.ok is True and rst_ok.parser_sha256 == p0_sha
+    assert db.get_inflight_activations() == []
+
+
+def test_c9_post_release_c7_error_still_runs_backup_and_returns_activated(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Post-release C7 WorkbenchError after commit MUST alarm, STILL run backup, and return ok=True."""
+    import json
+
+    from parser_repair.core import c6_c7_gates
+
+    p0 = _make_pipeline("p0")
+    p1 = _make_pipeline("p1")
+    p2 = _make_pipeline("p2")
+    es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
+    es_read = ESReadClient(es_adapter)
+
+    _, _, p0_sha = c8_report.approve_baseline(
+        stream=_STREAM,
+        parser_pipeline=p0,
+        package_version="1.0.0",
+        git_commit="abcdef123456",
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+
+    # 1. Clean activation loading old_events from case file where C7 passes AND backup runs!
+    case_old_events = [
+        {
+            "event_id": "a" * 64,
+            "message": "legacy line",
+            "expected": {"event": {"module": "cisco_asa_p1"}, "message": "legacy line"},
+        }
+    ]
+    (workbench_config.cases_dir / f"{_CASE_ID}.json").write_text(
+        json.dumps({"case_id": _CASE_ID, "old_events": case_old_events}),
+        encoding="utf-8",
+    )
+    _, p1_sha, r1 = _seed_awaiting_review_job(
+        job_id="job-c7-pass-bak",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    c8_report.approve_receipt(
+        job_id="job-c7-pass-bak",
+        receipt_sha256=r1,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=p0_sha,
+    )
+    act_pass = c9_release.activate_job(
+        job_id="job-c7-pass-bak",
+        pipeline_id=_PIPE_ID,
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        run_backup=True,
+    )
+    assert act_pass.ok is True and act_pass.parser_sha256 == p1_sha
+    assert outbox.get_system_alarm_state().refuse_run is False
+    backup_ok_before = sum(1 for r in outbox.iter_records() if r.get("step") == "backup_ok")
+    assert backup_ok_before == 1
+
+    # 2. Activation where post-release C7 raises WorkbenchError -> alarm logged + backup STILL runs!
+    _, p2_sha, r2 = _seed_awaiting_review_job(
+        job_id="job-c7-exc-bak",
+        base_pipeline=p1,
+        candidate_pipeline=p2,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    c8_report.approve_receipt(
+        job_id="job-c7-exc-bak",
+        receipt_sha256=r2,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=p1_sha,
+    )
+
+    def _c7_boom(**_kwargs: Any) -> Any:
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "sandbox-es transient failure during post-release C7 replay",
+            http_status=503,
+        )
+
+    monkeypatch.setattr(c6_c7_gates, "run_post_release_replay", _c7_boom)
+
+    act_exc = c9_release.activate_job(
+        job_id="job-c7-exc-bak",
+        pipeline_id=_PIPE_ID,
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        expected_old_events=case_old_events,
+        run_backup=True,
+    )
+    assert act_exc.ok is True and act_exc.parser_sha256 == p2_sha
+    job_row = db.get_job("job-c7-exc-bak")
+    assert job_row is not None and job_row.state == "activated"
+
+    records = outbox.iter_records()
+    c7_alarms = [
+        r
+        for r in records
+        if r.get("job_id") == "job-c7-exc-bak"
+        and r.get("step") == "alarm_raised"
+        and r.get("reason_code") == ReasonCode.OUTCOME_ALARM.value
+    ]
+    assert len(c7_alarms) == 1
+    assert c7_alarms[0]["metrics"].get("post_release_c7_error") is True
+    assert outbox.get_system_alarm_state().refuse_run is True
+
+    backup_ok_after = sum(1 for r in records if r.get("step") == "backup_ok")
+    assert backup_ok_after == backup_ok_before + 1
+    assert len(list(workbench_config.backups_dir.glob("snapshot_*"))) >= 2
+
+
+def test_c8_kill_m014_stale_voided_receipt_rejected_without_superseding_job(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    """Kill mutant M014 (`c8_report.py:456`): stale voided receipt raises RECEIPT_CHANGED without superseding."""
+    p0 = _make_pipeline("p0")
+    p1 = _make_pipeline("p1")
+    p2 = _make_pipeline("p2")
+
+    # Seed Attempt 1 receipt r1 on job-m014, then void r1 and record newer valid Attempt 2 receipt r2.
+    base_sha, _, r1 = _seed_awaiting_review_job(
+        job_id="job-m014",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+        attempt_no=1,
+    )
+    db.void_receipt(r1)
+
+    p2_sha = cas.put_json(strip_es_pipeline_timestamps(p2))
+    prop2 = {
+        "schema": "PatchProposal v1",
+        "schema_version": "1.0.0",
+        "job_id": "job-m014",
+        "producer": "B1 v1 baseline",
+        "created_at": utc_now_iso(),
+        "proposal_id": f"prop-{p2_sha[7:23]}",
+        "case_id": _CASE_ID,
+        "kind": "patch",
+        "provenance": {
+            "repairer": "b1_v1",
+            "attempt": 2,
+            "model_id": None,
+            "request_digest": None,
+        },
+        "ops": [
+            {
+                "op": "replace",
+                "pipeline": _PIPE_ID,
+                "pointer": "/processors/0",
+                "processor": {
+                    "set": {
+                        "field": p2["processors"][0]["set"]["field"],
+                        "value": p2["processors"][0]["set"]["value"],
+                    }
+                },
+            }
+        ],
+        "explanation": "Attempt 2 proposal",
+    }
+    schemas.validate("PatchProposal v1", prop2)
+    prop2_sha = cas.put_json(prop2)
+    replay2_sha = cas.put_json({"stub": "replay2"})
+    gate2 = _make_gate_report("job-m014", prop2_sha, p2_sha, replay2_sha)
+    schemas.validate("GateReport v2", gate2)
+    gate2_sha = cas.put_json(gate2)
+    receipt2 = {
+        "schema": "EvidenceReceipt v1",
+        "job_id": "job-m014",
+        "attempt_no": 2,
+        "method": "b1_v1",
+        "producer": "C6 Gates",
+        "created_at": utc_now_iso(),
+        "base_sha256": base_sha,
+        "candidate_sha256": p2_sha,
+        "proposal_sha256": prop2_sha,
+        "gate_report_sha256": gate2_sha,
+        "oracle_sha256": _ORACLE_SHA,
+        "environment_sha256": _ENV_SHA,
+        "model_sha256": None,
+        "prompt_sha256": None,
+        "bundle_sha256": _BUNDLE_SHA,
+    }
+    schemas.validate("EvidenceReceipt v1", receipt2)
+    r2 = cas.put_json(receipt2)
+
+    db.charge_attempt("job-m014", 2)
+    db.record_proposal(prop2_sha, "job-m014", 2)
+    db.record_receipt(r2, prop2_sha)
+    c8_report.render_c8_report(
+        job_id="job-m014",
+        base_pipeline=p0,
+        candidate_pipeline=p2,
+        gate_report=gate2,
+        receipt=receipt2,
+        receipt_sha256=r2,
+        adapter_is_mock=True,
+        rsigma_is_mock=True,
+        reports_dir=workbench_config.reports_dir,
+    )
+
+    # 1. Submitting stale voided r1 while newer valid r2 exists -> RECEIPT_CHANGED AND job stays awaiting_review!
+    with pytest.raises(WorkbenchError) as exc_stale_voided:
+        c8_report.approve_receipt(
+            job_id="job-m014",
+            receipt_sha256=r1,
+            approver="alice",
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+            live_base_sha256=base_sha,
+        )
+    assert exc_stale_voided.value.reason_code == ReasonCode.RECEIPT_CHANGED
+    assert exc_stale_voided.value.http_status == 409
+
+    job_after = db.get_job("job-m014")
+    assert job_after is not None
+    assert job_after.state == "awaiting_review"
+    assert job_after.reason_code is None
+
+    # 2. Approving the newer valid r2 STILL succeeds cleanly on job-m014!
+    approval_doc, _ = c8_report.approve_receipt(
+        job_id="job-m014",
+        receipt_sha256=r2,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=base_sha,
+    )
+    assert approval_doc["receipt_sha256"] == r2
+    job_approved = db.get_job("job-m014")
+    assert job_approved is not None and job_approved.state == "approved"
+
+    # 3. Conversely, when the ONLY/latest receipt IS voided, submitting it DOES supersede the job!
+    base_sha2, _, r_only = _seed_awaiting_review_job(
+        job_id="job-m014-only-voided",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+        method="manual",
+        attempt_no=1,
+    )
+    db.void_receipt(r_only)
+    with pytest.raises(WorkbenchError) as exc_only_voided:
+        c8_report.approve_receipt(
+            job_id="job-m014-only-voided",
+            receipt_sha256=r_only,
+            approver="alice",
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+            live_base_sha256=base_sha2,
+        )
+    assert exc_only_voided.value.reason_code == ReasonCode.RECEIPT_CHANGED
+    job_sup = db.get_job("job-m014-only-voided")
+    assert job_sup is not None
+    assert job_sup.state == "superseded"
+    assert job_sup.reason_code == ReasonCode.RECEIPT_CHANGED.value
+
+
+def test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_errors(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise hardened lock-file schemas, template hashes, active locks, corrupt cases, & DB/CAS error paths."""
+    import json
+    import sqlite3
+
+    from parser_repair.core import reconcile
+    from parser_repair.core.platform_io import FileLock
+
+    p0 = _make_pipeline("p0")
+    p1 = _make_pipeline("p1")
+    es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
+    es_read = ESReadClient(es_adapter)
+
+    _, app0, p0_sha = c8_report.approve_baseline(
+        stream=_STREAM,
+        parser_pipeline=p0,
+        package_version="1.0.0",
+        git_commit="abcdef123456",
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+
+    # 1. Hardened lock-file validation (env.lock.json regex & model.lock.json required fields)
+    lock_cfg_dir = tmp_path / "lock_checks"
+    lock_cfg_dir.mkdir()
+    lock_cfg = WorkbenchConfig(
+        project_root=workbench_config.project_root,
+        specs_dir=workbench_config.specs_dir,
+        configs_dir=lock_cfg_dir,
+        var_dir=workbench_config.var_dir,
+    )
+
+    valid_model_lock: dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "default_profile": "qwen38_27b",
+        "profiles": {
+            "qwen38_27b": {
+                "model_id": "Qwen3.8-27B-Q4_K_M",
+                "model_sha256": "sha256:" + "a" * 64,
+                "tier2_mac_pending": True,
+                "context_length": 16384,
+                "max_input_tokens": 14336,
+                "max_tokens": 2048,
+            }
+        },
+    }
+
+    # Bad environment_sha256 (non-hex / uppercase / short) + corrupt model.lock.json
+    (lock_cfg_dir / "env.lock.json").write_text(
+        json.dumps({"environment_sha256": "sha256:" + "Z" * 64, "tier2_mac_pending": True}),
+        encoding="utf-8",
+    )
+    (lock_cfg_dir / "model.lock.json").write_text("{corrupt-model-json", encoding="utf-8")
+    st_bad_locks = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=lock_cfg,
+        recover_orphans=False,
+    )
+    assert "invalid_env_lock_schema" in st_bad_locks.errors
+    assert "corrupt_model_lock_json" in st_bad_locks.errors
+    assert startup_check._load_env_sha256(lock_cfg) == "sha256:" + "0" * 64
+
+    # Corrupt env.lock.json fallback in _load_env_sha256
+    (lock_cfg_dir / "env.lock.json").write_text("{bad-env", encoding="utf-8")
+    assert startup_check._load_env_sha256(lock_cfg) == "sha256:" + "0" * 64
+
+    # Valid env.lock.json with tier2_mac_pending=True, bad model.lock.json variants
+    (lock_cfg_dir / "env.lock.json").write_text(
+        json.dumps({"environment_sha256": "sha256:" + "1" * 64, "tier2_mac_pending": True}),
+        encoding="utf-8",
+    )
+    invalid_models: list[Any] = [
+        [],
+        {"default_profile": "missing", "profiles": {}},
+        {"default_profile": "p1", "profiles": {"": {"model_id": "x"}}},
+        {"default_profile": "p1", "profiles": {"p1": "not-a-dict"}},
+        {"default_profile": "p1", "profiles": {"p1": {"model_id": "", "model_sha256": "sha256:" + "a" * 64}}},
+        {"default_profile": "p1", "profiles": {"p1": {"model_id": "m", "model_sha256": "bad-sha"}}},
+        {
+            "default_profile": "p1",
+            "profiles": {
+                "p1": {
+                    "model_id": "m",
+                    "model_sha256": "sha256:" + "a" * 64,
+                    "context_length": True,
+                    "max_input_tokens": 100,
+                    "max_tokens": 100,
+                }
+            },
+        },
+        {
+            "default_profile": "p1",
+            "profiles": {
+                "p1": {
+                    "model_id": "m",
+                    "model_sha256": "sha256:" + "a" * 64,
+                    "context_length": 100,
+                    "max_input_tokens": 50,
+                    "max_tokens": 20,
+                    "tier2_mac_pending": "not-a-bool",
+                }
+            },
+        },
+    ]
+    for bad_model in invalid_models:
+        (lock_cfg_dir / "model.lock.json").write_text(json.dumps(bad_model), encoding="utf-8")
+        st_m = startup_check.run_startup_check(
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=lock_cfg,
+            recover_orphans=False,
+        )
+        assert "invalid_model_lock_schema" in st_m.errors
+
+    # Valid env.lock.json + valid model.lock.json (with tier2_mac_pending: true) -> 0 lock errors!
+    (lock_cfg_dir / "model.lock.json").write_text(json.dumps(valid_model_lock), encoding="utf-8")
+    st_valid_locks = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=lock_cfg,
+        recover_orphans=False,
+    )
+    assert st_valid_locks.ok is True and st_valid_locks.errors == []
+
+    # 2. Invalid template hash & template check WorkbenchError
+    orig_tpl = es_read.get_index_template_hash
+    monkeypatch.setattr(es_read, "get_index_template_hash", lambda _idx: "sha256:not-64-hex")
+    st_tpl_bad = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=workbench_config,
+        recover_orphans=False,
+        index_templates_to_check=["idx-bad-hash"],
+    )
+    assert "template_hash_invalid:idx-bad-hash" in st_tpl_bad.errors
+
+    def _tpl_err(_idx: str) -> str:
+        raise WorkbenchError(ReasonCode.ES_ERROR, "es template unreachable", http_status=503)
+
+    monkeypatch.setattr(es_read, "get_index_template_hash", _tpl_err)
+    st_tpl_err = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=workbench_config,
+        recover_orphans=False,
+        index_templates_to_check=["idx-down"],
+    )
+    assert "template_check_error:idx-down:es_error" in st_tpl_err.errors
+    monkeypatch.setattr(es_read, "get_index_template_hash", orig_tpl)
+
+    # 3. Active worker.lock AND active activation.lock -> fails closed without clobbering!
+    with (
+        FileLock(workbench_config.worker_lock_path, blocking=False),
+        FileLock(workbench_config.activation_lock_path, blocking=False),
+    ):
+        st_locked = startup_check.run_startup_check(
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            es_read=es_read,
+            config=workbench_config,
+            streams_to_pipelines={_STREAM: _PIPE_ID},
+            recover_orphans=True,
+        )
+    assert "worker_lock_active" in st_locked.errors
+    assert "activation_lock_active" in st_locked.errors
+    assert st_locked.reconcile_results == []
+
+    # 4. Non-empty corrupt case file under var/cases/ -> reported in errors!
+    corrupt_case = workbench_config.cases_dir / "case-corrupt-bad.json"
+    corrupt_case.write_text("{corrupt-case-json", encoding="utf-8")
+    st_case = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=workbench_config,
+        recover_orphans=False,
+    )
+    assert any("cases:corrupt_case_json:case-corrupt-bad.json" in e for e in st_case.errors)
+    corrupt_case.unlink()
+
+    # 5. Approved job with in-flight activation matching live ES -> recovered to 'activated'!
+    _, p1_sha, r1 = _seed_awaiting_review_job(
+        job_id="job-st-inflight-ok",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    _, app1 = c8_report.approve_receipt(
+        job_id="job-st-inflight-ok",
+        receipt_sha256=r1,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=p0_sha,
+    )
+    es_adapter.oob_mutate_pipeline(_PIPE_ID, p1)
+    db.claim_activation(
+        stream=_STREAM,
+        job_id="job-st-inflight-ok",
+        approval_sha256=app1,
+        parser_sha256=p1_sha,
+        action="activate",
+    )
+    st_rec_ok = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=workbench_config,
+        streams_to_pipelines={_STREAM: _PIPE_ID},
+        recover_orphans=True,
+    )
+    assert st_rec_ok.ok is True and st_rec_ok.recovered_activations == 1
+    j_ok = db.get_job("job-st-inflight-ok")
+    assert j_ok is not None and j_ok.state == "activated"
+
+    # 6. Reconcile mismatch in startup_check + unmapped in-flight activation
+    es_adapter.oob_mutate_pipeline(_PIPE_ID, _make_pipeline("rogue_st"))
+    db.claim_activation(
+        stream=_STREAM,
+        job_id="job-st-inflight-ok",
+        approval_sha256=app0,
+        parser_sha256=p0_sha,
+        action="activate",
+    )
+    st_unmapped_act = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=workbench_config,
+        streams_to_pipelines={},
+        recover_orphans=True,
+    )
+    assert st_unmapped_act.recovered_activations == 1
+    assert st_unmapped_act.refuse_run is True
+
+    st_rec_dirty = startup_check.run_startup_check(
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        es_read=es_read,
+        config=workbench_config,
+        streams_to_pipelines={_STREAM: _PIPE_ID},
+        recover_orphans=False,
+    )
+    assert any(e.startswith(f"reconcile:{_STREAM}:") for e in st_rec_dirty.errors)
+
+    # 7. Exception-handling paths in startup_check (outbox/tombstone/cas/alarm/orphan/alarm_state)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            outbox,
+            "recover_and_verify",
+            lambda: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "db boom", http_status=503)),
+        )
+        st_ob_err = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config
+        )
+        assert st_ob_err.refuse_run is True and any("db_error:db boom" in e for e in st_ob_err.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            outbox,
+            "get_tombstone_digests",
+            lambda _cas: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "tomb boom", http_status=503)),
+        )
+        st_tb = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+        )
+        assert any("tombstone_verify_error:tomb boom" in e for e in st_tb.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            reconcile,
+            "collect_required_cas_digests",
+            lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("req locked")),
+        )
+        st_req = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+        )
+        assert any("db_error:req locked" in e for e in st_req.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            cas,
+            "verify_all",
+            lambda **_kw: (_ for _ in ()).throw(OSError("cas io fail")),
+        )
+        mp.setattr(
+            startup_check,
+            "_append_startup_alarm",
+            lambda **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("alarm write fail")),
+        )
+        st_cas_err = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+        )
+        assert any("cas:cas_verify_error:cas io fail" in e for e in st_cas_err.errors)
+        assert any("startup_alarm_error:alarm write fail" in e for e in st_cas_err.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            db,
+            "list_jobs",
+            lambda **_kw: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "job err", http_status=503)),
+        )
+        st_oj_wb = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+        )
+        assert any("orphan_job_recovery_error:job err" in e for e in st_oj_wb.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            db,
+            "list_jobs",
+            lambda **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("job sql fail")),
+        )
+        st_oj_sql = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+        )
+        assert any("orphan_job_recovery_error:job sql fail" in e for e in st_oj_sql.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            db,
+            "get_inflight_activations",
+            lambda **_kw: (_ for _ in ()).throw(WorkbenchError(ReasonCode.REFUSE_RUN, "act err", http_status=503)),
+        )
+        st_oa_wb = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+        )
+        assert any("orphan_activation_recovery_error:act err" in e for e in st_oa_wb.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            db,
+            "get_inflight_activations",
+            lambda **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("act sql fail")),
+        )
+        st_oa_sql = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=True
+        )
+        assert any("orphan_activation_recovery_error:act sql fail" in e for e in st_oa_sql.errors)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            outbox,
+            "get_system_alarm_state",
+            lambda **_kw: (_ for _ in ()).throw(sqlite3.DatabaseError("alarm state fail")),
+        )
+        st_as_err = startup_check.run_startup_check(
+            db=db, cas=cas, outbox=outbox, es_read=es_read, config=workbench_config, recover_orphans=False
+        )
+        assert any("alarm_state_error:alarm state fail" in e for e in st_as_err.errors)
+        assert st_as_err.refuse_run is True
+
+
+def test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise c9_release ES PUT failures, reinstall ES failures, post-write revocation, & orphan recovery."""
+    from parser_repair.core import reconcile
+    from parser_repair.core.outbox import AlarmState
+
+    p0 = _make_pipeline("p0")
+    p1 = _make_pipeline("p1")
+    es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
+    es_read = ESReadClient(es_adapter)
+
+    # Helper fallback checks for corrupt env.lock.json and corrupt case JSON
+    bad_cfg_dir = tmp_path / "c9_bad_cfg"
+    bad_cfg_dir.mkdir()
+    (bad_cfg_dir / "env.lock.json").write_text("{corrupt", encoding="utf-8")
+    bad_cfg = WorkbenchConfig(
+        project_root=workbench_config.project_root,
+        specs_dir=workbench_config.specs_dir,
+        configs_dir=bad_cfg_dir,
+        var_dir=workbench_config.var_dir,
+    )
+    assert c9_release._load_env_sha256(bad_cfg) == "sha256:" + "0" * 64
+    (workbench_config.cases_dir / "case-corrupt-old.json").write_text("{bad", encoding="utf-8")
+    assert c9_release._load_case_old_events(workbench_config, "case-corrupt-old") == []
+    (workbench_config.cases_dir / "case-corrupt-old.json").unlink()
+
+    # 1. OUTCOME_ALARM restore on unseeded stream -> REFUSE_RUN (409)
+    with pytest.raises(WorkbenchError) as exc_unseeded_oa:
+        c9_release.restore_stream(
+            stream="unseeded-stream",
+            pipeline_id=_PIPE_ID,
+            reason_code=ReasonCode.OUTCOME_ALARM,
+            operator="alice",
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+        )
+    assert exc_unseeded_oa.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_unseeded_oa.value.http_status == 409
+
+    # Seed baseline P0
+    _, _, p0_sha = c8_report.approve_baseline(
+        stream=_STREAM,
+        parser_pipeline=p0,
+        package_version="1.0.0",
+        git_commit="abcdef123456",
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+
+    # 2. Pre-activation reconcile failure on OOB mutation -> UNAPPROVED_WRITE (409) + refuse_run
+    _, p1_sha, r1 = _seed_awaiting_review_job(
+        job_id="job-es-fail-1",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    c8_report.approve_receipt(
+        job_id="job-es-fail-1",
+        receipt_sha256=r1,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=p0_sha,
+    )
+    es_adapter.oob_mutate_pipeline(_PIPE_ID, _make_pipeline("oob_rogue"))
+    with pytest.raises(WorkbenchError) as exc_rec_pre:
+        c9_release.activate_job(
+            job_id="job-es-fail-1",
+            pipeline_id=_PIPE_ID,
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+        )
+    assert exc_rec_pre.value.reason_code == ReasonCode.UNAPPROVED_WRITE
+
+    # 3. Activate while refuse_run active -> REFUSE_RUN (503)
+    with pytest.raises(WorkbenchError) as exc_rr:
+        c9_release.activate_job(
+            job_id="job-es-fail-1",
+            pipeline_id=_PIPE_ID,
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+        )
+    assert exc_rr.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_rr.value.http_status == 503
+
+    # 4. Restore ES failure (sandbox-es stopped) -> DEPENDENCY_ERROR (503) + alarm!
+    es_adapter.set_stopped("sandbox-es", True)
+    with pytest.raises(WorkbenchError) as exc_rst_es:
+        c9_release.restore_stream(
+            stream=_STREAM,
+            pipeline_id=_PIPE_ID,
+            reason_code=ReasonCode.UNAPPROVED_WRITE,
+            operator="alice",
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+        )
+    assert exc_rst_es.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+    assert exc_rst_es.value.http_status == 503
+
+    # Bring ES back, restore cleanly, ack alarms
+    es_adapter.set_stopped("sandbox-es", False)
+    c9_release.restore_stream(
+        stream=_STREAM,
+        pipeline_id=_PIPE_ID,
+        reason_code=ReasonCode.UNAPPROVED_WRITE,
+        operator="alice",
+        es_adapter=es_adapter,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    c9_release.ack_alarms(
+        stream=_STREAM,
+        pipeline_id=_PIPE_ID,
+        reason="Restored cleanly",
+        operator="alice",
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        config=workbench_config,
+    )
+
+    # 5. ES PUT failure on BOTH activate AND reinstall -> DEPENDENCY_ERROR + alarm_raised!
+    orig_put = es_adapter.put_pipeline
+
+    def _put_always_fail(
+        node: str,
+        role: str,
+        pipeline_id: str,
+        body: dict[str, Any],
+    ) -> None:
+        raise WorkbenchError(ReasonCode.ES_ERROR, "ES PUT down", http_status=503)
+
+    monkeypatch.setattr(es_adapter, "put_pipeline", _put_always_fail)
+    with pytest.raises(WorkbenchError) as exc_put_fail:
+        c9_release.activate_job(
+            job_id="job-es-fail-1",
+            pipeline_id=_PIPE_ID,
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+        )
+    monkeypatch.setattr(es_adapter, "put_pipeline", orig_put)
+    assert exc_put_fail.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+    assert outbox.get_system_alarm_state().refuse_run is True
+
+    # Ack the alarm cleanly (ES still has P0)
+    c9_release.ack_alarms(
+        stream=_STREAM,
+        pipeline_id=_PIPE_ID,
+        reason="ES recovered",
+        operator="alice",
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        config=workbench_config,
+    )
+
+    # 6. Post-ES-write concurrent revocation -> T12b reinstalls P0 and raises APPROVAL_REVOKED (409)
+    _, _, r_post_rev = _seed_awaiting_review_job(
+        job_id="job-post-es-rev",
+        base_pipeline=p0,
+        candidate_pipeline=p1,
+        db=db,
+        cas=cas,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    _, app_post_rev = c8_report.approve_receipt(
+        job_id="job-post-es-rev",
+        receipt_sha256=r_post_rev,
+        approver="alice",
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+        current_oracle_sha256=_ORACLE_SHA,
+        current_env_sha256=_ENV_SHA,
+        current_bundle_sha256=_BUNDLE_SHA,
+        live_base_sha256=p0_sha,
+    )
+    revoked_flag = {"done": False}
+
+    def _put_then_revoke(
+        node: str,
+        role: str,
+        pipeline_id: str,
+        body: dict[str, Any],
+    ) -> None:
+        orig_put(node, role, pipeline_id, body)
+        if not revoked_flag["done"]:
+            revoked_flag["done"] = True
+            c8_report.revoke_approval(
+                approval_sha256=app_post_rev,
+                revoked_by="secops",
+                reason="Revoked immediately after ES PUT before DB commit",
+                db=db,
+                cas=cas,
+                outbox=outbox,
+                schemas=schemas,
+                config=workbench_config,
+                acquire_lock=False,
+            )
+
+    monkeypatch.setattr(es_adapter, "put_pipeline", _put_then_revoke)
+    with pytest.raises(WorkbenchError) as exc_post_rev:
+        c9_release.activate_job(
+            job_id="job-post-es-rev",
+            pipeline_id=_PIPE_ID,
+            es_adapter=es_adapter,
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+        )
+    monkeypatch.setattr(es_adapter, "put_pipeline", orig_put)
+    assert exc_post_rev.value.reason_code == ReasonCode.APPROVAL_REVOKED
+    assert exc_post_rev.value.http_status == 409
+    j_pr = db.get_job("job-post-es-rev")
+    assert j_pr is not None and j_pr.state == "activation_failed"
+    assert exc_post_rev.value.context["reinstalled_prior_sha256"] == p0_sha
+
+    # 7. recover_interrupted_activations with job_id set on ALL 3 branches + ES unreachable/unmapped!
+    for jid, es_mode, map_streams, expected_state, expected_ok in (
+        ("job-rec-ok", "match_cand", True, "activated", 1),
+        ("job-rec-prev", "match_prev", True, "activation_failed", 0),
+        ("job-rec-down", "es_down", True, "activation_failed", 0),
+        ("job-rec-unmap", "match_prev", False, "activation_failed", 0),
+    ):
+        _, cand_sha, r_rec = _seed_awaiting_review_job(
+            job_id=jid,
+            base_pipeline=p0,
+            candidate_pipeline=p1,
+            db=db,
+            cas=cas,
+            schemas=schemas,
+            config=workbench_config,
+        )
+        _, app_rec = c8_report.approve_receipt(
+            job_id=jid,
+            receipt_sha256=r_rec,
+            approver="alice",
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            schemas=schemas,
+            config=workbench_config,
+            current_oracle_sha256=_ORACLE_SHA,
+            current_env_sha256=_ENV_SHA,
+            current_bundle_sha256=_BUNDLE_SHA,
+            live_base_sha256=p0_sha,
+        )
+        if es_mode == "match_cand":
+            es_adapter.set_stopped("sandbox-es", False)
+            es_adapter.oob_mutate_pipeline(_PIPE_ID, p1)
+        elif es_mode == "match_prev":
+            es_adapter.set_stopped("sandbox-es", False)
+            es_adapter.oob_mutate_pipeline(_PIPE_ID, p0)
+        else:
+            es_adapter.set_stopped("sandbox-es", True)
+
+        db.claim_activation(
+            stream=_STREAM,
+            job_id=jid,
+            approval_sha256=app_rec,
+            parser_sha256=cand_sha,
+            action="activate",
+        )
+        res_list = c9_release.recover_interrupted_activations(
+            db=db,
+            es_read=es_read,
+            outbox=outbox,
+            config=workbench_config,
+            streams_to_pipelines={_STREAM: _PIPE_ID} if map_streams else {},
+        )
+        assert len(res_list) == 1 and res_list[0].ok == expected_ok
+        j_row = db.get_job(jid)
+        assert j_row is not None and j_row.state == expected_state
+
+        # Reset active pipeline back to P0 for next iteration when cand became active
+        if expected_ok == 1:
+            es_adapter.set_stopped("sandbox-es", False)
+            c9_release.restore_stream(
+                stream=_STREAM,
+                pipeline_id=_PIPE_ID,
+                reason_code=ReasonCode.OUTCOME_ALARM,
+                operator="alice",
+                es_adapter=es_adapter,
+                es_read=es_read,
+                db=db,
+                cas=cas,
+                outbox=outbox,
+                schemas=schemas,
+                config=workbench_config,
+            )
+
+    es_adapter.set_stopped("sandbox-es", False)
+    es_adapter.oob_mutate_pipeline(_PIPE_ID, p0)
+
+    # 8. ack_alarms defense-in-depth guards: active_approval_revoked_streams & tampered outbox!
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            reconcile,
+            "check_stream",
+            lambda **_kw: reconcile.ReconcileResult(
+                ok=True,
+                stream=_STREAM,
+                expected_sha256=p0_sha,
+                live_sha256=p0_sha,
+                reason_code=None,
+                detail="ok",
+            ),
+        )
+        mp.setattr(
+            outbox,
+            "get_system_alarm_state",
+            lambda **_kw: AlarmState(
+                refuse_run=True,
+                open_alarms=[],
+                last_ack_seq=0,
+                backup_failed_open=False,
+                active_approval_revoked_streams=[_STREAM],
+            ),
+        )
+        with pytest.raises(WorkbenchError) as exc_rev_guard:
+            c9_release.ack_alarms(
+                stream=_STREAM,
+                pipeline_id=_PIPE_ID,
+                reason="try ack with revoked active approval",
+                operator="alice",
+                es_read=es_read,
+                db=db,
+                cas=cas,
+                outbox=outbox,
+                config=workbench_config,
+            )
+        assert exc_rev_guard.value.reason_code == ReasonCode.REFUSE_RUN
+
+    # Tamper JSONL outbox -> ack_alarms refuses with REFUSE_RUN (409)!
+    raw_jsonl = workbench_config.records_path.read_bytes()
+    workbench_config.records_path.write_bytes(raw_jsonl + b"tampered-trailing-bytes")
+    with pytest.raises(WorkbenchError) as exc_outbox_bad:
+        c9_release.ack_alarms(
+            stream=_STREAM,
+            pipeline_id=_PIPE_ID,
+            reason="try ack with tampered outbox",
+            operator="alice",
+            es_read=es_read,
+            db=db,
+            cas=cas,
+            outbox=outbox,
+            config=workbench_config,
+        )
+    assert exc_outbox_bad.value.reason_code == ReasonCode.REFUSE_RUN
+    assert exc_outbox_bad.value.http_status == 409
 

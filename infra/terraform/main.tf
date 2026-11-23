@@ -32,7 +32,7 @@ resource "docker_container" "eval_es" {
     type   = "tmpfs"
     target = "/run/cm4"
     tmpfs_options {
-      mode       = 448
+      mode       = var.tmpfs_mode
       size_bytes = var.tmpfs_size_bytes
     }
   }
@@ -66,7 +66,7 @@ resource "docker_container" "sandbox_es" {
     type   = "tmpfs"
     target = "/run/cm4"
     tmpfs_options {
-      mode       = 448
+      mode       = var.tmpfs_mode
       size_bytes = var.tmpfs_size_bytes
     }
   }
@@ -97,6 +97,7 @@ resource "docker_container" "mock_llm" {
   count   = var.enable_mock_llm ? 1 : 0
   name    = "mock-llm"
   image   = docker_image.mock_llm[0].image_id
+  user    = "1000:1000"
   memory  = 512
   restart = "unless-stopped"
 
@@ -133,7 +134,7 @@ class H(http.server.BaseHTTPRequestHandler):
             txt = str(req.get("content", "")) if isinstance(req, dict) else ""
             self._send(200, {"count": max(1, len(txt.split()))})
         elif path == "/v1/chat/completions":
-            msg = json.dumps({"proposal_type": "abstain", "reason": "mock_compose_llm"})
+            msg = json.dumps({"schema_version": "1.0.0", "kind": "abstain", "abstention_reason": {"code": "out_of_scope_processor", "text": "mock compose llm"}})
             self._send(200, {"choices": [{"message": {"role": "assistant", "content": msg}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 16, "completion_tokens": 12, "total_tokens": 28}, "timings": {"prompt_ms": 5.0, "predicted_ms": 5.0, "predicted_per_second": 2400.0}})
         else:
             self._send(404, {"error": "not_found"})

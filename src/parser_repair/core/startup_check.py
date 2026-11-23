@@ -11,8 +11,11 @@ Strict ADR-020 compliance:
 from __future__ import annotations
 
 import json
+import logging
+import re
 import sqlite3
 from dataclasses import dataclass
+from typing import Any
 
 from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
@@ -34,6 +37,13 @@ from parser_repair.core.schemas import (
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
 
 def _load_env_sha256(config: WorkbenchConfig) -> str:
     if config.env_lock_path.is_file():
@@ -41,37 +51,93 @@ def _load_env_sha256(config: WorkbenchConfig) -> str:
             data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
                     return val
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug(
+                "Could not read env.lock.json (%s); falling back to zero digest",
+                exc.__class__.__name__,
+            )
     return ZERO_SHA256_PREFIXED
+
+
+def _is_valid_model_lock(model_data: Any) -> bool:
+    if not isinstance(model_data, dict):
+        return False
+    profiles = model_data.get("profiles")
+    default_profile = model_data.get("default_profile")
+    if (
+        not isinstance(profiles, dict)
+        or not profiles
+        or not isinstance(default_profile, str)
+        or default_profile not in profiles
+    ):
+        return False
+    for profile_name, profile_cfg in profiles.items():
+        if not isinstance(profile_name, str) or not profile_name.strip():
+            return False
+        if not isinstance(profile_cfg, dict):
+            return False
+        model_id = profile_cfg.get("model_id")
+        model_sha = profile_cfg.get("model_sha256")
+        if not isinstance(model_id, str) or not model_id.strip():
+            return False
+        if not isinstance(model_sha, str) or _SHA256_PREF_RE.fullmatch(model_sha) is None:
+            return False
+        if not (
+            _is_positive_int(profile_cfg.get("context_length"))
+            and _is_positive_int(profile_cfg.get("max_input_tokens"))
+            and _is_positive_int(profile_cfg.get("max_tokens"))
+        ):
+            return False
+        if "tier2_mac_pending" in profile_cfg and not isinstance(
+            profile_cfg["tier2_mac_pending"], bool
+        ):
+            return False
+    return True
 
 
 def _verify_lock_files(config: WorkbenchConfig) -> list[str]:
     errs: list[str] = []
     if not config.env_lock_path.is_file():
+        logger.warning("Missing lock file: %s", config.env_lock_path.name)
         errs.append(f"missing_lock:{config.env_lock_path.name}")
     else:
         try:
             env_data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
-            if not isinstance(env_data, dict) or not isinstance(
-                env_data.get("environment_sha256"), str
+            env_sha = env_data.get("environment_sha256") if isinstance(env_data, dict) else None
+            pending_flag = env_data.get("tier2_mac_pending") if isinstance(env_data, dict) else None
+            if (
+                not isinstance(env_data, dict)
+                or not isinstance(env_sha, str)
+                or _SHA256_PREF_RE.fullmatch(env_sha) is None
+                or (pending_flag is not None and not isinstance(pending_flag, bool))
             ):
+                logger.warning("Invalid schema in %s", config.env_lock_path.name)
                 errs.append("invalid_env_lock_schema")
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "Corrupt JSON in %s (%s)",
+                config.env_lock_path.name,
+                exc.__class__.__name__,
+            )
             errs.append("corrupt_env_lock_json")
 
     if not config.model_lock_path.is_file():
+        logger.warning("Missing lock file: %s", config.model_lock_path.name)
         errs.append(f"missing_lock:{config.model_lock_path.name}")
     else:
         try:
             model_data = json.loads(config.model_lock_path.read_text(encoding="utf-8"))
-            if not isinstance(model_data, dict) or not isinstance(
-                model_data.get("profiles"), dict
-            ):
+            if not _is_valid_model_lock(model_data):
+                logger.warning("Invalid schema in %s", config.model_lock_path.name)
                 errs.append("invalid_model_lock_schema")
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "Corrupt JSON in %s (%s)",
+                config.model_lock_path.name,
+                exc.__class__.__name__,
+            )
             errs.append("corrupt_model_lock_json")
     return errs
 
@@ -84,6 +150,7 @@ def _append_startup_alarm(
     config: WorkbenchConfig,
     adapter_is_mock: bool,
 ) -> None:
+    logger.error("Startup check raising refuse_run alarm reason=%s", reason_code.value)
     env_sha = _load_env_sha256(config)
     with db.write_tx() as conn:
         outbox.append_in_tx(
@@ -152,6 +219,7 @@ def run_startup_check(
     except (WorkbenchError, sqlite3.Error, OSError) as exc:
         db_healthy = False
         detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+        logger.error("Startup outbox recovery failed (%s)", exc.__class__.__name__)
         err_tag = f"db_error:{detail}"
         errors.append(err_tag)
         outbox_res = OutboxVerifyResult(
@@ -162,6 +230,7 @@ def run_startup_check(
             errors=[err_tag],
         )
     if db_healthy and not outbox_res.ok:
+        logger.error("Startup outbox verification reported %d error(s)", len(outbox_res.errors))
         errors.extend(f"outbox:{e}" for e in outbox_res.errors)
 
     # 3. Load verified DeletionRecord v1 tombstones, validate var/cases/*.json & verify CAS blobs.
@@ -171,6 +240,7 @@ def run_startup_check(
             tomb_digests, _ = outbox.get_tombstone_digests(cas)
         except (WorkbenchError, sqlite3.Error, OSError) as exc:
             detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+            logger.error("Startup tombstone verification failed (%s)", exc.__class__.__name__)
             errors.append(f"tombstone_verify_error:{detail}")
 
     required_digests: set[str] = set()
@@ -186,6 +256,7 @@ def run_startup_check(
         except (WorkbenchError, sqlite3.Error, OSError) as exc:
             db_healthy = False
             detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+            logger.error("Startup required CAS digest collection failed (%s)", exc.__class__.__name__)
             errors.append(f"db_error:{detail}")
             _, fallback_case_errors = reconcile.collect_case_cas_digests(config.cases_dir)
             case_errors.extend(fallback_case_errors)
@@ -194,6 +265,7 @@ def run_startup_check(
         case_errors.extend(fallback_case_errors)
 
     if case_errors:
+        logger.warning("Startup case integrity check reported %d error(s)", len(case_errors))
         errors.extend(f"cases:{e}" for e in case_errors)
 
     try:
@@ -203,6 +275,7 @@ def run_startup_check(
         )
     except (WorkbenchError, OSError) as exc:
         detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+        logger.error("Startup CAS verification raised %s", exc.__class__.__name__)
         cas_res = CASVerifyResult(
             ok=False,
             verified_count=0,
@@ -210,6 +283,7 @@ def run_startup_check(
             errors=[f"cas_verify_error:{detail}"],
         )
     if not cas_res.ok:
+        logger.error("Startup CAS verification failed with %d error(s)", len(cas_res.errors))
         errors.extend(f"cas:{e}" for e in cas_res.errors)
         if db_healthy and outbox_res.ok:
             try:
@@ -223,6 +297,7 @@ def run_startup_check(
             except (WorkbenchError, sqlite3.Error, OSError) as exc:
                 db_healthy = False
                 detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+                logger.error("Failed to record startup CAS alarm (%s)", exc.__class__.__name__)
                 errors.append(f"startup_alarm_error:{detail}")
 
     # 4. Template / mapping hash sanity check if requested.
@@ -230,9 +305,15 @@ def run_startup_check(
         for idx_name in index_templates_to_check:
             try:
                 eval_hash = es_read.get_index_template_hash(idx_name)
-                if not eval_hash.startswith("sha256:"):
+                if not isinstance(eval_hash, str) or _SHA256_PREF_RE.fullmatch(eval_hash) is None:
+                    logger.warning("Invalid index template SHA-256 for index=%s", idx_name)
                     errors.append(f"template_hash_invalid:{idx_name}")
             except WorkbenchError as exc:
+                logger.warning(
+                    "Template hash check error for index=%s reason=%s",
+                    idx_name,
+                    exc.reason_code.value,
+                )
                 errors.append(f"template_check_error:{idx_name}:{exc.reason_code.value}")
 
     # 5. Orphan recovery (running jobs + in-flight ok IS NULL activations).
@@ -280,12 +361,15 @@ def run_startup_check(
                     outbox.flush_pending()
         except WorkbenchError as exc:
             if exc.reason_code == ReasonCode.SESSION_LOCKED:
+                logger.warning("Startup orphan job recovery skipped: worker.lock is held")
                 errors.append("worker_lock_active")
             else:
                 db_healthy = False
+                logger.error("Startup orphan job recovery failed reason=%s", exc.reason_code.value)
                 errors.append(f"orphan_job_recovery_error:{exc.detail}")
         except (sqlite3.Error, OSError) as exc:
             db_healthy = False
+            logger.error("Startup orphan job recovery failed (%s)", exc.__class__.__name__)
             errors.append(f"orphan_job_recovery_error:{exc}")
 
         if db_healthy:
@@ -401,12 +485,23 @@ def run_startup_check(
             except WorkbenchError as exc:
                 if exc.reason_code == ReasonCode.SESSION_LOCKED:
                     activation_lock_active = True
+                    logger.warning(
+                        "Startup orphan activation recovery skipped: activation.lock is held"
+                    )
                     errors.append("activation_lock_active")
                 else:
                     db_healthy = False
+                    logger.error(
+                        "Startup orphan activation recovery failed reason=%s",
+                        exc.reason_code.value,
+                    )
                     errors.append(f"orphan_activation_recovery_error:{exc.detail}")
             except (sqlite3.Error, OSError) as exc:
                 db_healthy = False
+                logger.error(
+                    "Startup orphan activation recovery failed (%s)",
+                    exc.__class__.__name__,
+                )
                 errors.append(f"orphan_activation_recovery_error:{exc}")
 
     # 6. Reconcile active streams against sandbox-es (skip if activation.lock is held).
@@ -424,9 +519,19 @@ def run_startup_check(
                 )
                 reconcile_results.append(res)
                 if not res.ok:
+                    logger.warning(
+                        "Startup reconcile mismatch stream=%s reason=%s",
+                        stream_name,
+                        res.reason_code.value if res.reason_code is not None else "unknown",
+                    )
                     errors.append(f"reconcile:{stream_name}:{res.reason_code}")
             except (WorkbenchError, sqlite3.Error) as exc:
                 tag = exc.reason_code.value if isinstance(exc, WorkbenchError) else str(exc)
+                logger.error(
+                    "Startup reconcile error stream=%s err=%s",
+                    stream_name,
+                    exc.__class__.__name__,
+                )
                 errors.append(f"reconcile_error:{stream_name}:{tag}")
 
     if db_healthy:
@@ -435,6 +540,7 @@ def run_startup_check(
         except (WorkbenchError, sqlite3.Error, OSError) as exc:
             db_healthy = False
             detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+            logger.error("Startup alarm state check failed (%s)", exc.__class__.__name__)
             errors.append(f"alarm_state_error:{detail}")
             alarm_state = AlarmState(
                 refuse_run=True,

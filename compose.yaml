@@ -1,14 +1,30 @@
 # 4-Service Local Isolation Topology for parser-repair (Lecture 09 / ADR-018 / ADR-030).
-# - Both Elasticsearch nodes run strictly with network_mode: none and zero published ports.
-# - workbench-api and mock-llm communicate over an isolated compose bridge network
-#   (`workbench-bridge`), with host ports strictly bound to loopback 127.0.0.1.
-# - Tier-2 digest notes:
-#     * ES_IMAGE_REF default uses placeholder digest `82ac14f4...9550` pending live Tier-2 Mac pull.
-#     * mock-llm uses floating `python:3.11-slim` pending Tier-2 @sha256 digest pin.
-# - Pre-flight secret setup (required so /v1/* endpoints authenticate instead of 503):
-#     mkdir -p var/secrets
-#     python -c "import secrets,pathlib; pathlib.Path('var/secrets/api.token').write_text(secrets.token_hex(24)+'\n')"
-#     chmod 600 var/secrets/api.token   # POSIX hosts
+#
+# Quick-Start (Tier-1 Mock API + Loopback Bridge Smoke Drill — boots cleanly out of the box!):
+#   1. Initialize host secrets FIRST so Docker mounts a populated secrets directory
+#      (avoiding a missing `/app/var/secrets/api.token` or accidental directory-as-file bind mount):
+#        mkdir -p var/secrets
+#        python -c "import secrets,pathlib; pathlib.Path('var/secrets/api.token').write_text(secrets.token_hex(24)+'\n', encoding='utf-8')"
+#        chmod 600 var/secrets/api.token   # POSIX hosts (on native Linux with UID!=1000, chown 1000:1000 or chmod 644 for local mock drills)
+#   2. Boot default Tier-1 services (`workbench-api` + `mock-llm`) without pulling Tier-2 ES digests:
+#        docker compose up -d --build
+#   3. Smoke-test both loopback services:
+#        curl -fsS http://127.0.0.1:8000/health
+#        curl -fsS http://127.0.0.1:8080/health
+#
+# Tier-2 MacBook Pro M5 Max (Real Elasticsearch 9.5.5 arm64 `--network none` Profile):
+#   - `eval-es` and `sandbox-es` sit under `profiles: ["es"]` because the default `ES_IMAGE_REF`
+#     carries a non-pullable Tier-2 placeholder digest (`82ac14f40000...00009550`) matching `configs/env.lock.json`.
+#   - Before starting the `es` profile, pull the real image, extract its immutable RepoDigest, and export `ES_IMAGE_REF`:
+#        docker pull docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+#        export ES_IMAGE_REF="$(docker inspect --format='{{index .RepoDigests 0}}' docker.elastic.co/elasticsearch/elasticsearch:9.5.5)"
+#        docker compose --profile es up -d eval-es sandbox-es
+#   - In Tier-2 `live` mode, run `workbench-api` directly on host Python (`WORKBENCH_ADAPTER_MODE=live`)
+#     so `DockerESAdapter` invokes host `docker exec -i` against the `--network none` ES containers and
+#     `HttpLLMAdapter` calls host loopback `llama-server` on `http://127.0.0.1:8080`.
+#   - In Tier-1 Compose `WORKBENCH_ADAPTER_MODE=mock`, `workbench-api` uses in-process `MockLLMAdapter`
+#     while `mock-llm` serves loopback-bridge HTTP smoke drills (`curl http://127.0.0.1:8080/health`,
+#     `POST /tokenize`, `POST /v1/chat/completions`) and Tier-2 host-run `llama-server` contract tests.
 
 networks:
   workbench-bridge:
@@ -16,7 +32,9 @@ networks:
 
 services:
   eval-es:
-    # Tier-2 placeholder digest pending live Mac docker pull (matches configs/env.lock.json)
+    # Opt-in Tier-2 ES profile: requires exporting real pulled `ES_IMAGE_REF` (`docker inspect` digest)
+    profiles: ["es"]
+    # Non-pullable Tier-2 placeholder digest pending live Mac docker pull (matches configs/env.lock.json)
     image: "${ES_IMAGE_REF:-docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550}"
     container_name: "${EVAL_ES_CONTAINER:-eval-es}"
     network_mode: "none"
@@ -40,7 +58,9 @@ services:
     restart: unless-stopped
 
   sandbox-es:
-    # Tier-2 placeholder digest pending live Mac docker pull (matches configs/env.lock.json)
+    # Opt-in Tier-2 ES profile: requires exporting real pulled `ES_IMAGE_REF` (`docker inspect` digest)
+    profiles: ["es"]
+    # Non-pullable Tier-2 placeholder digest pending live Mac docker pull (matches configs/env.lock.json)
     image: "${ES_IMAGE_REF:-docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550}"
     container_name: "${SANDBOX_ES_CONTAINER:-sandbox-es}"
     network_mode: "none"
@@ -64,9 +84,13 @@ services:
     restart: unless-stopped
 
   mock-llm:
-    # Tier-2 note: floating python:3.11-slim tag pending @sha256 digest pin on Tier-2 Mac pull
+    # Loopback-bridge HTTP stub for smoke drills (`curl http://127.0.0.1:8080/health`) and Tier-2
+    # host-run `llama-server` wire-contract tests (emits schema-valid C4RawReply v1 JSON).
+    # Note: in `WORKBENCH_ADAPTER_MODE=mock`, `workbench-api` uses in-process `MockLLMAdapter`.
+    # Tier-2 note: floating python:3.11-slim tag pending @sha256 digest pin on Tier-2 Mac pull.
     image: "python:3.11-slim"
     container_name: "mock-llm"
+    user: "1000:1000"
     networks:
       - workbench-bridge
     mem_limit: "512m"
@@ -99,7 +123,7 @@ services:
                     txt = str(req.get("content", "")) if isinstance(req, dict) else ""
                     self._send(200, {"count": max(1, len(txt.split()))})
                 elif path == "/v1/chat/completions":
-                    msg = json.dumps({"proposal_type": "abstain", "reason": "mock_compose_llm"})
+                    msg = json.dumps({"schema_version": "1.0.0", "kind": "abstain", "abstention_reason": {"code": "out_of_scope_processor", "text": "mock compose llm"}})
                     self._send(200, {"choices": [{"message": {"role": "assistant", "content": msg}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 16, "completion_tokens": 12, "total_tokens": 28}, "timings": {"prompt_ms": 5.0, "predicted_ms": 5.0, "predicted_per_second": 2400.0}})
                 else:
                     self._send(404, {"error": "not_found"})
@@ -123,16 +147,19 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      # Mount local host secrets read-only so /app/var/secrets/api.token is present for /v1/* auth
+      # Mount local host secrets directory read-only so /app/var/secrets/api.token is present for /v1/* auth
+      # (Create `var/secrets/api.token` BEFORE running `docker compose up` — see Quick-Start above!)
       - "./var/secrets:/app/var/secrets:ro"
     environment:
+      # In WORKBENCH_ADAPTER_MODE=mock, workbench-api uses in-process MockLLMAdapter/MockESAdapter;
+      # mock-llm runs alongside for loopback-bridge HTTP smoke drills & llama-server contract tests.
       WORKBENCH_ADAPTER_MODE: "${WORKBENCH_ADAPTER_MODE:-mock}"
       # Container listens on internal bridge interface; host port stays strictly 127.0.0.1:8000
       API_HOST: "0.0.0.0"
       WORKBENCH_BIND_HOST: "127.0.0.1"
       WORKBENCH_BIND_PORT: "8000"
       WORKBENCH_API_TOKEN_FILE: "/app/var/secrets/api.token"
-      # Shared compose bridge DNS so workbench-api reaches mock-llm cleanly
+      # Shared compose bridge DNS so container-level HTTP smoke probes reach mock-llm cleanly
       LLM_BASE_URL: "${LLM_BASE_URL:-http://mock-llm:8080}"
       LLM_API_KEY_FILE: "/app/var/secrets/llm.key"
       LLM_MODEL_PROFILE: "${LLM_MODEL_PROFILE:-qwen38_27b}"
@@ -143,10 +170,6 @@ services:
     depends_on:
       mock-llm:
         condition: service_healthy
-      eval-es:
-        condition: service_started
-      sandbox-es:
-        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 15s

@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import ipaddress
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -23,6 +24,8 @@ from typing import Any
 import yaml
 
 from parser_repair import RSIGMA_SCHEMA_VERSION
+
+logger = logging.getLogger(__name__)
 
 _COND_WORD_RE = re.compile(r"[A-Za-z0-9_*?-]+")
 _SUPPORTED_MODIFIERS: frozenset[str] = frozenset(
@@ -427,12 +430,14 @@ class RSigmaRunner:
             proc = subprocess.run(  # noqa: S603
                 [
                     resolved_bin,
+                    "engine",
                     "eval",
                     "-r",
                     str(rules_path),
-                    "-f",
-                    "json",
-                    str(tmp_path),
+                    "--output-format",
+                    "ndjson",
+                    "-e",
+                    f"@{tmp_path}",
                 ],
                 capture_output=True,
                 text=True,
@@ -441,6 +446,7 @@ class RSigmaRunner:
                 check=False,
             )
             if proc.returncode != 0:
+                logger.warning("Live rsigma CLI exited with rc=%d", proc.returncode)
                 raise RuntimeError(f"rsigma exited with rc={proc.returncode}")
             for line in proc.stdout.splitlines():
                 stripped = line.strip()
@@ -449,8 +455,22 @@ class RSigmaRunner:
                 rec = json.loads(stripped)
                 if not isinstance(rec, dict):
                     continue
-                eid = str(rec.get("_workbench_event_id") or rec.get("event_id") or "")
-                rule_id = str(rec.get("rule_id") or rec.get("id") or "")
+                header = rec.get("header")
+                event_obj = rec.get("event")
+                if isinstance(header, dict) or isinstance(event_obj, dict):
+                    rule_id = str(
+                        (header.get("rule_id") or header.get("id") or "")
+                        if isinstance(header, dict)
+                        else (rec.get("rule_id") or rec.get("id") or "")
+                    )
+                    eid = str(
+                        (event_obj.get("_workbench_event_id") or event_obj.get("event_id") or "")
+                        if isinstance(event_obj, dict)
+                        else (rec.get("_workbench_event_id") or rec.get("event_id") or "")
+                    )
+                else:
+                    eid = str(rec.get("_workbench_event_id") or rec.get("event_id") or "")
+                    rule_id = str(rec.get("rule_id") or rec.get("id") or "")
                 if eid in hits_by_event and rule_id:
                     hits_by_event[eid].add(rule_id)
             return hits_by_event
@@ -486,7 +506,8 @@ class RSigmaRunner:
             try:
                 exp_hits = self._run_live_rsigma(resolved_bin, rules_path, expected_events)
                 act_hits = self._run_live_rsigma(resolved_bin, rules_path, actual_events)
-            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                logger.error("Live rsigma evaluation failed closed: %s", type(exc).__name__)
                 return SigmaEvalResult(
                     rsigma_version=RSIGMA_SCHEMA_VERSION,
                     is_mock=False,

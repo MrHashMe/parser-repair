@@ -226,6 +226,7 @@ def test_rsigma_live_cli_dispatch_mocked(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr("shutil.which", lambda _: "/usr/local/bin/rsigma")
 
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        # Verify fallback parsing when flat JSON lines are emitted
         out = json.dumps({"_workbench_event_id": e1, "rule_id": "asa-001-tcp-conn-built"}) + "\n"
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
@@ -240,6 +241,107 @@ def test_rsigma_live_cli_dispatch_mocked(monkeypatch: pytest.MonkeyPatch) -> Non
     assert res.rules_evaluated == 15
     assert res.lost_alerts == 0
     assert res.added_alerts == 0
+    assert res.vacuous is False
+
+
+def test_rsigma_023_live_cli_contract_nested_ndjson(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Contract fixture verifying exact rsigma 0.23.0 CLI args and nested NDJSON parsing."""
+    runner = RSigmaRunner(rsigma_bin="rsigma")
+    e1 = _eid("rsigma023-ev1")
+    e2 = _eid("rsigma023-ev2")
+
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/local/bin/rsigma")
+
+    captured_cmds: list[list[str]] = []
+    captured_events_batches: list[list[dict[str, Any]]] = []
+    call_idx = {"n": 0}
+
+    def fake_rsigma_023(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured_cmds.append(list(cmd))
+        # Assert exact rsigma 0.23.0 CLI wire syntax:
+        # [bin, "engine", "eval", "-r", <rules_path>, "--output-format", "ndjson", "-e", "@<tmp_jsonl>"]
+        assert cmd[:7] == [
+            "/usr/local/bin/rsigma",
+            "engine",
+            "eval",
+            "-r",
+            str(SIGMA_RULES_PATH),
+            "--output-format",
+            "ndjson",
+        ]
+        assert cmd[7] == "-e"
+        assert cmd[8].startswith("@")
+        event_file = Path(cmd[8][1:])
+        assert event_file.is_file()
+        loaded = [
+            json.loads(line)
+            for line in event_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        captured_events_batches.append(loaded)
+
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            # Expected batch: e1 triggers asa-001-tcp-conn-built
+            ndjson = (
+                json.dumps(
+                    {
+                        "header": {
+                            "rule_id": "asa-001-tcp-conn-built",
+                            "title": "Cisco ASA TCP Connection Built",
+                            "level": "low",
+                        },
+                        "event": {
+                            "_workbench_event_id": e1,
+                            "event": {"code": "302013"},
+                            "network": {"transport": "tcp"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+        else:
+            # Actual batch: e1 misses asa-001 (lost_alert=1), e2 triggers asa-015 (added_alert=1)
+            ndjson = (
+                json.dumps(
+                    {
+                        "header": {
+                            "rule_id": "asa-015-fortinet-transfer-deny",
+                            "title": "Fortinet Transfer Deny",
+                            "level": "medium",
+                        },
+                        "event": {
+                            "_workbench_event_id": e2,
+                            "event": {"module": "fortinet", "action": "deny"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+        return subprocess.CompletedProcess(cmd, 0, ndjson, "")
+
+    monkeypatch.setattr("subprocess.run", fake_rsigma_023)
+
+    res = runner.evaluate(
+        rules_path=SIGMA_RULES_PATH,
+        expected_events=[
+            (e1, {"event": {"code": "302013"}, "network": {"transport": "tcp"}}),
+            (e2, {"event": {"code": "999999"}}),
+        ],
+        actual_events=[
+            (e1, {"event": {"code": "302013"}}),
+            (e2, {"event": {"module": "fortinet", "action": "deny"}}),
+        ],
+    )
+    assert len(captured_cmds) == 2
+    assert len(captured_events_batches) == 2
+    assert [ev["_workbench_event_id"] for ev in captured_events_batches[0]] == [e1, e2]
+    assert res.is_mock is False
+    assert res.rsigma_version == "0.23.0"
+    assert res.rules_evaluated == 15
+    assert res.lost_alerts == 1
+    assert res.added_alerts == 1
+    assert res.engine_errors == 0
     assert res.vacuous is False
 
 

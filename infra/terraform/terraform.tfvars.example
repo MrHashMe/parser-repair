@@ -1,17 +1,23 @@
 # Example Terraform variables for local zero-egress sandbox provisioning (MAAI-7102-002).
 # Copy to terraform.tfvars for local customization; never commit host-specific overrides.
-
-# Pinned multi-arch Elasticsearch 9.5.5 digest (synchronized with configs/env.lock.json)
+#
+# WARNING — DO NOT RUN `terraform apply` WITH THE PLACEHOLDER DIGEST BELOW!
+# The default digest below contains an all-zero placeholder (`000000000000`) synchronized
+# with `configs/env.lock.json` for offline static validation ONLY and will fail to pull
+# (`manifest unknown`). Before `terraform apply`, pull Elasticsearch 9.5.5 and paste the
+# real immutable RepoDigest from `docker inspect`:
+#   docker pull docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+#   docker inspect --format='{{index .RepoDigests 0}}' docker.elastic.co/elasticsearch/elasticsearch:9.5.5
 es_image_ref = "docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550"
 
 # Hard per-container memory limit (--memory 3g)
 es_memory_mb = 3072
 es_java_opts = "-Xms1536m -Xmx1536m"
 
-# Ephemeral tmpfs /run/cm4 mode (decimal 448 == octal 0700)
+# Ephemeral tmpfs /run/cm4 mode (decimal 448 == octal 0700; bound via var.tmpfs_mode in main.tf)
 tmpfs_mode       = 448
 tmpfs_size_bytes = 16777216
 
-# Enable optional loopback Tier-1 mock-llm container on 127.0.0.1:8080
+# Enable optional loopback Tier-1 mock-llm container on 127.0.0.1:8080 (non-root user 1000:1000)
 enable_mock_llm = false
 mock_llm_port   = 8080

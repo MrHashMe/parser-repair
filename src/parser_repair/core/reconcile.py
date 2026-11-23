@@ -8,6 +8,8 @@ Detects out-of-band pipeline edits (`unapproved_write`) and active revoked appro
 from __future__ import annotations
 
 import json
+import logging
+import re
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +27,9 @@ from parser_repair.core.schemas import (
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+
 
 def _load_env_sha256(config: WorkbenchConfig) -> str:
     if config.env_lock_path.is_file():
@@ -32,10 +37,13 @@ def _load_env_sha256(config: WorkbenchConfig) -> str:
             data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
                     return val
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug(
+                "Could not read env.lock.json (%s); falling back to zero digest",
+                exc.__class__.__name__,
+            )
     return ZERO_SHA256_PREFIXED
 
 
@@ -60,6 +68,7 @@ def _raise_reconcile_alarm(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    logger.error("Reconcile raising refuse_run alarm reason=%s", reason_code.value)
     env_sha = _load_env_sha256(config)
     with db.write_tx() as conn:
         outbox.append_in_tx(
@@ -130,13 +139,23 @@ def check_stream(
                     rconn.execute("ROLLBACK")
 
         if latest_any is not None and latest_any_revoked:
+            logger.warning(
+                "Reconcile detected revoked active approval stream=%s approval=%s",
+                stream,
+                latest_any.approval_sha256,
+            )
             live_sha: str | None = None
             try:
                 live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
                 live_sha = sha256_prefixed(
                     canonical_json_bytes(strip_es_pipeline_timestamps(live_body))
                 )
-            except WorkbenchError:
+            except WorkbenchError as exc:
+                logger.warning(
+                    "Reconcile could not fetch live pipeline for revoked stream=%s reason=%s",
+                    stream,
+                    exc.reason_code.value,
+                )
                 live_sha = None
             if raise_alarm_on_mismatch:
                 _raise_reconcile_alarm(
@@ -160,6 +179,10 @@ def check_stream(
         live_sha = sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(live_body)))
 
         if latest_unrevoked is None:
+            logger.warning(
+                "Reconcile detected live pipeline without approved activation stream=%s",
+                stream,
+            )
             if raise_alarm_on_mismatch:
                 _raise_reconcile_alarm(
                     reason_code=ReasonCode.UNAPPROVED_WRITE,
@@ -179,6 +202,12 @@ def check_stream(
             )
 
         if live_sha != latest_unrevoked.parser_sha256:
+            logger.warning(
+                "Reconcile detected out-of-band pipeline mutation stream=%s expected=%s live=%s",
+                stream,
+                latest_unrevoked.parser_sha256,
+                live_sha,
+            )
             if raise_alarm_on_mismatch:
                 _raise_reconcile_alarm(
                     reason_code=ReasonCode.UNAPPROVED_WRITE,
@@ -225,14 +254,21 @@ def collect_case_cas_digests(cases_dir: Path | None) -> tuple[set[str], list[str
         ):
             continue
         if case_file.is_symlink():
+            logger.warning("Skipping symlink case file: %s", case_file.name)
             errors.append(f"case_symlink:{case_file.name}")
             continue
         try:
             doc = json.loads(case_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            logger.warning(
+                "Corrupt case JSON file %s (%s)",
+                case_file.name,
+                exc.__class__.__name__,
+            )
             errors.append(f"corrupt_case_json:{case_file.name}")
             continue
         if not isinstance(doc, dict):
+            logger.warning("Invalid case schema (non-object) in %s", case_file.name)
             errors.append(f"invalid_case_schema:{case_file.name}")
             continue
         for key in ("base_sha256", "oracle_sha256", "incident_sha256"):

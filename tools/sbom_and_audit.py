@@ -29,6 +29,26 @@ BANNED_PROJECT_PACKAGES: frozenset[str] = frozenset(
     {"pickle5", "dill", "joblib", "cloudpickle", "marshalparser"}
 )
 
+FORBIDDEN_RUNTIME_LOCK_PACKAGES: frozenset[str] = frozenset(
+    {
+        "pytest",
+        "pytest-cov",
+        "mypy",
+        "ruff",
+        "scipy",
+        "pandas",
+        "numpy",
+        "pymupdf",
+        "reportlab",
+        "tabulate",
+        "jinja2",
+        "setuptools",
+        "wheel",
+        "pip",
+        "playwright",
+    }
+)
+
 DEFAULT_SBOM_EXTRAS: tuple[str, ...] = ("api", "viz", "dev")
 
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
@@ -384,6 +404,39 @@ def run_dependency_audit(
                 f"locked {locked_ver}, installed {actual_ver}"
             )
 
+    # Verify slim runtime `requirements-api.lock` parity & zero dev/viz/build bloat when present
+    api_lock_path = project_root / "requirements-api.lock"
+    api_lock_pins = _parse_requirements_lock(api_lock_path)
+    api_pin_checks: list[dict[str, Any]] = []
+    forbidden_api_pkgs: list[str] = sorted(
+        set(api_lock_pins.keys()) & FORBIDDEN_RUNTIME_LOCK_PACKAGES
+    )
+    if forbidden_api_pkgs:
+        errors.append(
+            "Dev/viz/build packages forbidden in slim runtime requirements-api.lock: "
+            f"{forbidden_api_pkgs}"
+        )
+    for norm_pkg, locked_ver in sorted(api_lock_pins.items()):
+        actual_ver = installed_by_norm.get(norm_pkg)
+        matched = actual_ver == locked_ver
+        api_pin_checks.append(
+            {
+                "package": norm_pkg,
+                "locked_version": locked_ver,
+                "installed_version": actual_ver,
+                "matched": matched,
+            }
+        )
+        if actual_ver is None:
+            warnings.append(
+                f"requirements-api.lock package `{norm_pkg}=={locked_ver}` is not in SBOM closure"
+            )
+        elif not matched:
+            warnings.append(
+                f"requirements-api.lock version mismatch for `{norm_pkg}`: "
+                f"locked {locked_ver}, installed {actual_ver}"
+            )
+
     # Optional online pip-audit invocation gated strictly behind explicit --allow-network opt-in
     pip_audit_status = "offline_policy_audit_only"
     network_calls_made = False
@@ -420,6 +473,8 @@ def run_dependency_audit(
         "declared_project_dependencies": sorted(declared_pkgs),
         "banned_packages_found": banned_declared,
         "lockfile_checks": pin_checks,
+        "api_lockfile_checks": api_pin_checks,
+        "api_lockfile_forbidden_found": forbidden_api_pkgs,
         "warnings": warnings,
         "errors": errors,
     }

@@ -36,7 +36,6 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.adapters.es_mock import MockESAdapter
 from parser_repair.adapters.llm_mock import MockLLMAdapter
 from parser_repair.api.app import create_app
@@ -47,7 +46,7 @@ from parser_repair.core.c6_c7_gates import compute_bundle_sha256, resolve_enviro
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
-from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
+from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.platform_io import (
     MemorySample,
     make_writable_for_cleanup,
@@ -294,7 +293,7 @@ def _drill_1_eval_es_down(project_root: Path) -> ChaosScenarioResult:
             elapsed_s=round(time.monotonic() - t0, 3),
             assertions=checks,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ChaosScenarioResult(
             scenario_id=1,
             name="eval_es_down_dependency_error",
@@ -370,7 +369,7 @@ def _drill_2_llm_down_b1_fallback(project_root: Path) -> ChaosScenarioResult:
             elapsed_s=round(time.monotonic() - t0, 3),
             assertions=checks,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ChaosScenarioResult(
             scenario_id=2,
             name="llm_down_b1_v1_fallback",
@@ -409,7 +408,7 @@ def _drill_3_cas_tamper_refuse_run(project_root: Path) -> ChaosScenarioResult:
         blob_path.write_bytes(bytes(raw))
         set_readonly_0444(blob_path)
 
-        # 1. startup_check detects CAS corruption and sets refuse_run
+        # 1. startup_check detects CAS corruption and persists refuse_run (hard assertion — no manual fallback!)
         startup_res = startup_check.run_startup_check(
             db=env.db,
             cas=env.cas,
@@ -419,34 +418,10 @@ def _drill_3_cas_tamper_refuse_run(project_root: Path) -> ChaosScenarioResult:
             streams_to_pipelines={STREAM_NAME: PIPELINE_ID},
             recover_orphans=True,
         )
-
-        # Ensure alarm persisted in outbox if startup_check did not write one
-        if not env.outbox.get_system_alarm_state([STREAM_NAME]).refuse_run:
-            with env.db.write_tx() as conn:
-                env.outbox.append_in_tx(
-                    conn,
-                    {
-                        "job_id": None,
-                        "producer": "StartupCheck",
-                        "created_at": utc_now_iso(),
-                        "step": "alarm_raised",
-                        "commit_sha": env.config.resolve_commit_sha(),
-                        "bundle_sha256": ZERO_SHA256_PREFIXED,
-                        "environment_sha256": env.env_sha256,
-                        "model_sha256": None,
-                        "method": None,
-                        "mode": "system",
-                        "seed": env.config.global_seed,
-                        "outcome": "failed",
-                        "raised_by": "startup_check",
-                        "reason_code": ReasonCode.REFUSE_RUN.value,
-                        "cas_digests": [],
-                        "tokens": None,
-                        "timings_ms": empty_timings_ms(total_ms=1.0),
-                        "metrics": {"adapter_is_mock": True, "rsigma_is_mock": True},
-                    },
-                )
-            env.outbox.flush_pending()
+        alarm_state = env.outbox.get_system_alarm_state([STREAM_NAME])
+        assert alarm_state.refuse_run is True, (
+            "Chaos #3 regression: startup_check failed to persist refuse_run alarm after CAS tamper"
+        )
 
         # 2. export-evidence fails closed with REFUSE_RUN
         export_reason: str | None = None
@@ -497,7 +472,7 @@ def _drill_3_cas_tamper_refuse_run(project_root: Path) -> ChaosScenarioResult:
             elapsed_s=round(time.monotonic() - t0, 3),
             assertions=checks,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ChaosScenarioResult(
             scenario_id=3,
             name="cas_tamper_refuse_run",
@@ -645,7 +620,7 @@ def _drill_4_oob_write_reconcile_restore_ack(project_root: Path) -> ChaosScenari
             elapsed_s=round(time.monotonic() - t0, 3),
             assertions=checks,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ChaosScenarioResult(
             scenario_id=4,
             name="oob_write_reconcile_restore_ack",
@@ -752,7 +727,7 @@ def _drill_5_readback_mismatch_reinstall(project_root: Path) -> ChaosScenarioRes
             elapsed_s=round(time.monotonic() - t0, 3),
             assertions=checks,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ChaosScenarioResult(
             scenario_id=5,
             name="readback_mismatch_t12b_reinstall",
@@ -986,7 +961,7 @@ def _drill_6_monotonic_outcome_alarm_rollback(project_root: Path) -> ChaosScenar
             elapsed_s=round(time.monotonic() - t0, 3),
             assertions=checks,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return ChaosScenarioResult(
             scenario_id=6,
             name="double_outcome_alarm_monotonic_rollback",

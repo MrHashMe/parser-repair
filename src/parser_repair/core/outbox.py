@@ -13,6 +13,8 @@ Enforces:
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,8 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _TIMING_KEYS: tuple[str, ...] = (
     "c2_ms",
@@ -101,16 +105,42 @@ def _split_complete_lf_lines(raw: bytes) -> tuple[list[tuple[bytes, int]], bytes
 
 
 def _read_last_jsonl_seq(records_path: Path) -> int:
-    """Read the last complete JSONL record's `seq` in binary mode (0 if absent/empty)."""
+    """Read the last complete JSONL record's `seq` via O(1) EOF tail seek (0 if absent/empty)."""
     if not records_path.is_file():
         return 0
-    raw = records_path.read_bytes()
-    if not raw:
+    file_size = records_path.stat().st_size
+    if file_size == 0:
         return 0
-    complete_lines, _ = _split_complete_lf_lines(raw)
-    if not complete_lines:
-        return 0
-    last_line_bytes = complete_lines[-1][0]
+
+    chunk_size = 8192
+    with records_path.open("rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        ends_with_lf = fh.read(1) == b"\n"
+        if ends_with_lf:
+            end_pos = file_size - 1
+            if end_pos == 0:
+                return 0
+            pos = end_pos
+            buf = bytearray()
+            while pos > 0:
+                step = min(chunk_size, pos)
+                pos -= step
+                fh.seek(pos, os.SEEK_SET)
+                chunk = fh.read(step)
+                nl = chunk.rfind(b"\n")
+                if nl != -1:
+                    last_line_bytes = bytes(chunk[nl + 1 :]) + bytes(buf)
+                    break
+                buf[0:0] = chunk
+            else:
+                last_line_bytes = bytes(buf)
+        else:
+            fh.seek(0, os.SEEK_SET)
+            complete_lines, _ = _split_complete_lf_lines(fh.read())
+            if not complete_lines:
+                return 0
+            last_line_bytes = complete_lines[-1][0]
+
     try:
         parsed = json.loads(last_line_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -217,7 +247,7 @@ class OutboxWriter:
             return
 
         with self.records_path.open("rb") as fh:
-            fh.seek(-1, 2)
+            fh.seek(-1, os.SEEK_END)
             last_byte = fh.read(1)
         if last_byte == b"\n":
             return
@@ -268,6 +298,10 @@ class OutboxWriter:
             else:
                 break
 
+        logger.warning(
+            "Truncating %d trailing non-LF bytes from outbox ledger during flush recovery",
+            file_size - valid_offset,
+        )
         with self.records_path.open("r+b") as fh:
             fh.truncate(valid_offset)
             fh.flush()
@@ -380,6 +414,7 @@ class OutboxWriter:
                 errors.append("chain_head_sha256_mismatch")
 
             if errors:
+                logger.error("Outbox SQLite chain verification failed (%d error(s))", len(errors))
                 return OutboxVerifyResult(
                     ok=False,
                     head_seq=head_seq,
@@ -470,6 +505,11 @@ class OutboxWriter:
 
             truncated_bytes = len(raw_file) - valid_offset
             if truncated_bytes > 0:
+                logger.warning(
+                    "Outbox recovery truncating %d torn trailing bytes at offset %d",
+                    truncated_bytes,
+                    valid_offset,
+                )
                 with self.records_path.open("r+b") as fh:
                     fh.truncate(valid_offset)
                     fh.flush()
@@ -494,34 +534,34 @@ class OutboxWriter:
 
     def get_system_alarm_state(self, streams: list[str] | None = None) -> AlarmState:
         """Compute deterministic `AlarmState` from immutable `record_outbox` and `revocations`."""
-        records = self.iter_records()
-        last_ack_seq = 0
-        last_backup_failed_seq = 0
-        last_backup_ok_seq = 0
-        alarm_records: list[dict[str, Any]] = []
-
-        for rec in records:
-            seq = int(rec["seq"])
-            step = rec.get("step")
-            if step == "alarm_acked":
-                last_ack_seq = seq
-            elif step == "alarm_raised":
-                alarm_records.append(rec)
-            elif step == "backup_failed":
-                last_backup_failed_seq = seq
-            elif step == "backup_ok":
-                last_backup_ok_seq = seq
-
-        open_alarms = [rec for rec in alarm_records if int(rec["seq"]) > last_ack_seq]
-        backup_failed_open = last_backup_failed_seq > last_backup_ok_seq
-
-        target_streams = (
-            sorted(set(streams))
-            if streams is not None
-            else self.db.list_active_streams()
-        )
-        revoked_active_streams: list[str] = []
         with self.db.read_conn() as rconn:
+            records = self.db.query_alarm_outbox_rows(conn=rconn)
+            last_ack_seq = 0
+            last_backup_failed_seq = 0
+            last_backup_ok_seq = 0
+            alarm_records: list[dict[str, Any]] = []
+
+            for rec in records:
+                seq = int(rec["seq"])
+                step = rec.get("step")
+                if step == "alarm_acked":
+                    last_ack_seq = seq
+                elif step == "alarm_raised":
+                    alarm_records.append(rec)
+                elif step == "backup_failed":
+                    last_backup_failed_seq = seq
+                elif step == "backup_ok":
+                    last_backup_ok_seq = seq
+
+            open_alarms = [rec for rec in alarm_records if int(rec["seq"]) > last_ack_seq]
+            backup_failed_open = last_backup_failed_seq > last_backup_ok_seq
+
+            target_streams = (
+                sorted(set(streams))
+                if streams is not None
+                else self.db.list_active_streams(conn=rconn)
+            )
+            revoked_active_streams: list[str] = []
             for stream_name in target_streams:
                 latest = self.db.get_latest_active_activation(
                     stream_name,
@@ -547,9 +587,7 @@ class OutboxWriter:
         """Load verified `DeletionRecord v1` tombstones referenced by `record_outbox`."""
         cas_digests: set[str] = set()
         posix_paths: set[str] = set()
-        for rec in self.iter_records():
-            if rec.get("step") != "deletion_tombstone":
-                continue
+        for rec in self.db.query_tombstone_outbox_rows():
             for digest in rec.get("cas_digests", []):
                 if not isinstance(digest, str):
                     raise WorkbenchError(

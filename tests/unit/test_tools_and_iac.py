@@ -21,6 +21,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from parser_repair.core.schemas import SchemaRegistry
 from scripts.make_figures import MOCK_WATERMARK, generate_all_figures_and_tables
 from tools.ast_check import check_architecture
 from tools.lints import check_mermaid_html_tokens, run_all_lints
@@ -30,6 +31,7 @@ from tools.sbom_and_audit import (
     resolve_transitive_closure,
     run_dependency_audit,
 )
+from tools.tasks import sanitize_test_xml_artifacts
 from tools.validate_iac import (
     audit_compose,
     audit_dockerfile,
@@ -38,6 +40,8 @@ from tools.validate_iac import (
 )
 from tools.verify_submission import (
     build_and_verify_zip,
+    check_implementation_report_pdf,
+    check_xml_host_metadata,
     verify_archive_manifest,
     verify_submission,
 )
@@ -343,6 +347,7 @@ def test_gitignore_ignores_runtime_state_and_allows_artifacts(project_root: Path
     for required_ignore in ("var/", ".env", "*.sqlite*", ".coverage"):
         assert required_ignore in gi_lines
     assert "!artifacts/" in gi_lines
+    assert "!artifacts/coverage.xml" in gi_lines
     assert "artifacts/" not in gi_lines
 
 
@@ -1200,24 +1205,38 @@ def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
     project_root: Path,
     tmp_path: Path,
 ) -> None:
-    """Verify Dockerfile runtime ENV + wheel/README build, compose mock-llm POST, CI lockfile, and tasks.all demo."""
-    # 1. Dockerfile runtime env, README copy, and pinned wheel before requirements.lock
+    """Verify slim Dockerfile build, compose profiles/mock-llm C4RawReply v1, CI lockfile, and tasks.all demo."""
+    # 1. Dockerfile runtime env, README copy, slim requirements-api.lock, and build-only setuptools stripped
     dkr = (project_root / "Dockerfile").read_text(encoding="utf-8")
-    assert "WORKBENCH_PROJECT_ROOT=/app" in dkr
-    assert "WORKBENCH_VAR_DIR=/app/var" in dkr
-    assert "README.md" in dkr
-    assert re.search(r"wheel==[0-9]+\.[0-9]+\.[0-9]+", dkr)
+    dkr_code = "\n".join(ln for ln in dkr.splitlines() if not ln.lstrip().startswith("#"))
+    assert "WORKBENCH_PROJECT_ROOT=/app" in dkr_code
+    assert "WORKBENCH_VAR_DIR=/app/var" in dkr_code
+    assert "README.md" in dkr_code
+    assert re.search(r"wheel==[0-9]+\.[0-9]+\.[0-9]+", dkr_code)
+    assert re.search(r"setuptools==[0-9]+\.[0-9]+\.[0-9]+", dkr_code)
+    assert "-r requirements-api.lock" in dkr_code
+    assert "pip uninstall -y setuptools wheel pip" in dkr_code
     assert (
-        dkr.index("wheel==")
-        < dkr.index("-r requirements.lock")
-        < dkr.index("--no-build-isolation --no-deps .")
+        dkr_code.index("wheel==")
+        < dkr_code.index("-r requirements-api.lock")
+        < dkr_code.index("--no-build-isolation --no-deps .")
+        < dkr_code.index("pip uninstall -y setuptools wheel pip")
+        < dkr_code.index("FROM python:3.11-slim AS runtime")
     )
 
-    # 2. Compose ES healthchecks accept 200 or 401 (xpack.security.enabled=true) and mock-llm handles POST
+    # 2. Compose ES services use profiles: ["es"] + network_mode: none; workbench-api doesn't block on ES;
+    #    mock-llm runs non-root and emits schema-valid C4RawReply v1 JSON.
     cmp = yaml.safe_load((project_root / "compose.yaml").read_text(encoding="utf-8"))
     for es_svc in ("eval-es", "sandbox-es"):
-        hc_cmd = " ".join(str(x) for x in cmp["services"][es_svc]["healthcheck"]["test"])
+        svc_cfg = cmp["services"][es_svc]
+        assert svc_cfg.get("profiles") == ["es"]
+        assert svc_cfg.get("network_mode") == "none"
+        hc_cmd = " ".join(str(x) for x in svc_cfg["healthcheck"]["test"])
         assert "401" in hc_cmd and "200" in hc_cmd
+
+    api_deps = cmp["services"]["workbench-api"].get("depends_on", {})
+    assert "eval-es" not in api_deps and "sandbox-es" not in api_deps
+    assert cmp["services"]["mock-llm"].get("user") == "1000:1000"
 
     mock_script: str = cmp["services"]["mock-llm"]["command"][2]
     assert "def do_POST" in mock_script
@@ -1232,6 +1251,7 @@ def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
+    schemas = SchemaRegistry(project_root / "docs" / "specs")
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), mod.H)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -1261,6 +1281,9 @@ def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
         assert r_c.status == 200
         assert isinstance(chat_json["choices"], list) and len(chat_json["choices"]) == 1
         assert "usage" in chat_json and "timings" in chat_json
+        reply_obj = json.loads(chat_json["choices"][0]["message"]["content"])
+        schemas.validate("c4_raw_reply.v1", reply_obj)
+        assert reply_obj["kind"] == "abstain"
 
         conn.request("POST", "/unknown", body=b"{}", headers={"Content-Type": "application/json"})
         r_u = conn.getresponse()
@@ -1271,8 +1294,9 @@ def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
         srv.shutdown()
         srv.server_close()
 
-    # 3. CI installs -r requirements.lock before --no-deps -e .
+    # 3. CI installs pinned setuptools + -r requirements.lock before --no-deps -e .
     ci_txt = (project_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert re.search(r"setuptools==[0-9]+\.[0-9]+\.[0-9]+", ci_txt)
     assert "-r requirements.lock" in ci_txt
     assert "--no-deps -e ." in ci_txt
     assert ci_txt.index("-r requirements.lock") < ci_txt.index("--no-deps -e .")
@@ -1285,3 +1309,229 @@ def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
     all_src = inspect.getsource(tasks_mod.target_all)
     assert "target_demo" in all_src
     assert all_src.index("target_demo") < all_src.index("target_verify")
+
+
+def test_slim_runtime_lockfile_and_dockerfile_lockfile_policy(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify requirements-api.lock excludes dev/viz/build bloat and Dockerfile audit accepts both lockfiles."""
+    api_lock = (project_root / "requirements-api.lock").read_text(encoding="utf-8")
+    for req_pkg in ("PyYAML==", "jsonschema==", "fastapi==", "uvicorn==", "pydantic==", "httpx=="):
+        assert req_pkg in api_lock
+    for banned_pkg in (
+        "pytest",
+        "mypy",
+        "ruff",
+        "scipy",
+        "pandas",
+        "PyMuPDF",
+        "reportlab",
+        "setuptools",
+    ):
+        assert not re.search(rf"(?im)^\s*{re.escape(banned_pkg)}\s*==", api_lock)
+
+    ok_live, errs_live, meta_live = audit_dockerfile(project_root / "Dockerfile")
+    assert ok_live is True, f"Live Dockerfile failed: {errs_live}"
+    assert meta_live["lockfiles_used"] == ["requirements-api.lock"]
+
+    # Also accepts legacy -r requirements.lock while rejecting arbitrary lockfiles
+    base_dkr = (project_root / "Dockerfile").read_text(encoding="utf-8")
+    alt_dkr = tmp_path / "Dockerfile.full"
+    alt_dkr.write_text(base_dkr.replace("requirements-api.lock", "requirements.lock"), encoding="utf-8")
+    ok_alt, errs_alt, meta_alt = audit_dockerfile(alt_dkr)
+    assert ok_alt is True, f"requirements.lock Dockerfile failed: {errs_alt}"
+    assert meta_alt["lockfiles_used"] == ["requirements.lock"]
+
+    bad_dkr = tmp_path / "Dockerfile.badlock"
+    bad_dkr.write_text(base_dkr.replace("requirements-api.lock", "requirements-evil.txt"), encoding="utf-8")
+    ok_bad, errs_bad, _ = audit_dockerfile(bad_dkr)
+    assert ok_bad is False
+    assert any("requirements-api.lock" in e for e in errs_bad)
+
+    # sbom_and_audit rejects dev/build packages leaked into requirements-api.lock
+    sbom = generate_cyclonedx_sbom(project_root)
+    fake_repo = tmp_path / "repo_bloat"
+    fake_repo.mkdir()
+    shutil.copy2(project_root / "pyproject.toml", fake_repo / "pyproject.toml")
+    shutil.copy2(project_root / "requirements.lock", fake_repo / "requirements.lock")
+    (fake_repo / "requirements-api.lock").write_text(
+        api_lock + "\npytest==9.0.2\nsetuptools==84.0.0\n",
+        encoding="utf-8",
+    )
+    bloat_audit = run_dependency_audit(fake_repo, sbom)
+    assert bloat_audit["ok"] is False
+    assert set(bloat_audit["api_lockfile_forbidden_found"]) == {"pytest", "setuptools"}
+
+
+def test_compose_mock_llm_non_root_and_terraform_tmpfs_mode_var_checks(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Catch root/schema-invalid mock-llm in compose.yaml and dead var.tmpfs_mode in main.tf."""
+    base_cmp = yaml.safe_load((project_root / "compose.yaml").read_text(encoding="utf-8"))
+
+    # 1. Missing user on mock-llm fails audit_compose
+    no_user = json.loads(json.dumps(base_cmp))
+    no_user["services"]["mock-llm"].pop("user", None)
+    p_no_user = tmp_path / "compose_no_user.yaml"
+    p_no_user.write_text(yaml.safe_dump(no_user), encoding="utf-8")
+    ok_nu, errs_nu, _ = audit_compose(p_no_user)
+    assert ok_nu is False
+    assert any("mock-llm" in e and "non-root" in e for e in errs_nu)
+
+    # 2. Root user + legacy proposal_type payload on mock-llm fails audit_compose
+    bad_mock = json.loads(json.dumps(base_cmp))
+    bad_mock["services"]["mock-llm"]["user"] = "0:0"
+    bad_mock["services"]["mock-llm"]["command"][2] = bad_mock["services"]["mock-llm"]["command"][
+        2
+    ].replace(
+        '"schema_version": "1.0.0", "kind": "abstain", "abstention_reason": {"code": "out_of_scope_processor", "text": "mock compose llm"}',
+        '"proposal_type": "abstain", "reason": "legacy"',
+    )
+    p_bad_mock = tmp_path / "compose_bad_mock.yaml"
+    p_bad_mock.write_text(yaml.safe_dump(bad_mock), encoding="utf-8")
+    ok_bm, errs_bm, _ = audit_compose(p_bad_mock)
+    assert ok_bm is False
+    assert any("mock-llm" in e and "non-root" in e for e in errs_bm)
+    assert any("C4RawReply v1" in e for e in errs_bm)
+
+    # 3. Live Terraform binds var.tmpfs_mode and emits schema-valid C4RawReply v1
+    ok_tf, errs_tf, meta_tf = audit_terraform(project_root / "infra" / "terraform")
+    assert ok_tf is True, f"Live Terraform failed: {errs_tf}"
+    assert meta_tf["tmpfs_mode_bound_to_var"] is True
+
+    main_tf_txt = (project_root / "infra" / "terraform" / "main.tf").read_text(encoding="utf-8")
+    payload_match = re.search(r"msg = json\.dumps\((\{[^\n]+\})\)", main_tf_txt)
+    assert payload_match is not None
+    tf_reply_obj = json.loads(payload_match.group(1))
+    SchemaRegistry(project_root / "docs" / "specs").validate("c4_raw_reply.v1", tf_reply_obj)
+
+    # 4. Hardcoding mode = 448 while variable "tmpfs_mode" exists fails audit_terraform
+    tf_dead = tmp_path / "tf_dead_var"
+    shutil.copytree(project_root / "infra" / "terraform", tf_dead)
+    (tf_dead / "main.tf").write_text(
+        main_tf_txt.replace("mode       = var.tmpfs_mode", "mode       = 448"),
+        encoding="utf-8",
+    )
+    ok_dead, errs_dead, _ = audit_terraform(tf_dead)
+    assert ok_dead is False
+    assert any("var.tmpfs_mode" in e for e in errs_dead)
+
+
+def test_sanitize_test_xml_artifacts_and_verify_xml_leak_detection(tmp_path: Path) -> None:
+    """sanitize_test_xml_artifacts strips hostnames & Windows paths so check_xml_host_metadata passes."""
+    art_dir = tmp_path / "artifacts"
+    art_dir.mkdir()
+    (art_dir / "pytest.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites><testsuite name="pytest" tests="1" hostname="UFRED2">'
+        '<testcase classname="t" name="test_ok" time="0.01" />'
+        "</testsuite></testsuites>\n",
+        encoding="utf-8",
+    )
+    (art_dir / "coverage.xml").write_text(
+        '<?xml version="1.0" ?>\n'
+        "<coverage>\n"
+        "  <sources>\n"
+        "    <source>C:\\Users\\USER\\Projects\\Last_Phase_Manzoor</source>\n"
+        "  </sources>\n"
+        "</coverage>\n",
+        encoding="utf-8",
+    )
+
+    ok_before, leaks_before, _ = check_xml_host_metadata(art_dir)
+    assert ok_before is False
+    assert any("UFRED2" in lk for lk in leaks_before)
+    assert any("coverage.xml" in lk for lk in leaks_before)
+
+    sanitize_test_xml_artifacts(art_dir)
+
+    pytest_clean = (art_dir / "pytest.xml").read_text(encoding="utf-8")
+    cov_clean = (art_dir / "coverage.xml").read_text(encoding="utf-8")
+    assert 'hostname="redacted-host"' in pytest_clean
+    assert "UFRED2" not in pytest_clean
+    assert "<source>.</source>" in cov_clean
+    assert "C:\\Users\\" not in cov_clean
+
+    ok_after, leaks_after, _ = check_xml_host_metadata(art_dir)
+    assert ok_after is True, f"Unexpected XML leaks after sanitize: {leaks_after}"
+
+
+def test_verify_submission_report_pdf_checks_live_and_negative_cases(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """check_implementation_report_pdf passes live 10-pp PDF and rejects short or missing-section PDFs."""
+    ok_live, missing_live, issues_live, meta_live = check_implementation_report_pdf(project_root)
+    assert ok_live is True, f"Live report PDF failed verification: {issues_live}"
+    assert missing_live is False
+    assert 8 <= meta_live["page_count"] <= 15
+    assert meta_live["matched_sections"] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert meta_live["missing_sections"] == []
+
+    # 1. Too-short PDF (2 pages) fails page-count range check
+    short_root = tmp_path / "short_repo"
+    (short_root / "docs").mkdir(parents=True)
+    short_doc = fitz.open()
+    for i in range(2):
+        page = short_doc.new_page()
+        page.insert_text((72, 72), f"{i + 1}. Executive Summary & System Overview")
+    short_doc.save(str(short_root / "docs" / "IMPLEMENTATION_REPORT.pdf"))
+    short_doc.close()
+    ok_short, missing_short, issues_short, _ = check_implementation_report_pdf(short_root)
+    assert ok_short is False and missing_short is False
+    assert any("page count 2" in iss for iss in issues_short)
+
+    # 2. 9-page PDF missing section 9 fails section-heading check
+    missing_sec_root = tmp_path / "missing_sec_repo"
+    (missing_sec_root / "docs").mkdir(parents=True)
+    headings = [
+        "1. Executive Summary & System Overview",
+        "2. Implemented System Architecture",
+        "3. Proposal-to-Implementation Traceability",
+        "4. Core Engineering Decisions",
+        "5. Testing, Mutation & Chaos Validation",
+        "6. Empirical Evaluation & Statistical Power",
+        "7. Reproducibility & Local IaC",
+        "8. Limitations & Tier-2 Hardware Roadmap",
+        "Appendix Only (No Section Nine Heading)",
+    ]
+    ms_doc = fitz.open()
+    for heading in headings:
+        page = ms_doc.new_page()
+        page.insert_text((72, 72), heading)
+    ms_doc.save(str(missing_sec_root / "docs" / "IMPLEMENTATION_REPORT.pdf"))
+    ms_doc.close()
+    ok_ms, missing_ms, issues_ms, meta_ms = check_implementation_report_pdf(missing_sec_root)
+    assert ok_ms is False and missing_ms is False
+    assert any("9." in s for s in meta_ms["missing_sections"])
+    assert any("missing required section" in iss for iss in issues_ms)
+
+
+def test_env_template_documents_all_live_config_env_vars(project_root: Path) -> None:
+    """Every live config.py / container env var must be documented in .env.template."""
+    env_txt = (project_root / ".env.template").read_text(encoding="utf-8")
+    for var_name in (
+        "WORKBENCH_ADAPTER_MODE",
+        "WORKBENCH_PROJECT_ROOT",
+        "WORKBENCH_VAR_DIR",
+        "WORKBENCH_BIND_HOST",
+        "WORKBENCH_BIND_PORT",
+        "API_HOST",
+        "WORKBENCH_API_TOKEN_FILE",
+        "LLM_BASE_URL",
+        "LLM_API_KEY_FILE",
+        "LLM_MODEL_PROFILE",
+        "EVAL_ES_CONTAINER",
+        "SANDBOX_ES_CONTAINER",
+        "ES_CA_CERT_PATH",
+        "ES_ALLOW_INSECURE_TLS",
+        "WORKBENCH_SEED",
+        "RSIGMA_BIN",
+        "WORKBENCH_JOB_BUDGET_S",
+        "WORKBENCH_MEMORY_CEILING_BYTES",
+        "WORKBENCH_C4_TIMEOUT_S",
+        "WORKBENCH_T2_MEDIAN_TOK_S",
+    ):
+        assert var_name in env_txt, f"Missing {var_name} in .env.template"

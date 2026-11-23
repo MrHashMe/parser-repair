@@ -15,6 +15,8 @@ AST-enforced invariants:
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -38,6 +40,9 @@ from parser_repair.core.schemas import (
 )
 from parser_repair.errors import RESTORE_TRIGGER_CODES, ReasonCode, WorkbenchError
 
+logger = logging.getLogger(__name__)
+_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+
 
 def _load_env_sha256(config: WorkbenchConfig) -> str:
     if config.env_lock_path.is_file():
@@ -45,10 +50,13 @@ def _load_env_sha256(config: WorkbenchConfig) -> str:
             data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
                     return val
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug(
+                "Could not read env.lock.json (%s); falling back to zero digest",
+                exc.__class__.__name__,
+            )
     return ZERO_SHA256_PREFIXED
 
 
@@ -64,8 +72,12 @@ def _load_case_old_events(config: WorkbenchConfig, case_id: str) -> list[dict[st
         data = json.loads(case_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("old_events"), list):
             return [e for e in data["old_events"] if isinstance(e, dict)]
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Failed to load old_events for case=%s (%s)",
+            case_id,
+            exc.__class__.__name__,
+        )
     return []
 
 
@@ -134,6 +146,11 @@ def _supersede_approved_job(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    logger.warning(
+        "Superseding approved job=%s reason=%s",
+        job_id,
+        reason_code.value,
+    )
     with db.write_tx() as conn:
         db.transition_job(job_id, "approved", "superseded", reason_code.value, conn=conn)
         outbox.append_in_tx(
@@ -180,6 +197,7 @@ def activate_job(
     with FileLock(config.activation_lock_path, blocking=False):
         alarm_state = outbox.get_system_alarm_state()
         if alarm_state.refuse_run:
+            logger.warning("Activation refused for job=%s: refuse_run is active", job_id)
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 "Activation refused: active system alarm, backup failure, or revoked approval",
@@ -308,6 +326,12 @@ def activate_job(
         )
         if not rec_res.ok:
             err_code = rec_res.reason_code or ReasonCode.UNAPPROVED_WRITE
+            logger.warning(
+                "Pre-activation reconcile failed for job=%s stream=%s reason=%s",
+                job_id,
+                job.stream,
+                err_code.value,
+            )
             raise WorkbenchError(
                 err_code,
                 f"Pre-activation reconcile failed: {rec_res.detail}",
@@ -434,8 +458,21 @@ def activate_job(
             if readback_sha == candidate_sha256:
                 matched = True
             else:
+                logger.error(
+                    "Activation readback mismatch for job=%s stream=%s expected=%s actual=%s",
+                    job_id,
+                    job.stream,
+                    candidate_sha256,
+                    readback_sha,
+                )
                 fail_code = ReasonCode.READBACK_MISMATCH
-        except WorkbenchError:
+        except WorkbenchError as exc:
+            logger.error(
+                "Activation ES write/readback error for job=%s stream=%s reason=%s",
+                job_id,
+                job.stream,
+                exc.reason_code.value,
+            )
             fail_code = ReasonCode.DEPENDENCY_ERROR
         c9_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
@@ -489,11 +526,18 @@ def activate_job(
                         },
                     )
             if revoked_after_es:
+                logger.warning(
+                    "Approval revoked after ES write for job=%s stream=%s; triggering T12b reinstall",
+                    job_id,
+                    job.stream,
+                )
                 fail_code = ReasonCode.APPROVAL_REVOKED
             else:
                 outbox.flush_pending()
 
                 # Post-release C7 smoke replay on sandbox-es if old_events available.
+                # Activation is already committed on sandbox-es & SQLite, so any post-release
+                # C7 exception MUST be caught and alarmed without skipping backup or throwing.
                 old_events = (
                     expected_old_events
                     if expected_old_events is not None
@@ -512,7 +556,52 @@ def activate_job(
                             cas=cas,
                             job_id=job_id,
                         )
+                    except ImportError:
+                        logger.warning(
+                            "Post-release C7 replay unavailable (ImportError) for job=%s stream=%s",
+                            job_id,
+                            job.stream,
+                        )
+                    except WorkbenchError as exc:
+                        logger.warning(
+                            "Post-release C7 replay error after activation commit for job=%s stream=%s reason=%s",
+                            job_id,
+                            job.stream,
+                            exc.reason_code.value,
+                        )
+                        with db.write_tx() as conn:
+                            outbox.append_in_tx(
+                                conn,
+                                {
+                                    "job_id": job_id,
+                                    "producer": "C9 Activate/restore",
+                                    "step": "alarm_raised",
+                                    "commit_sha": commit_sha,
+                                    "bundle_sha256": receipt_doc["bundle_sha256"],
+                                    "environment_sha256": current_env_sha256,
+                                    "method": job.method,
+                                    "mode": job.mode,
+                                    "seed": config.global_seed,
+                                    "outcome": "alarm",
+                                    "raised_by": "C7 post-release replay",
+                                    "reason_code": ReasonCode.OUTCOME_ALARM.value,
+                                    "cas_digests": [manifest_sha],
+                                    "timings_ms": empty_timings_ms(),
+                                    "metrics": {
+                                        "adapter_is_mock": es_read.meta.is_mock,
+                                        "post_release_c7_error": True,
+                                        "refuse_run": True,
+                                    },
+                                },
+                            )
+                        outbox.flush_pending()
+                    else:
                         if not replay_ok:
+                            logger.warning(
+                                "Post-release C7 replay mismatch for job=%s stream=%s; raising outcome_alarm",
+                                job_id,
+                                job.stream,
+                            )
                             with db.write_tx() as conn:
                                 outbox.append_in_tx(
                                     conn,
@@ -531,12 +620,13 @@ def activate_job(
                                         "reason_code": ReasonCode.OUTCOME_ALARM.value,
                                         "cas_digests": [replay_sha, manifest_sha],
                                         "timings_ms": empty_timings_ms(),
-                                        "metrics": {"adapter_is_mock": es_read.meta.is_mock},
+                                        "metrics": {
+                                            "adapter_is_mock": es_read.meta.is_mock,
+                                            "refuse_run": True,
+                                        },
                                     },
                                 )
                             outbox.flush_pending()
-                    except ImportError:
-                        pass
 
                 if run_backup:
                     backup.create_snapshot(
@@ -647,8 +737,19 @@ def activate_job(
                 if _canonical_pipeline_sha256(reinstall_readback) == prior_act.parser_sha256:
                     reinstall_ok = True
                 else:
+                    logger.error(
+                        "T12b reinstall readback mismatch for job=%s stream=%s",
+                        job_id,
+                        job.stream,
+                    )
                     reinstall_err = ReasonCode.READBACK_MISMATCH
-            except WorkbenchError:
+            except WorkbenchError as exc:
+                logger.error(
+                    "T12b reinstall ES error for job=%s stream=%s reason=%s",
+                    job_id,
+                    job.stream,
+                    exc.reason_code.value,
+                )
                 reinstall_err = ReasonCode.DEPENDENCY_ERROR
 
             if reinstall_ok:
@@ -846,46 +947,65 @@ def restore_stream(
                 if target_approval_row and target_approval_row.get("receipt_sha256"):
                     target_receipt_sha = str(target_approval_row["receipt_sha256"])
 
-                claimed = db.claim_activation(
-                    stream=stream,
-                    job_id=None,
-                    approval_sha256=target_approval_sha,
-                    parser_sha256=target_parser_sha,
-                    action="restore",
-                    reason_code=reason_code.value,
-                    conn=conn,
-                )
-                outbox.append_in_tx(
-                    conn,
-                    {
-                        "job_id": None,
-                        "producer": "C9 Activate/restore",
-                        "step": "restore_claimed",
-                        "commit_sha": commit_sha,
-                        "bundle_sha256": ZERO_SHA256_PREFIXED,
-                        "environment_sha256": env_sha,
-                        "method": None,
-                        "mode": "system",
-                        "seed": config.global_seed,
-                        "outcome": "in_flight",
-                        "raised_by": operator,
-                        "reason_code": reason_code.value,
-                        "cas_digests": [target_approval_sha, target_parser_sha],
-                        "timings_ms": empty_timings_ms(),
-                        "metrics": {"adapter_is_mock": es_read.meta.is_mock},
-                    },
-                )
-
         outbox.flush_pending()
 
         if exhausted:
+            logger.error(
+                "Restore exhausted for stream=%s reason=%s",
+                stream,
+                reason_code.value,
+            )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 f"No earlier clean unrevoked parser available for stream '{stream}'; manual recovery required",
                 http_status=409,
             )
 
-        target_pipeline = cas.get_json(target_parser_sha)
+        # Load and cryptographically verify the target CAS blob BEFORE claiming an
+        # in-flight activation slot so corrupt/missing CAS never leaves an orphaned ok=NULL row.
+        try:
+            target_pipeline = cas.get_json(target_parser_sha)
+        except WorkbenchError as exc:
+            logger.error(
+                "Restore aborted before activation claim: target CAS unavailable stream=%s parser=%s reason=%s",
+                stream,
+                target_parser_sha,
+                exc.reason_code.value,
+            )
+            raise
+
+        with db.write_tx() as conn:
+            claimed = db.claim_activation(
+                stream=stream,
+                job_id=None,
+                approval_sha256=target_approval_sha,
+                parser_sha256=target_parser_sha,
+                action="restore",
+                reason_code=reason_code.value,
+                conn=conn,
+            )
+            outbox.append_in_tx(
+                conn,
+                {
+                    "job_id": None,
+                    "producer": "C9 Activate/restore",
+                    "step": "restore_claimed",
+                    "commit_sha": commit_sha,
+                    "bundle_sha256": ZERO_SHA256_PREFIXED,
+                    "environment_sha256": env_sha,
+                    "method": None,
+                    "mode": "system",
+                    "seed": config.global_seed,
+                    "outcome": "in_flight",
+                    "raised_by": operator,
+                    "reason_code": reason_code.value,
+                    "cas_digests": [target_approval_sha, target_parser_sha],
+                    "timings_ms": empty_timings_ms(),
+                    "metrics": {"adapter_is_mock": es_read.meta.is_mock},
+                },
+            )
+        outbox.flush_pending()
+
         t0 = time.perf_counter()
         matched = False
         fail_code: ReasonCode | None = None
@@ -895,8 +1015,15 @@ def restore_stream(
             if _canonical_pipeline_sha256(readback_body) == target_parser_sha:
                 matched = True
             else:
+                logger.error("Restore readback mismatch for stream=%s seq=%s", stream, claimed.seq)
                 fail_code = ReasonCode.READBACK_MISMATCH
-        except WorkbenchError:
+        except WorkbenchError as exc:
+            logger.error(
+                "Restore ES write/readback error for stream=%s seq=%s reason=%s",
+                stream,
+                claimed.seq,
+                exc.reason_code.value,
+            )
             fail_code = ReasonCode.DEPENDENCY_ERROR
         c9_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
@@ -1036,7 +1163,13 @@ def recover_interrupted_activations(
                     live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
                     live_sha = _canonical_pipeline_sha256(live_body)
                     es_reachable = True
-                except WorkbenchError:
+                except WorkbenchError as exc:
+                    logger.warning(
+                        "Interrupted activation recovery could not query sandbox-es stream=%s seq=%s reason=%s",
+                        row.stream,
+                        row.seq,
+                        exc.reason_code.value,
+                    )
                     es_reachable = False
 
             prev = db.get_latest_active_activation(row.stream, require_unrevoked=False)
@@ -1159,6 +1292,12 @@ def recover_interrupted_activations(
                         if es_reachable
                         else ReasonCode.INTERRUPTED
                     )
+                    logger.error(
+                        "Interrupted activation recovery raising alarm stream=%s seq=%s reason=%s",
+                        row.stream,
+                        row.seq,
+                        alarm_rc.value,
+                    )
                     outbox.append_in_tx(
                         conn,
                         {
@@ -1211,18 +1350,47 @@ def ack_alarms(
     cas: CASStore,
     outbox: OutboxWriter,
     config: WorkbenchConfig,
+    streams_to_pipelines: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Clear `refuse_run` ONLY after verifying outbox, CAS, reconcile, approvals, and backups."""
+    """Clear `refuse_run` ONLY after verifying outbox, CAS, ALL active streams, approvals, and backups."""
     if not operator.strip() or not reason.strip():
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
             "Alarm acknowledgement requires non-empty operator and reason",
             http_status=422,
         )
+    if not stream.strip() or not pipeline_id.strip():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Alarm acknowledgement requires non-empty stream and pipeline_id",
+            http_status=422,
+        )
+
+    stream_map: dict[str, str] = {}
+    if streams_to_pipelines is not None:
+        for map_stream, map_pipeline in streams_to_pipelines.items():
+            if not map_stream.strip() or not map_pipeline.strip():
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "streams_to_pipelines must map non-empty stream names to non-empty pipeline IDs",
+                    http_status=422,
+                )
+            stream_map[map_stream] = map_pipeline
+    if stream in stream_map and stream_map[stream] != pipeline_id:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Conflicting pipeline_id mapping supplied for stream '{stream}'",
+            http_status=422,
+        )
+    stream_map[stream] = pipeline_id
 
     with FileLock(config.activation_lock_path, blocking=True):
         outbox_res = outbox.recover_and_verify()
         if not outbox_res.ok:
+            logger.warning(
+                "Alarm ack refused: outbox verification failed (%d errors)",
+                len(outbox_res.errors),
+            )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 f"Cannot ack alarms: outbox verification failed ({outbox_res.errors})",
@@ -1240,37 +1408,82 @@ def ack_alarms(
             required_digests=required_digests,
         )
         if not cas_res.ok:
+            logger.warning(
+                "Alarm ack refused: CAS verification failed (%d errors)",
+                len(cas_res.errors),
+            )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 f"Cannot ack alarms: CAS verification failed ({cas_res.errors})",
                 http_status=409,
             )
 
-        rec_res = reconcile.check_stream(
-            stream=stream,
-            pipeline_id=pipeline_id,
-            es_read=es_read,
-            db=db,
-            outbox=outbox,
-            config=config,
-            raise_alarm_on_mismatch=False,
-            acquire_lock=False,
-        )
-        if not rec_res.ok:
+        # Reconcile ALL active streams in SQLite (fail-closed if any active stream is
+        # unmapped or fails reconciliation) so acking one clean stream can NEVER clear
+        # an active unapproved_write alarm on another tampered stream.
+        active_streams = db.list_active_streams()
+        unmapped_streams = [s for s in active_streams if s not in stream_map]
+        if unmapped_streams:
+            logger.warning(
+                "Alarm ack refused: missing pipeline mappings for active streams=%s",
+                unmapped_streams,
+            )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
-                f"Cannot ack alarms: reconciliation dirty ({rec_res.detail})",
+                f"Cannot ack alarms: unmapped active streams require reconciliation ({unmapped_streams})",
                 http_status=409,
             )
 
+        streams_to_check = sorted(set(active_streams) | set(stream_map.keys()))
+        for target_stream in streams_to_check:
+            target_pipeline = stream_map[target_stream]
+            try:
+                rec_res = reconcile.check_stream(
+                    stream=target_stream,
+                    pipeline_id=target_pipeline,
+                    es_read=es_read,
+                    db=db,
+                    outbox=outbox,
+                    config=config,
+                    raise_alarm_on_mismatch=False,
+                    acquire_lock=False,
+                )
+            except WorkbenchError as exc:
+                logger.warning(
+                    "Alarm ack refused: reconcile error stream=%s reason=%s",
+                    target_stream,
+                    exc.reason_code.value,
+                )
+                raise WorkbenchError(
+                    ReasonCode.REFUSE_RUN,
+                    f"Cannot ack alarms: reconciliation error on stream '{target_stream}' ({exc.reason_code.value})",
+                    http_status=409,
+                ) from exc
+            if not rec_res.ok:
+                logger.warning(
+                    "Alarm ack refused: reconciliation dirty stream=%s reason=%s",
+                    target_stream,
+                    rec_res.reason_code.value if rec_res.reason_code is not None else "unknown",
+                )
+                raise WorkbenchError(
+                    ReasonCode.REFUSE_RUN,
+                    f"Cannot ack alarms: reconciliation dirty ({rec_res.detail})",
+                    http_status=409,
+                )
+
         alarm_state = outbox.get_system_alarm_state()
         if alarm_state.active_approval_revoked_streams:
+            logger.warning(
+                "Alarm ack refused: active approval revoked on streams=%s",
+                alarm_state.active_approval_revoked_streams,
+            )
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 f"Cannot ack alarms: active approval still revoked on {alarm_state.active_approval_revoked_streams}",
                 http_status=409,
             )
         if alarm_state.backup_failed_open:
+            logger.warning("Alarm ack refused: latest backup failed")
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 "Cannot ack alarms: latest backup failed; run a clean backup first",
@@ -1301,6 +1514,12 @@ def ack_alarms(
             )
         outbox.flush_pending()
 
+    logger.info(
+        "Alarms acknowledged by operator=%s streams=%s seq=%s",
+        operator,
+        streams_to_check,
+        seq,
+    )
     return {"acked": True, "refuse_run": False, "seq": seq}
 
 

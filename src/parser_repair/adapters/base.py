@@ -87,6 +87,10 @@ class ESAdapter(Protocol):
         """Fetch an installed ingest pipeline body (including ES timestamps if present)."""
         ...
 
+    def get_index_mapping(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Fetch destination index mapping from ES (canonical `(node, role, index)` or legacy `(index)`)."""
+        ...
+
     def put_pipeline(
         self,
         node: Literal["sandbox-es"],

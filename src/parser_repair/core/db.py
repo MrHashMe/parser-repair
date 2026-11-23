@@ -8,6 +8,7 @@ and explicit `BEGIN IMMEDIATE` write transactions on every operation.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -24,6 +25,8 @@ from parser_repair.errors import (
     ReasonCode,
     WorkbenchError,
 )
+
+logger = logging.getLogger(__name__)
 
 _MONOTONIC_RESTORE_CTE_SQL: str = """
 WITH tainted_parsers AS (
@@ -143,16 +146,19 @@ def _map_sqlite_error(exc: sqlite3.Error) -> WorkbenchError:
     if isinstance(exc, sqlite3.OperationalError):
         lowered = str(exc).lower()
         if "locked" in lowered or "busy" in lowered:
+            logger.warning("SQLite busy/locked contention encountered")
             return WorkbenchError(
                 ReasonCode.SESSION_LOCKED,
                 f"SQLite busy or locked: {exc}",
                 http_status=409,
             )
+        logger.error("SQLite operational error mapped fail-closed to REFUSE_RUN: %s", type(exc).__name__)
         return WorkbenchError(
             ReasonCode.REFUSE_RUN,
             f"SQLite database operational error: {exc}",
             http_status=503,
         )
+    logger.error("SQLite database error mapped fail-closed to REFUSE_RUN: %s", type(exc).__name__)
     return WorkbenchError(
         ReasonCode.REFUSE_RUN,
         f"SQLite database corrupt or unreadable: {exc}",
@@ -518,6 +524,18 @@ class Database:
                 (state_val, state_val, case_id, case_id, method_val, method_val),
             ).fetchone()
             return 0 if row is None else int(row["cnt"])
+
+    def count_jobs_by_state(
+        self,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> dict[str, int]:
+        """Return `{state: count}` across all jobs via a single `GROUP BY state` query."""
+        with self._read_scope(conn) as c:
+            rows = c.execute(
+                "SELECT state, COUNT(*) AS cnt FROM jobs GROUP BY state"
+            ).fetchall()
+            return {str(r["state"]): int(r["cnt"]) for r in rows}
 
     def claim_next_job(self, *, conn: sqlite3.Connection | None = None) -> JobRow | None:
         """Atomically claim the oldest `queued` job and transition it to `running`."""
@@ -1099,6 +1117,84 @@ class Database:
                 )
             return (int(row["seq"]), str(row["sha256"]))
 
+    def get_latest_outbox_record_for_job(
+        self,
+        job_id: str,
+        *,
+        steps: tuple[str, ...] | None = None,
+        conn: sqlite3.Connection | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the latest committed `RunRecord v1` for `job_id` (optionally filtered by `step`)."""
+        with self._read_scope(conn) as c:
+            if steps:
+                row = c.execute(
+                    """
+                    SELECT record_json
+                    FROM record_outbox
+                    WHERE job_id = ?
+                      AND json_extract(record_json, '$.step') IN (
+                          SELECT value FROM json_each(?)
+                      )
+                    ORDER BY seq DESC
+                    LIMIT 1
+                    """,
+                    (job_id, json.dumps(list(steps))),
+                ).fetchone()
+            else:
+                row = c.execute(
+                    """
+                    SELECT record_json
+                    FROM record_outbox
+                    WHERE job_id = ?
+                    ORDER BY seq DESC
+                    LIMIT 1
+                    """,
+                    (job_id,),
+                ).fetchone()
+            if row is None:
+                return None
+            parsed = json.loads(str(row["record_json"]))
+            return parsed if isinstance(parsed, dict) else None
+
+    def query_alarm_outbox_rows(
+        self,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch only alarm, ack, and backup outbox records ordered by `seq ASC` via `json_extract`."""
+        with self._read_scope(conn) as c:
+            rows = c.execute(
+                """
+                SELECT record_json
+                FROM record_outbox
+                WHERE json_extract(record_json, '$.step') IN (
+                    'alarm_raised',
+                    'alarm_acked',
+                    'backup_failed',
+                    'backup_ok'
+                )
+                ORDER BY seq ASC
+                """
+            ).fetchall()
+            return [json.loads(str(row["record_json"])) for row in rows]
+
+    def query_tombstone_outbox_rows(
+        self,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch only `deletion_tombstone` outbox records ordered by `seq ASC` via `json_extract`."""
+        with self._read_scope(conn) as c:
+            rows = c.execute(
+                """
+                SELECT record_json
+                FROM record_outbox
+                WHERE json_extract(record_json, '$.step') = 'deletion_tombstone'
+                ORDER BY seq ASC
+                """
+            ).fetchall()
+            return [json.loads(str(row["record_json"])) for row in rows]
+
     def select_monotonic_restore_target(
         self,
         stream: str,
@@ -1135,18 +1231,15 @@ class Database:
         """
         reasons: list[str] = []
         with self._read_scope(conn) as c:
-            rows = c.execute(
-                "SELECT seq, record_json FROM record_outbox ORDER BY seq ASC"
-            ).fetchall()
+            records = self.query_alarm_outbox_rows(conn=c)
 
             last_ack_seq = 0
             last_backup_failed_seq = 0
             last_backup_ok_seq = 0
             alarm_events: list[tuple[int, str]] = []
 
-            for row in rows:
-                seq = int(row["seq"])
-                rec: dict[str, Any] = json.loads(str(row["record_json"]))
+            for rec in records:
+                seq = int(rec["seq"])
                 step = rec.get("step")
                 if step == "alarm_acked":
                     last_ack_seq = seq

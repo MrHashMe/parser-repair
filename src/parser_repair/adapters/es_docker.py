@@ -8,14 +8,18 @@ files on `0700` tmpfs `/run/cm4` — zero secrets ever appear in process argv.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import shutil
 import subprocess
+import uuid
 from typing import Any, Literal
 
 from parser_repair.adapters.base import AdapterMeta
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _ROLE_READ = "l15-read"
 _ROLE_G5_SIM = "l15-g5-sim"
@@ -37,6 +41,7 @@ class DockerESAdapter:
         timeout_s: float = 30.0,
         curl_config_dir: str = "/run/cm4",
         ca_cert_path: str | None = None,
+        allow_insecure_tls: bool = False,
     ) -> None:
         for label, cname in (
             ("eval_container", eval_container),
@@ -58,6 +63,7 @@ class DockerESAdapter:
         self._ca_cert_path: str | None = (
             ca_cert_path.strip() if isinstance(ca_cert_path, str) and ca_cert_path.strip() else None
         )
+        self._allow_insecure_tls: bool = bool(allow_insecure_tls)
 
     def _validate_role(self, role: str) -> None:
         if role not in _VALID_ROLES:
@@ -76,8 +82,31 @@ class DockerESAdapter:
         payload: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         self._validate_role(role)
+        if self._ca_cert_path is not None:
+            tls_args = ["--cacert", self._ca_cert_path]
+        elif self._allow_insecure_tls:
+            logger.warning(
+                "DockerESAdapter using insecure TLS (-k) for %s %s on %s (allow_insecure_tls=True)",
+                method,
+                api_path,
+                node,
+            )
+            tls_args = ["-k"]
+        else:
+            logger.error(
+                "DockerESAdapter refusing HTTPS request to %s without CA cert or allow_insecure_tls=True",
+                node,
+            )
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                "TLS CA certificate required (set ES_CA_CERT_PATH or explicit allow_insecure_tls=True)",
+                http_status=503,
+                context={"node": node},
+            )
+
         docker_bin = shutil.which("docker")
         if docker_bin is None:
+            logger.error("docker CLI binary not found on PATH for ES node %s", node)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 "docker CLI binary not found on PATH",
@@ -86,7 +115,6 @@ class DockerESAdapter:
             )
         container = self._containers[node]
         curlrc = f"{self._curl_config_dir}/{role}.curlrc"
-        tls_args = ["--cacert", self._ca_cert_path] if self._ca_cert_path else ["-k"]
         max_time_s = str(max(1, int(self._timeout_s)))
         cmd = [
             docker_bin,
@@ -127,6 +155,7 @@ class DockerESAdapter:
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
+            logger.warning("ES docker exec timed out on %s (%s %s)", node, method, api_path)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"ES docker exec timed out on {node}",
@@ -134,6 +163,7 @@ class DockerESAdapter:
                 context={"node": node, "timeout_s": self._timeout_s},
             ) from exc
         except OSError as exc:
+            logger.error("ES docker exec OS failure on %s: %s", node, exc)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"ES docker exec OS failure on {node}: {exc}",
@@ -142,6 +172,13 @@ class DockerESAdapter:
             ) from exc
 
         if proc.returncode != 0:
+            logger.warning(
+                "ES docker exec returned rc=%d on %s (%s %s)",
+                proc.returncode,
+                node,
+                method,
+                api_path,
+            )
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"ES docker exec failed on {node} (rc={proc.returncode})",
@@ -259,13 +296,50 @@ class DockerESAdapter:
                 f"Invalid ES index name: {index}",
                 http_status=400,
             )
+        tmp_pipeline_id = f"workbench-g5-sim-{uuid.uuid4().hex[:8]}"
         _, body = self._exec_curl(
             node,
             role,
             "POST",
-            f"/_ingest/{index}/_simulate",
-            {"pipeline": pipeline, "docs": docs},
+            f"/_ingest/{index}/_simulate?pipeline={tmp_pipeline_id}",
+            {
+                "pipeline_substitutions": {tmp_pipeline_id: pipeline},
+                "docs": docs,
+            },
         )
+        return body
+
+    def get_index_mapping(
+        self,
+        node: Literal["eval-es", "sandbox-es"],
+        role: str,
+        index: str,
+    ) -> dict[str, Any]:
+        """Fetch destination index mapping JSON from target ES node (`GET /{index}/_mapping`)."""
+        if role not in (_ROLE_READ, _ROLE_G5_SIM):
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                f"ES 403 Forbidden: role {role} cannot read index mapping on {node}",
+                http_status=403,
+                context={"node": node, "role": role},
+            )
+        if not _INDEX_NAME_RE.fullmatch(index):
+            raise WorkbenchError(
+                ReasonCode.ES_ERROR,
+                f"Invalid ES index name: {index}",
+                http_status=400,
+            )
+        _, body = self._exec_curl(node, role, "GET", f"/{index}/_mapping")
+        if index in body and isinstance(body[index], dict):
+            nested = body[index].get("mappings")
+            if isinstance(nested, dict):
+                return dict(nested)
+        if len(body) == 1:
+            only_val = next(iter(body.values()))
+            if isinstance(only_val, dict) and isinstance(only_val.get("mappings"), dict):
+                return dict(only_val["mappings"])
+        if isinstance(body.get("mappings"), dict):
+            return dict(body["mappings"])
         return body
 
     def count_index_docs(

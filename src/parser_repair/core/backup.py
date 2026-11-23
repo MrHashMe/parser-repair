@@ -9,7 +9,9 @@ directly outside `core/db.py`, honoring ADR-020 AST Rule 7), writes POSIX-path
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import shutil
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
@@ -31,6 +33,9 @@ from parser_repair.core.platform_io import (
 from parser_repair.core.schemas import sha256_hex, sha256_prefixed
 from parser_repair.errors import ReasonCode
 
+logger = logging.getLogger(__name__)
+_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+
 
 def _load_env_sha256(config: WorkbenchConfig) -> str:
     if config.env_lock_path.is_file():
@@ -38,10 +43,13 @@ def _load_env_sha256(config: WorkbenchConfig) -> str:
             data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
                     return val
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug(
+                "Could not read env.lock.json (%s); falling back to zero digest",
+                exc.__class__.__name__,
+            )
     return ZERO_SHA256_PREFIXED
 
 
@@ -66,6 +74,8 @@ def _record_backup_event(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    if reason_code is not None:
+        logger.error("Recording backup failure step=%s reason=%s", step, reason_code.value)
     env_sha = _load_env_sha256(config)
     with db.write_tx() as conn:
         outbox.append_in_tx(
@@ -159,6 +169,7 @@ def create_snapshot(
             suffix += 1
 
         if simulate_failure:
+            logger.warning("Simulated backup failure triggered for snapshot=%s", snap_dir.name)
             _record_backup_event(
                 step="backup_failed",
                 outcome="failed",
@@ -272,7 +283,12 @@ def create_snapshot(
                 file_count=len(entries),
                 reason_code=None,
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:
+            logger.error(
+                "Backup snapshot failed for %s (%s); cleaning staging directory",
+                snap_dir.name,
+                exc.__class__.__name__,
+            )
             _cleanup_staging_dir(staging_dir)
             _record_backup_event(
                 step="backup_failed",

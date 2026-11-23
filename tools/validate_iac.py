@@ -48,6 +48,9 @@ _ALLOWED_FROM_RE = re.compile(
 )
 _COMPOSE_ENV_DEFAULT_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:-(.+)\}\Z")
 _EXACT_PIP_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?==[A-Za-z0-9_.*+!-]+\Z")
+_ALLOWED_DOCKERFILE_LOCKFILES: frozenset[str] = frozenset(
+    {"requirements-api.lock", "requirements.lock"}
+)
 _PIP_OPTS_WITH_VALUE: frozenset[str] = frozenset(
     {
         "-c",
@@ -305,6 +308,7 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
         errors.append("Terraform must pin Elasticsearch image via @sha256:<64hex> digest")
 
     # Audit eval_es and sandbox_es container resources (comment-stripped)
+    tmpfs_mode_bound_all = True
     for res_name in ("eval_es", "sandbox_es"):
         block = _extract_hcl_block(
             combined,
@@ -312,6 +316,7 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
         )
         if block is None:
             errors.append(f'Missing `resource "docker_container" "{res_name}"` in main.tf')
+            tmpfs_mode_bound_all = False
             continue
         if not re.search(r'\bnetwork_mode\s*=\s*"none"', block):
             errors.append(f'{res_name} must set `network_mode = "none"`')
@@ -327,7 +332,7 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
         if not mem_ok:
             errors.append(f"{res_name} must enforce memory = 3072 MiB")
 
-        # tmpfs /run/cm4 with mode = 448 (0700)
+        # tmpfs /run/cm4 with mode = 448 (0700), bound to var.tmpfs_mode when declared
         if not re.search(r'\btype\s*=\s*"tmpfs"', block):
             errors.append(f"{res_name} must mount tmpfs at /run/cm4")
         if not re.search(r'\btarget\s*=\s*"/run/cm4"', block):
@@ -336,10 +341,25 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
         mode_ok = False
         if mode_match:
             raw_mode = mode_match.group(1).strip()
-            if raw_mode == "448" or (
-                raw_mode == "var.tmpfs_mode" and var_defaults.get("tmpfs_mode") == "448"
-            ):
+            if "tmpfs_mode" in var_defaults:
+                if raw_mode == "var.tmpfs_mode" and var_defaults.get("tmpfs_mode") == "448":
+                    mode_ok = True
+                elif raw_mode == "448":
+                    tmpfs_mode_bound_all = False
+                    errors.append(
+                        f"{res_name} tmpfs /run/cm4 must bind `mode = var.tmpfs_mode` "
+                        "(avoid dead `var.tmpfs_mode`)"
+                    )
+                    mode_ok = True
+                else:
+                    tmpfs_mode_bound_all = False
+            elif raw_mode == "448":
+                tmpfs_mode_bound_all = False
                 mode_ok = True
+            else:
+                tmpfs_mode_bound_all = False
+        else:
+            tmpfs_mode_bound_all = False
         if not mode_ok:
             errors.append(f"{res_name} tmpfs /run/cm4 must set mode = 448 (0700)")
 
@@ -348,6 +368,32 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
             errors.append(f"{res_name} must NOT publish any host ports")
         if re.search(r"\bvolumes\s*\{", block):
             errors.append(f"{res_name} must NOT mount persistent host volumes")
+
+    # Audit optional mock_llm container in Terraform for non-root user & valid C4RawReply v1 payload
+    mock_llm_tf = _extract_hcl_block(combined, r'\bresource\s+"docker_container"\s+"mock_llm"\s*\{')
+    if mock_llm_tf is not None:
+        user_m = re.search(r'\buser\s*=\s*"([^"]+)"', mock_llm_tf)
+        if user_m is None:
+            errors.append('Terraform `mock_llm` container must set a non-root `user` (e.g. "1000:1000")')
+        else:
+            u_part, _, g_part = user_m.group(1).strip().partition(":")
+            if (
+                not u_part
+                or u_part.startswith("$")
+                or _is_root_user_token(u_part)
+                or _is_root_user_token(g_part)
+            ):
+                errors.append(
+                    f'Terraform `mock_llm` user must be non-root, got "{user_m.group(1)}"'
+                )
+        if '"proposal_type"' in mock_llm_tf or (
+            "/v1/chat/completions" in mock_llm_tf
+            and ("schema_version" not in mock_llm_tf or "abstention_reason" not in mock_llm_tf)
+        ):
+            errors.append(
+                "Terraform `mock_llm` must emit schema-valid C4RawReply v1 JSON "
+                "(`schema_version`, `kind`, `abstention_reason`)"
+            )
 
     # Audit published ports on ALL non-ES docker_container resources (including mock_llm & any extra)
     for container_block in _extract_all_hcl_blocks(
@@ -390,6 +436,8 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
         {
             "files_checked": sorted(stripped_by_rel.keys()),
             "tfvars_example_present": (tf_dir / "terraform.tfvars.example").is_file(),
+            "tmpfs_mode_bound_to_var": tmpfs_mode_bound_all and "tmpfs_mode" in var_defaults,
+            "es_digest_is_placeholder": "000000000000" in es_img,
             "terraform_cli": cli_status,
         },
     )
@@ -497,6 +545,39 @@ def audit_compose(compose_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
         if "healthcheck" not in cfg:
             errors.append(f"compose service `{net_svc}` must define a healthcheck")
 
+    mock_cfg = services.get("mock-llm")
+    if isinstance(mock_cfg, dict):
+        raw_user = mock_cfg.get("user")
+        if not isinstance(raw_user, str) or not raw_user.strip():
+            errors.append(
+                "compose service `mock-llm` must set a non-root `user` (e.g. `1000:1000`)"
+            )
+        else:
+            u_part, _, g_part = raw_user.strip().partition(":")
+            if (
+                not u_part.strip()
+                or u_part.strip().startswith("$")
+                or _is_root_user_token(u_part)
+                or _is_root_user_token(g_part)
+            ):
+                errors.append(
+                    f"compose service `mock-llm` user must be non-root, got `{raw_user}`"
+                )
+        cmd_val = mock_cfg.get("command")
+        cmd_text = (
+            " ".join(str(x) for x in cmd_val)
+            if isinstance(cmd_val, list)
+            else str(cmd_val or "")
+        )
+        if '"proposal_type"' in cmd_text or (
+            "/v1/chat/completions" in cmd_text
+            and ("schema_version" not in cmd_text or "abstention_reason" not in cmd_text)
+        ):
+            errors.append(
+                "compose service `mock-llm` must emit schema-valid C4RawReply v1 JSON "
+                "(`schema_version`, `kind`, `abstention_reason`)"
+            )
+
     api_cfg = services.get("workbench-api", {})
     if isinstance(api_cfg, dict):
         api_env = _normalize_compose_env(api_cfg.get("environment"))
@@ -597,21 +678,21 @@ def audit_compose(compose_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
     )
 
 
-def _check_pip_install_call(call: str) -> tuple[bool, bool, list[str]]:
+def _check_pip_install_call(call: str) -> tuple[list[str], bool, list[str]]:
     """Audit a single `pip install ...` command for `--no-cache-dir` and exact pinning.
 
-    Returns `(uses_req_lock, has_no_cache_dir, errors)`.
+    Returns `(lockfiles_used, has_no_cache_dir, errors)`.
     """
     errs: list[str] = []
     try:
         tokens = shlex.split(call)
     except ValueError as exc:
-        return False, False, [f"Malformed pip install command `{call[:60]}`: {exc}"]
+        return [], False, [f"Malformed pip install command `{call[:60]}`: {exc}"]
 
     try:
         install_idx = tokens.index("install")
     except ValueError:
-        return False, False, [f"Malformed pip install command `{call[:60]}`"]
+        return [], False, [f"Malformed pip install command `{call[:60]}`"]
 
     args = tokens[install_idx + 1 :]
     has_no_cache = "--no-cache-dir" in args
@@ -619,7 +700,7 @@ def _check_pip_install_call(call: str) -> tuple[bool, bool, list[str]]:
         errs.append(f"Dockerfile pip install missing `--no-cache-dir`: {call[:60]}")
 
     has_no_deps = "--no-deps" in args or "--no-dependencies" in args
-    uses_req_lock = False
+    used_lockfiles: list[str] = []
     targets: list[str] = []
 
     i = 0
@@ -630,32 +711,35 @@ def _check_pip_install_call(call: str) -> tuple[bool, bool, list[str]]:
                 errs.append(f"Dockerfile pip install missing requirement filename: {call[:60]}")
                 break
             req_file = args[i + 1]
-            if req_file != "requirements.lock":
+            if req_file not in _ALLOWED_DOCKERFILE_LOCKFILES:
                 errs.append(
-                    f"Dockerfile pip install must use `-r requirements.lock`, got `-r {req_file}`"
+                    "Dockerfile pip install must use `-r requirements-api.lock` "
+                    f"(or `-r requirements.lock`), got `-r {req_file}`"
                 )
             else:
-                uses_req_lock = True
+                used_lockfiles.append(req_file)
             i += 2
             continue
         if tok.startswith("--requirement="):
             req_file = tok.split("=", 1)[1]
-            if req_file != "requirements.lock":
+            if req_file not in _ALLOWED_DOCKERFILE_LOCKFILES:
                 errs.append(
-                    f"Dockerfile pip install must use `--requirement=requirements.lock`, got `{tok}`"
+                    "Dockerfile pip install must use `--requirement=requirements-api.lock` "
+                    f"(or `--requirement=requirements.lock`), got `{tok}`"
                 )
             else:
-                uses_req_lock = True
+                used_lockfiles.append(req_file)
             i += 1
             continue
         if tok.startswith("-r") and len(tok) > 2:
             req_file = tok[2:]
-            if req_file != "requirements.lock":
+            if req_file not in _ALLOWED_DOCKERFILE_LOCKFILES:
                 errs.append(
-                    f"Dockerfile pip install must use `-r requirements.lock`, got `{tok}`"
+                    "Dockerfile pip install must use `-r requirements-api.lock` "
+                    f"(or `-r requirements.lock`), got `{tok}`"
                 )
             else:
-                uses_req_lock = True
+                used_lockfiles.append(req_file)
             i += 1
             continue
         if tok in _PIP_OPTS_WITH_VALUE:
@@ -667,7 +751,7 @@ def _check_pip_install_call(call: str) -> tuple[bool, bool, list[str]]:
         targets.append(tok)
         i += 1
 
-    if not uses_req_lock and not targets:
+    if not used_lockfiles and not targets:
         errs.append(f"Dockerfile pip install has no pinned target: {call[:60]}")
 
     for target in targets:
@@ -679,10 +763,10 @@ def _check_pip_install_call(call: str) -> tuple[bool, bool, list[str]]:
         elif not _EXACT_PIP_PIN_RE.match(target):
             errs.append(
                 f"Dockerfile pip install target `{target}` must be strictly pinned with `==` "
-                "(or installed via `-r requirements.lock` / `--no-deps .`)"
+                "(or installed via `-r requirements-api.lock` / `-r requirements.lock` / `--no-deps .`)"
             )
 
-    return uses_req_lock, has_no_cache, errs
+    return used_lockfiles, has_no_cache, errs
 
 
 def _is_root_user_token(token: str) -> bool:
@@ -721,14 +805,16 @@ def audit_dockerfile(dockerfile_path: Path) -> tuple[bool, list[str], dict[str, 
     pip_calls = re.findall(r"pip(?:3(?:\.\d+)?)?\s+install[^\n&|;]*", joined)
     if not pip_calls:
         errors.append("Dockerfile must contain pip install command(s)")
-    any_req_lock = False
+    used_lockfiles: set[str] = set()
     for call in pip_calls:
-        uses_lock, _no_cache, call_errs = _check_pip_install_call(call)
-        if uses_lock:
-            any_req_lock = True
+        call_locks, _no_cache, call_errs = _check_pip_install_call(call)
+        used_lockfiles.update(call_locks)
         errors.extend(call_errs)
-    if not any_req_lock:
-        errors.append("Dockerfile must install pinned dependencies via `-r requirements.lock`")
+    if not used_lockfiles:
+        errors.append(
+            "Dockerfile must install pinned dependencies via `-r requirements-api.lock` "
+            "(or `-r requirements.lock`)"
+        )
 
     user_lines = [
         ln for ln in final_stage_instructions if re.match(r"^USER\s+", ln, re.IGNORECASE)
@@ -775,6 +861,7 @@ def audit_dockerfile(dockerfile_path: Path) -> tuple[bool, list[str], dict[str, 
         {
             "stages": len(from_lines),
             "pip_installs": len(pip_calls),
+            "lockfiles_used": sorted(used_lockfiles),
             "has_healthcheck": bool(health_lines)
             and not re.match(r"^HEALTHCHECK\s+NONE\b", health_lines[-1], re.IGNORECASE),
         },

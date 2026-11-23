@@ -32,6 +32,7 @@ backups/
 
 # Tracked submission evidence artifacts (explicitly allowed in Git; see verify_submission.py)
 !artifacts/
+!artifacts/coverage.xml
 
 # Secrets, local env files & model weights (never commit!)
 .env

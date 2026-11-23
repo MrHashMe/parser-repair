@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import zipfile
@@ -38,6 +39,8 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
 
 _DIGEST_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _SHA256_HEX_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
@@ -244,10 +247,13 @@ def _load_env_sha256(config: WorkbenchConfig) -> str:
             data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                if isinstance(val, str) and _DIGEST_RE.fullmatch(val) is not None:
                     return val
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug(
+                "Could not read env.lock.json (%s); falling back to zero digest",
+                exc.__class__.__name__,
+            )
     return ZERO_SHA256_PREFIXED
 
 
@@ -452,8 +458,13 @@ def export_job_evidence(
             if isinstance(case_data, dict):
                 _enqueue(case_data.get("incident_sha256"))
                 _enqueue(case_data.get("base_sha256"))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "Could not parse case bundle during evidence export job=%s case=%s (%s)",
+                job_id,
+                job.case_id,
+                exc.__class__.__name__,
+            )
 
     # 2. Transitively verify and collect all referenced CAS blobs (fails closed on CAS corruption!).
     zip_files: dict[str, bytes] = {}
@@ -593,8 +604,19 @@ def verify_evidence_zip(zip_path: Path) -> tuple[bool, list[str]]:
                 if name != "MANIFEST.sha256" and name not in listed:
                     errors.append(f"Unlisted archive member: {name}")
     except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+        logger.warning(
+            "Evidence zip read error file=%s (%s)",
+            path.name,
+            exc.__class__.__name__,
+        )
         return (False, [f"Archive read error: {exc}"])
 
+    if errors:
+        logger.warning(
+            "Evidence zip verification failed file=%s error_count=%d",
+            path.name,
+            len(errors),
+        )
     return (len(errors) == 0, errors)
 
 
@@ -811,6 +833,12 @@ def delete_expired_artifacts(
         make_writable_for_cleanup(file_path)
         file_path.unlink(missing_ok=True)
 
+    logger.info(
+        "Deleted %d expired artifact(s) under tombstone=%s operator=%s",
+        len(deleted_items),
+        tombstone_sha256,
+        operator,
+    )
     return (deletion_doc, tombstone_sha256)
 
 

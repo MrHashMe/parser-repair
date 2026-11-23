@@ -1,12 +1,12 @@
 [build-system]
-requires = ["setuptools>=65.0"]
+requires = ["setuptools>=78.1.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "parser-repair"
 version = "1.0.0"
 description = "AI-Assisted Security-Log Parser Repair Workbench (MAAI-7102-002)"
-requires-python = ">=3.11,<3.12"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "PyYAML==6.0.2",
     "jsonschema>=4.23,<5.0",
@@ -50,7 +50,7 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF100"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]

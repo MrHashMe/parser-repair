@@ -7,6 +7,7 @@ and ROLE_C9 are AST-restricted to core/c9_release.py by tools/ast_check.py.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Literal
 
 from parser_repair.adapters.base import AdapterMeta, ESAdapter
@@ -97,11 +98,36 @@ class ESReadClient:
         """Fetch pipeline definition from target node using ROLE_READ."""
         return self._adapter.get_pipeline(node, ROLE_READ, pipeline_id)
 
+    def get_index_mapping(
+        self,
+        index: str,
+        *,
+        node: Literal["eval-es", "sandbox-es"] = "eval-es",
+    ) -> dict[str, Any]:
+        """Fetch destination index mapping from target ES node using least-privilege ROLE_READ."""
+        getter = getattr(self._adapter, "get_index_mapping", None)
+        if not callable(getter):
+            return {}
+        try:
+            pos_params = [
+                p
+                for p in inspect.signature(getter).parameters.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+        except (TypeError, ValueError):
+            pos_params = []
+        result = getter(node, ROLE_READ, index) if len(pos_params) >= 3 else getter(index)
+        return dict(result) if isinstance(result, dict) else {}
+
     def get_index_template_hash(self, index: str) -> str:
         """Compute canonical SHA-256 hash of destination index mapping/template on eval-es."""
         getter = getattr(self._adapter, "get_index_mapping", None)
         if callable(getter):
-            mapping = getter(index)
+            mapping = self.get_index_mapping(index, node="eval-es")
             return sha256_prefixed(canonical_json_bytes(mapping))
         return sha256_prefixed(canonical_json_bytes({"index": index}))
 

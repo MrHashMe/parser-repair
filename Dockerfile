@@ -1,5 +1,6 @@
 # Multi-stage local-only container for Workbench Control Plane API (Lecture 09 parity).
-# Enforces python:3.11-slim, pinned pip/wheel + requirements.lock, --no-cache-dir,
+# Enforces python:3.11-slim, slim runtime-only `-r requirements-api.lock`, --no-cache-dir,
+# build-only toolchain (pip==24.3.1, wheel==0.45.1, setuptools==84.0.0) stripped before runtime,
 # non-root USER 1000:1000, /app/var ownership, WORKBENCH_PROJECT_ROOT=/app,
 # WORKBENCH_VAR_DIR=/app/var, loopback-by-default API_HOST=127.0.0.1, and /health probe.
 # Tier-2 note: floating python:3.11-slim tag is pending @sha256 digest pin on Tier-2 Mac pull.
@@ -8,15 +9,18 @@ FROM python:3.11-slim AS builder
 
 WORKDIR /build
 
-# Copy dependency manifests and README first for metadata build and Docker layer caching
-COPY pyproject.toml requirements.lock README.md ./
+# Copy slim runtime lockfile and package metadata first for Docker layer caching
+COPY pyproject.toml requirements-api.lock README.md ./
 
+# Build-only toolchain (pip, wheel, setuptools>=78.1.1 clearing CVE-2024-6345 & CVE-2025-47273)
+# is installed solely in builder, used to install parser-repair, and stripped before copying /opt/venv.
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir "pip==24.3.1" "wheel==0.45.1" \
-    && /opt/venv/bin/pip install --no-cache-dir -r requirements.lock
+    && /opt/venv/bin/pip install --no-cache-dir "pip==24.3.1" "wheel==0.45.1" "setuptools==84.0.0" \
+    && /opt/venv/bin/pip install --no-cache-dir -r requirements-api.lock
 
 COPY src/ src/
-RUN /opt/venv/bin/pip install --no-cache-dir --no-build-isolation --no-deps .
+RUN /opt/venv/bin/pip install --no-cache-dir --no-build-isolation --no-deps . \
+    && /opt/venv/bin/python -m pip uninstall -y setuptools wheel pip
 
 # Tier-2 note: floating python:3.11-slim tag is pending @sha256 digest pin on Tier-2 Mac pull.
 FROM python:3.11-slim AS runtime
@@ -40,7 +44,7 @@ RUN groupadd --gid 1000 appuser \
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=1000:1000 pyproject.toml requirements.lock README.md ./
+COPY --chown=1000:1000 pyproject.toml requirements-api.lock README.md ./
 COPY --chown=1000:1000 src/ src/
 COPY --chown=1000:1000 docs/specs/ docs/specs/
 COPY --chown=1000:1000 configs/ configs/

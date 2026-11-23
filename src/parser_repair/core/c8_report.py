@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import html
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -34,6 +35,9 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+
+logger = logging.getLogger(__name__)
+_SHA256_PREF_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 CSP_HEADER: str = (
     "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; "
@@ -100,10 +104,13 @@ def _load_env_sha256(config: WorkbenchConfig) -> str:
             data = json.loads(config.env_lock_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 val = data.get("environment_sha256")
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                if isinstance(val, str) and _SHA256_PREF_RE.fullmatch(val) is not None:
                     return val
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug(
+                "Could not read env.lock.json (%s); falling back to zero digest",
+                exc.__class__.__name__,
+            )
     return ZERO_SHA256_PREFIXED
 
 
@@ -370,6 +377,11 @@ def _supersede_awaiting_job(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
 ) -> None:
+    logger.warning(
+        "Superseding awaiting_review job=%s reason=%s",
+        job_id,
+        reason_code.value,
+    )
     with db.write_tx() as conn:
         db.transition_job(job_id, "awaiting_review", "superseded", reason_code.value, conn=conn)
         outbox.append_in_tx(
@@ -465,6 +477,11 @@ def approve_receipt(
                 db=db,
                 outbox=outbox,
                 config=config,
+            )
+        else:
+            logger.warning(
+                "Rejected stale voided receipt for job=%s; newer receipt remains awaiting_review",
+                job_id,
             )
         raise WorkbenchError(
             ReasonCode.RECEIPT_CHANGED,
@@ -861,6 +878,10 @@ def record_revocation_in_tx(
     )
 
     if triggered_refuse_run:
+        logger.error(
+            "Active approval revoked (%s); raising refuse_run alarm",
+            approval_sha256,
+        )
         outbox.append_in_tx(
             conn,
             {

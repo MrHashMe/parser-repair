@@ -27,7 +27,7 @@ jobs:
 
       - name: Install package and verification dependencies
         run: |
-          python -m pip install "pip==24.3.1" "wheel==0.45.1"
+          python -m pip install "pip==24.3.1" "wheel==0.45.1" "setuptools==84.0.0"
           pip install -r requirements.lock
           pip install --no-build-isolation --no-deps -e .
 

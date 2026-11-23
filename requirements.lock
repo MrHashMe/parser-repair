@@ -6,8 +6,8 @@
 PyYAML==6.0.2
 jsonschema==4.23.0
 
-# Build backend
-setuptools==65.5.0
+# Build backend (>=78.1.1 clears CVE-2024-6345 & CVE-2025-47273; dev/CI only, excluded from runtime container)
+setuptools==84.0.0
 
 # Loopback Control-Plane API & HTTP client
 fastapi==0.127.0

@@ -484,7 +484,14 @@ def test_mock_es_edge_cases_if_date_json_grok_dissect_rename_gsub() -> None:
 
 
 def test_docker_es_adapter_cli_wrapping_and_rbac(monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = DockerESAdapter("eval-es", "sandbox-es", timeout_s=10.0)
+    from parser_repair.core.es_access import ESReadClient
+
+    adapter = DockerESAdapter(
+        "eval-es",
+        "sandbox-es",
+        timeout_s=10.0,
+        ca_cert_path="/etc/es/ca.crt",
+    )
     assert isinstance(adapter, ESAdapter)
     assert adapter.meta.is_mock is False
 
@@ -493,13 +500,20 @@ def test_docker_es_adapter_cli_wrapping_and_rbac(monkeypatch: pytest.MonkeyPatch
         adapter.put_pipeline("sandbox-es", "l15-read", "asa-pipe", {"processors": []})
     assert exc_403.value.http_status == 403
 
+    # Non-read/g5-sim role forbidden on get_index_mapping
+    with pytest.raises(WorkbenchError) as exc_map_403:
+        adapter.get_index_mapping("eval-es", "l15-c9", "idx")
+    assert exc_map_403.value.http_status == 403
+
     captured_cmds: list[list[str]] = []
+    captured_inputs: list[bytes | None] = []
 
     def fake_which(name: str) -> str | None:
         return "/usr/bin/docker" if name == "docker" else None
 
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         captured_cmds.append(list(cmd))
+        captured_inputs.append(kwargs.get("input"))
         url = cmd[-1]
         if url.endswith("/_cluster/health"):
             return subprocess.CompletedProcess(cmd, 0, b'{"status":"green"}\n200\n', b"")
@@ -508,6 +522,13 @@ def test_docker_es_adapter_cli_wrapping_and_rbac(monkeypatch: pytest.MonkeyPatch
                 cmd,
                 0,
                 b'{"asa-pipe":{"description":"ok","processors":[],"created_date_millis":1}}\n200\n',
+                b"",
+            )
+        if url.endswith("/idx/_mapping"):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                b'{"idx":{"mappings":{"dynamic":"strict","properties":{"source":{"properties":{"ip":{"type":"ip"}}}}}}}\n200\n',
                 b"",
             )
         if url.endswith("/idx/_count"):
@@ -524,20 +545,45 @@ def test_docker_es_adapter_cli_wrapping_and_rbac(monkeypatch: pytest.MonkeyPatch
     put_res = adapter.put_pipeline("sandbox-es", "l15-c9", "asa-pipe", {"processors": []})
     assert put_res["acknowledged"] is True
 
-    # Verify curlrc tmpfs path and zero embedded secrets in argv
+    # Verify --cacert, curlrc tmpfs path, zero -k fallback, and zero embedded secrets in argv
+    assert "--cacert" in captured_cmds[-1]
+    assert captured_cmds[-1][captured_cmds[-1].index("--cacert") + 1] == "/etc/es/ca.crt"
+    assert "-k" not in captured_cmds[-1]
     assert "/run/cm4/l15-c9.curlrc" in captured_cmds[-1]
     assert "--data-binary" in captured_cmds[-1]
 
-    # Verify simulate_pipeline & simulate_ingest_index on DockerESAdapter
+    # Verify simulate_pipeline & ES 9.x simulate_ingest_index wire payload
     sim_res = adapter.simulate_pipeline("eval-es", "l15-read", {"processors": []}, [{"_source": {}}], verbose=True)
     assert sim_res["acknowledged"] is True
-    g5_res = adapter.simulate_ingest_index("eval-es", "l15-g5-sim", "idx", {"processors": []}, [{"_source": {}}])
+    g5_pipeline = {"processors": [{"set": {"field": "source.ip", "value": "192.0.2.1"}}]}
+    g5_docs = [{"_source": {"message": "hi"}}]
+    g5_res = adapter.simulate_ingest_index("eval-es", "l15-g5-sim", "idx", g5_pipeline, g5_docs)
     assert g5_res["acknowledged"] is True
+    g5_url = captured_cmds[-1][-1]
+    assert "/_ingest/idx/_simulate?pipeline=" in g5_url
+    tmp_pid = g5_url.split("?pipeline=", 1)[1]
+    assert tmp_pid
+    assert captured_inputs[-1] is not None
+    g5_payload = json.loads(captured_inputs[-1].decode("utf-8"))
+    assert "pipeline" not in g5_payload
+    assert g5_payload["pipeline_substitutions"] == {tmp_pid: g5_pipeline}
+    assert g5_payload["docs"] == g5_docs
+
+    # Verify get_index_mapping unwraps ES envelope + ESReadClient integration
+    mapping = adapter.get_index_mapping("eval-es", "l15-read", "idx")
+    assert mapping["dynamic"] == "strict"
+    assert mapping["properties"]["source"]["properties"]["ip"]["type"] == "ip"
+    es_read = ESReadClient(adapter)
+    assert es_read.get_index_mapping("idx") == mapping
+    assert es_read.get_index_template_hash("idx") == sha256_prefixed(canonical_json_bytes(mapping))
 
     # Invalid role / pipeline_id / index / HTTP error status mappings
     with pytest.raises(WorkbenchError) as bad_idx:
         adapter.count_index_docs("eval-es", "l15-g5-sim", "../bad")
     assert bad_idx.value.http_status == 400
+    with pytest.raises(WorkbenchError) as bad_map_idx:
+        adapter.get_index_mapping("eval-es", "l15-read", "../bad")
+    assert bad_map_idx.value.http_status == 400
     with pytest.raises(WorkbenchError) as bad_pid:
         adapter.get_pipeline("sandbox-es", "l15-read", "../bad")
     assert bad_pid.value.http_status == 400
@@ -567,6 +613,47 @@ def test_docker_es_adapter_cli_wrapping_and_rbac(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr("shutil.which", lambda _: None)
     assert adapter.health("eval-es") is False
+
+
+def test_docker_es_adapter_tls_fails_closed_without_ca_cert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = {"subprocess": False}
+
+    def _never_run(*args: Any, **kwargs: Any) -> Any:
+        called["subprocess"] = True
+        raise AssertionError("subprocess.run must never execute without CA cert or explicit override")
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr("subprocess.run", _never_run)
+
+    # Default (ca_cert_path=None, allow_insecure_tls=False) MUST fail closed
+    default_adapter = DockerESAdapter("eval-es", "sandbox-es", timeout_s=5.0)
+    with pytest.raises(WorkbenchError) as exc_tls:
+        default_adapter.get_pipeline("eval-es", "l15-read", "asa-pipe")
+    assert exc_tls.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+    assert exc_tls.value.http_status == 503
+    assert "ES_CA_CERT_PATH" in exc_tls.value.detail
+    assert default_adapter.health("eval-es") is False
+    assert called["subprocess"] is False
+
+    # Explicit allow_insecure_tls=True permits curl -k opt-in
+    captured_cmds: list[list[str]] = []
+
+    def _ok_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        captured_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, b'{"status":"green"}\n200\n', b"")
+
+    monkeypatch.setattr("subprocess.run", _ok_run)
+    insecure_adapter = DockerESAdapter(
+        "eval-es",
+        "sandbox-es",
+        timeout_s=5.0,
+        allow_insecure_tls=True,
+    )
+    assert insecure_adapter.health("eval-es") is True
+    assert "-k" in captured_cmds[-1]
+    assert "--cacert" not in captured_cmds[-1]
 
 
 # ---------------------------------------------------------------------------
@@ -837,7 +924,7 @@ def test_http_llm_adapter_loopback_validation_live_server_and_caps(tmp_path: Pat
     oversize_flag = {"enabled": False}
 
     class _Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def do_GET(self) -> None:
@@ -995,3 +1082,332 @@ def test_config_lockfiles_prompt_and_pf_conf_present_and_valid() -> None:
 
     pf_text = (CONFIGS_DIR / "ops" / "pf.conf").read_text(encoding="utf-8")
     assert "pflog0" in pf_text and "127.0.0.0/8" in pf_text
+
+
+def test_http_llm_adapter_large_tokenize_and_inner_content_cap(tmp_path: Path) -> None:
+    key_file = tmp_path / "llm.key"
+    key_file.write_text("secret-tok\n", encoding="utf-8")
+    if os.name == "posix":
+        os.chmod(key_file, 0o600)
+
+    mode = {"chat": "envelope_fit"}
+
+    class _CapHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            if self.path == "/tokenize":
+                # >350 KiB JSON token list (previously broke 256 KiB cap; fits comfortably in 2 MiB)
+                body = json.dumps({"tokens": list(range(60000))}).encode("utf-8")
+                assert len(body) > 262144
+            elif self.path == "/v1/chat/completions":
+                if mode["chat"] == "envelope_fit":
+                    # Inner content is 65,000 B (<= 64 KiB); outer JSON envelope is > 65,536 B!
+                    resp = {
+                        "choices": [{"finish_reason": "stop", "message": {"content": "x" * 65000}}],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 500, "total_tokens": 600},
+                        "timings": {"prompt_ms": 50.0, "predicted_ms": 200.0},
+                        "extra_meta": "m" * 1000,
+                    }
+                    body = json.dumps(resp).encode("utf-8")
+                    assert len(body) > 65536
+                elif mode["chat"] == "inner_over":
+                    resp = {
+                        "choices": [{"finish_reason": "stop", "message": {"content": "x" * 66000}}],
+                    }
+                    body = json.dumps(resp).encode("utf-8")
+                else:
+                    # >128 KiB outer transport ceiling aborts streaming with OVERSIZE
+                    body = b'{"choices":[{"message":{"content":"' + (b"y" * 140000) + b'"}}]}'
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _CapHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = HttpLLMAdapter(f"http://127.0.0.1:{port}", key_file)
+        assert client.tokenize("large prompt") == 60000
+
+        # 65,000 B inner content in >65,536 B envelope succeeds cleanly
+        res_fit = client.chat_completions({"messages": []}, timeout_s=5.0, max_read_bytes=65536)
+        assert len(res_fit.raw_bytes) == 65000
+
+        # 66,000 B inner content fails closed with OVERSIZE
+        mode["chat"] = "inner_over"
+        with pytest.raises(WorkbenchError) as e_inner:
+            client.chat_completions({"messages": []}, timeout_s=5.0, max_read_bytes=65536)
+        assert e_inner.value.reason_code == ReasonCode.OVERSIZE
+
+        # >128 KiB outer transport fails closed with OVERSIZE
+        mode["chat"] = "outer_over"
+        with pytest.raises(WorkbenchError) as e_outer:
+            client.chat_completions({"messages": []}, timeout_s=5.0, max_read_bytes=65536)
+        assert e_outer.value.reason_code == ReasonCode.OVERSIZE
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_grok_mapping_canonical_macros_validators_and_helpers(tmp_path: Path) -> None:
+    import re
+
+    from parser_repair.config import WorkbenchConfig
+    from parser_repair.core.c5_linter import _check_static_regex, _count_paren_depth
+    from parser_repair.core.grok_mapping import (
+        STANDARD_GROK_MACROS,
+        GrokExpansionError,
+        check_docs_against_mapping,
+        expand_grok_macros,
+        expand_grok_with_captures,
+        flatten_leaf_fields,
+        infer_dissect_pattern,
+        load_env_sha256,
+        lookup_mapping_field,
+        validate_es_mapping_type,
+    )
+
+    assert len(STANDARD_GROK_MACROS) == 43
+    for name in STANDARD_GROK_MACROS:
+        expanded = expand_grok_macros(f"%{{{name}}}")
+        assert _count_paren_depth(expanded) < 8, f"{name} exceeded paren depth limit"
+        assert _check_static_regex(expanded, check_depth=True) is None, f"{name} failed static ReDoS"
+        re.compile(expanded)
+
+    # Compressed IPv6, full/abbr dates & loglevels, HOSTPORT, URIPATH
+    rx_v6, gmap = expand_grok_with_captures("src=%{IPV6:source.ip} dst=%{IP:destination.ip} hp=%{HOSTPORT:host}")
+    m = re.search(rx_v6, "src=2001:db8::1 dst=::ffff:192.0.2.1 hp=fw-01.local:443")
+    assert m is not None
+    assert {gmap[k][0]: m.group(k) for k in gmap} == {
+        "source.ip": "2001:db8::1",
+        "destination.ip": "::ffff:192.0.2.1",
+        "host": "fw-01.local:443",
+    }
+
+    # Bounded expansion & cycle detection
+    with pytest.raises(GrokExpansionError) as e_cyc:
+        expand_grok_macros("%{A}", {"A": "%{B}", "B": "%{A}"})
+    assert e_cyc.value.code == "grok_definition_cycle"
+
+    with pytest.raises(GrokExpansionError) as e_size:
+        expand_grok_macros("%{X}" * 100, {"X": "a" * 200}, max_chars=512)
+    assert e_size.value.code == "grok_expansion_oversize"
+
+    # flatten_leaf_fields skips ONLY _ingest/_ingest.*, preserves _smuggled
+    flat = flatten_leaf_fields(
+        {
+            "_ingest": {"timestamp": "2026-11-20T00:00:00Z"},
+            "_ingest.extra": "ignored",
+            "_id": "smuggled",
+            "source": {"ip": "192.0.2.1", "port": 443},
+        }
+    )
+    assert "_ingest" not in flat and "_ingest.timestamp" not in flat and "_ingest.extra" not in flat
+    assert flat["_id"] == "smuggled"
+    assert flat["source.ip"] == "192.0.2.1" and flat["source.port"] == 443
+
+    # validate_es_mapping_type strictness
+    assert validate_es_mapping_type("2026-11-20T10:15:01Z", "date") is True
+    assert validate_es_mapping_type("2026-02-30", "date") is False
+    assert validate_es_mapping_type(True, "integer") is False
+    assert validate_es_mapping_type(65536, "integer", field_path="source.port") is False
+    assert validate_es_mapping_type(443, "integer", field_path="source.port") is True
+    assert validate_es_mapping_type(float("nan"), "double") is False
+    assert validate_es_mapping_type(200, "byte") is False
+
+    # check_docs_against_mapping: scalar-on-object, object-on-scalar, smuggling, strict undeclared
+    mapping = {
+        "dynamic": "strict",
+        "properties": {
+            "source": {
+                "dynamic": "strict",
+                "properties": {"ip": {"type": "ip"}, "port": {"type": "integer"}},
+            },
+        },
+    }
+    fdef, is_strict, conflict = lookup_mapping_field(mapping, "source.ip.sub")
+    assert fdef is None and is_strict is True and conflict == "ip"
+    undec, wrong = check_docs_against_mapping(
+        [
+            {
+                "doc": {
+                    "_source": {
+                        "_hidden": "x",
+                        "source": "not-an-object",
+                        "extra": "bad",
+                    }
+                }
+            },
+            {"doc": {"_source": {"source": {"ip": {"nested": "bad"}}}}},
+        ],
+        mapping,
+    )
+    assert undec == 2  # _hidden + extra
+    assert wrong == 2  # scalar-on-object (source) + object-on-scalar (source.ip.nested)
+
+    # load_env_sha256 & infer_dissect_pattern
+    env_sha = load_env_sha256(REPO_ROOT)
+    assert env_sha.startswith("sha256:") and len(env_sha) == 71
+    cfg = WorkbenchConfig(project_root=REPO_ROOT, var_dir=tmp_path / "var")
+    assert load_env_sha256(cfg) == env_sha
+    assert load_env_sha256(tmp_path / "missing_root").endswith("0" * 64)
+
+    inferred = infer_dissect_pattern(
+        ["[192.0.2.1]->[443]"],
+        "[%{source.ip}]:[%{source.port}]",
+        {"source.ip": "192.0.2.1", "source.port": 443},
+    )
+    assert inferred == "[%{source.ip}]->[%{source.port}]"
+
+
+def test_config_finite_guards_loopback_validator_and_env_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from parser_repair.config import WorkbenchConfig, validate_loopback_url
+
+    assert validate_loopback_url("http://127.0.0.1:8080/v1/") == ("http", "127.0.0.1", 8080, "/v1")
+    with pytest.raises(ValueError):
+        validate_loopback_url("http://192.0.2.10:8080", "api_url")
+
+    # NaN / Inf rejected fail-closed on numeric config fields
+    for bad_float in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            WorkbenchConfig(project_root=REPO_ROOT, var_dir=tmp_path, c4_timeout_s=bad_float)
+        with pytest.raises(ValueError):
+            WorkbenchConfig(project_root=REPO_ROOT, var_dir=tmp_path, t2_median_tok_s=bad_float)
+        with pytest.raises(ValueError):
+            WorkbenchConfig(
+                project_root=REPO_ROOT,
+                var_dir=tmp_path,
+                job_budget_s=bad_float,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError):
+            WorkbenchConfig(
+                project_root=REPO_ROOT,
+                var_dir=tmp_path,
+                memory_ceiling_bytes=bad_float,  # type: ignore[arg-type]
+            )
+
+    # Env overrides in from_env()
+    monkeypatch.setenv("WORKBENCH_JOB_BUDGET_S", "1200")
+    monkeypatch.setenv("WORKBENCH_MEMORY_CEILING_BYTES", "1073741824")
+    monkeypatch.setenv("WORKBENCH_C4_TIMEOUT_S", "95.5")
+    monkeypatch.setenv("WORKBENCH_T2_MEDIAN_TOK_S", "33.5")
+    monkeypatch.setenv("ES_ALLOW_INSECURE_TLS", "true")
+    cfg = WorkbenchConfig.from_env(project_root=REPO_ROOT, var_dir=tmp_path / "env_var")
+    assert cfg.job_budget_s == 1200
+    assert cfg.memory_ceiling_bytes == 1073741824
+    assert cfg.c4_timeout_s == 95.5
+    assert cfg.t2_median_tok_s == 33.5
+    assert cfg.es_allow_insecure_tls is True
+
+    monkeypatch.setenv("ES_ALLOW_INSECURE_TLS", "not-a-bool")
+    with pytest.raises(ValueError):
+        WorkbenchConfig.from_env(project_root=REPO_ROOT, var_dir=tmp_path / "env_var2")
+
+
+def test_db_and_outbox_hot_path_queries_and_o1_tail_seek(tmp_path: Path) -> None:
+    from parser_repair.core.db import Database
+    from parser_repair.core.outbox import OutboxWriter, _read_last_jsonl_seq
+
+    schemas = SchemaRegistry(SPECS_DIR)
+    db = Database(tmp_path / "jobs.sqlite", SPECS_DIR / "schema.sql")
+    db.init_schema()
+    outbox = OutboxWriter(
+        db=db,
+        records_path=tmp_path / "records" / "run_records.jsonl",
+        lock_path=tmp_path / "locks" / "outbox.lock",
+        schemas=schemas,
+    )
+
+    cid1 = "case-0123456789abcdef"
+    cid2 = "case-fedcba9876543210"
+    db.enqueue_job(job_id="job-1", stream="s1", case_id=cid1, method="c4", mode="workflow")
+    db.enqueue_job(job_id="job-2", stream="s1", case_id=cid2, method="b1_v1", mode="workflow")
+    db.transition_job("job-1", "queued", "running")
+
+    assert db.count_jobs_by_state() == {"queued": 1, "running": 1}
+
+    env_sha = "sha256:" + ("a" * 64)
+    bundle_sha = "sha256:" + ("b" * 64)
+    base_rec: dict[str, Any] = {
+        "producer": "worker",
+        "commit_sha": "abcdef1",
+        "bundle_sha256": bundle_sha,
+        "environment_sha256": env_sha,
+        "mode": "workflow",
+        "outcome": "ok",
+    }
+    wide_metrics: dict[str, int] = {f"metric_{i:04d}": i for i in range(600)}
+    with db.write_tx() as conn:
+        outbox.append_in_tx(conn, {**base_rec, "job_id": "job-1", "step": "job_started"})
+        outbox.append_in_tx(
+            conn,
+            {
+                **base_rec,
+                "job_id": "job-1",
+                "step": "c4_attempt",
+                "metrics": wide_metrics,  # >9 KiB single JSONL line tests multi-chunk reverse seek
+            },
+        )
+    assert outbox.flush_pending() == 2
+    assert outbox.records_path.stat().st_size > 9000
+    assert _read_last_jsonl_seq(outbox.records_path) == 2
+
+    with db.write_tx() as conn:
+        outbox.append_in_tx(
+            conn,
+            {
+                **base_rec,
+                "job_id": None,
+                "mode": "system",
+                "step": "alarm_raised",
+                "outcome": "alarm",
+                "raised_by": "reconcile",
+                "reason_code": "unapproved_write",
+            },
+        )
+
+    assert outbox.flush_pending() == 1
+    assert _read_last_jsonl_seq(outbox.records_path) == 3
+
+    latest_any = db.get_latest_outbox_record_for_job("job-1")
+    assert latest_any is not None and latest_any["step"] == "c4_attempt"
+    latest_started = db.get_latest_outbox_record_for_job("job-1", steps=("job_started",))
+    assert latest_started is not None and latest_started["step"] == "job_started"
+    assert db.get_latest_outbox_record_for_job("job-none") is None
+
+    alarm_rows = db.query_alarm_outbox_rows()
+    assert len(alarm_rows) == 1 and alarm_rows[0]["step"] == "alarm_raised"
+    alarm_state = outbox.get_system_alarm_state()
+    assert alarm_state.refuse_run is True and len(alarm_state.open_alarms) == 1
+
+    # Ack alarm and verify SQL json_extract path clears refuse_run + tail seek advances seq cleanly
+    with db.write_tx() as conn:
+        outbox.append_in_tx(
+            conn,
+            {
+                **base_rec,
+                "job_id": None,
+                "mode": "system",
+                "step": "alarm_acked",
+                "outcome": "ok",
+                "raised_by": "operator",
+            },
+        )
+    assert outbox.flush_pending() == 1
+    assert _read_last_jsonl_seq(outbox.records_path) == 4
+    assert outbox.get_system_alarm_state().refuse_run is False
+    assert outbox.recover_and_verify().ok is True

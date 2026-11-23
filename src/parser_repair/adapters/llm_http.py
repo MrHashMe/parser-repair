@@ -10,21 +10,25 @@ from __future__ import annotations
 import ctypes
 import http.client
 import json
+import logging
 import math
 import os
 import ssl
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from parser_repair.adapters.base import AdapterMeta, LLMCompletionResult
+from parser_repair.config import validate_loopback_url
 from parser_repair.core.platform_io import check_secret_file_permissions
 from parser_repair.errors import ReasonCode, WorkbenchError
 
-_ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+logger = logging.getLogger(__name__)
+
 _WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _WINDOWS_STILL_ACTIVE = 259
+_TOKENIZE_MAX_READ_BYTES = 2 * 1024 * 1024  # 2 MiB: prevents large prompts hitting OVERSIZE
+_CHAT_TRANSPORT_MAX_BYTES = 131072  # 128 KiB outer JSON envelope transport ceiling against OOM
 
 
 def _safe_nonneg_int(val: Any, default: int = 0) -> int:
@@ -57,22 +61,6 @@ def _safe_nonneg_float(val: Any, default: float) -> float:
         except ValueError:
             return default
     return default
-
-
-def _validate_loopback_url(base_url: str) -> tuple[str, str, int, str]:
-    """Parse and validate that base_url strictly targets loopback HTTP(S)."""
-    parsed = urlparse(base_url.strip())
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"LLM base_url scheme must be http or https, got: {parsed.scheme!r}")
-    host = parsed.hostname
-    if host not in _ALLOWED_LOOPBACK_HOSTS:
-        raise ValueError(
-            f"LLM base_url must bind strictly to loopback (127.0.0.1/localhost/::1), got: {host!r}"
-        )
-    default_port = 443 if parsed.scheme == "https" else 80
-    port = parsed.port if parsed.port is not None else default_port
-    base_path = parsed.path.rstrip("/")
-    return parsed.scheme, host, port, base_path
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -112,7 +100,7 @@ class HttpLLMAdapter:
         *,
         pid_file: Path | None = None,
     ) -> None:
-        scheme, host, port, base_path = _validate_loopback_url(base_url)
+        scheme, host, port, base_path = validate_loopback_url(base_url, "LLM base_url")
         self.meta: AdapterMeta = AdapterMeta(
             mode="live",
             is_mock=False,
@@ -248,6 +236,7 @@ class HttpLLMAdapter:
         except WorkbenchError:
             raise
         except TimeoutError as exc:
+            logger.warning("LLM HTTP request timed out on %s %s after %.1fs", method, endpoint, eff_timeout_s)
             raise WorkbenchError(
                 ReasonCode.C4_TIMEOUT,
                 f"LLM HTTP request timed out after {eff_timeout_s:.1f}s",
@@ -255,6 +244,7 @@ class HttpLLMAdapter:
                 context={"timeout_s": eff_timeout_s},
             ) from exc
         except (OSError, http.client.HTTPException) as exc:
+            logger.warning("LLM HTTP connection error on %s %s: %s", method, endpoint, type(exc).__name__)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"LLM HTTP connection error: {exc}",
@@ -298,7 +288,7 @@ class HttpLLMAdapter:
             "/tokenize",
             payload,
             timeout_s=15.0,
-            max_read_bytes=262144,
+            max_read_bytes=_TOKENIZE_MAX_READ_BYTES,
             require_auth=True,
         )
         if status != 200:
@@ -336,6 +326,8 @@ class HttpLLMAdapter:
         max_read_bytes: int = 65536,
     ) -> LLMCompletionResult:
         """Invoke POST /v1/chat/completions with bounded HTTP read and timing capture."""
+        reply_cap = max(1, int(max_read_bytes))
+        transport_cap = max(_CHAT_TRANSPORT_MAX_BYTES, reply_cap + 65536)
         body = json.dumps(request_payload, separators=(",", ":"), ensure_ascii=False).encode(
             "utf-8"
         )
@@ -345,18 +337,20 @@ class HttpLLMAdapter:
             "/v1/chat/completions",
             body,
             timeout_s=timeout_s,
-            max_read_bytes=max_read_bytes,
+            max_read_bytes=transport_cap,
             require_auth=True,
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         if status in (401, 403):
+            logger.warning("LLM /v1/chat/completions auth failure (HTTP %d)", status)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"LLM authentication failed (HTTP {status})",
                 http_status=503,
             )
         if status >= 500 or status != 200:
+            logger.warning("LLM /v1/chat/completions returned unexpected HTTP %d", status)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"LLM /v1/chat/completions returned HTTP {status}",
@@ -366,6 +360,14 @@ class HttpLLMAdapter:
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
+            if len(raw) > reply_cap:
+                logger.warning("LLM non-JSON reply exceeded %d byte cap", reply_cap)
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    f"LLM HTTP response exceeded {reply_cap} byte cap",
+                    http_status=422,
+                    context={"max_read_bytes": reply_cap, "bytes_read": len(raw)},
+                ) from None
             # Pass raw non-JSON bytes directly downstream so C5 catches not_json cleanly
             return LLMCompletionResult(
                 raw_bytes=raw,
@@ -396,6 +398,18 @@ class HttpLLMAdapter:
         else:
             content_text = str(raw_content)
         raw_reply_bytes = content_text.encode("utf-8")
+        if len(raw_reply_bytes) > reply_cap:
+            logger.warning(
+                "LLM completion content exceeded %d byte cap (%d bytes)",
+                reply_cap,
+                len(raw_reply_bytes),
+            )
+            raise WorkbenchError(
+                ReasonCode.OVERSIZE,
+                f"LLM completion content exceeded {reply_cap} byte cap",
+                http_status=422,
+                context={"max_read_bytes": reply_cap, "bytes_read": len(raw_reply_bytes)},
+            )
         finish_reason = str(choice0.get("finish_reason") or "stop")
 
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}

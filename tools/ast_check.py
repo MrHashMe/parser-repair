@@ -34,9 +34,10 @@ MODULE_LAYERS: dict[str, tuple[int, int]] = {
     "parser_repair.errors": (0, 1),
     "parser_repair.config": (0, 2),
     "parser_repair.core.platform_io": (0, 3),
-    "parser_repair.core.schemas": (0, 4),
-    "parser_repair.adapters.base": (0, 5),
-    "parser_repair.adapters": (0, 6),
+    "parser_repair.core.grok_mapping": (0, 4),
+    "parser_repair.core.schemas": (0, 5),
+    "parser_repair.adapters.base": (0, 6),
+    "parser_repair.adapters": (0, 7),
     # Layer 1 (same-layer allowed ONLY: core.outbox -> core.db)
     "parser_repair.core.db": (1, 0),
     "parser_repair.core.cas": (1, 0),
@@ -66,6 +67,7 @@ MODULE_LAYERS: dict[str, tuple[int, int]] = {
     # Layer 4 (orchestration, evaluation, loopback API & thin CLI)
     "parser_repair.core.worker": (4, 0),
     "parser_repair.core.evaluator": (4, 1),
+    "parser_repair.core.control_plane": (4, 0),
     "parser_repair.api": (4, 2),
     "parser_repair.api.models": (4, 0),
     "parser_repair.api.app": (4, 1),
@@ -92,12 +94,16 @@ PERMITTED_SAME_LAYER_EDGES: dict[int, set[tuple[str, str]]] = {
     3: set(),  # Strictly NO Layer-3 -> Layer-3 imports!
     4: {
         ("parser_repair.core.evaluator", "parser_repair.core.worker"),
+        ("parser_repair.core.control_plane", "parser_repair.core.worker"),
+        ("parser_repair.core.control_plane", "parser_repair.core.evaluator"),
         ("parser_repair.api.app", "parser_repair.api.models"),
         ("parser_repair.api.app", "parser_repair.core.worker"),
+        ("parser_repair.api.app", "parser_repair.core.control_plane"),
         ("parser_repair.api", "parser_repair.api.app"),
         ("parser_repair.api", "parser_repair.api.models"),
         ("parser_repair.cli.main", "parser_repair.core.worker"),
         ("parser_repair.cli.main", "parser_repair.core.evaluator"),
+        ("parser_repair.cli.main", "parser_repair.core.control_plane"),
         ("parser_repair.cli.main", "parser_repair.api.app"),
         ("parser_repair.cli", "parser_repair.cli.main"),
     },

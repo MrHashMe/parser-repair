@@ -6,14 +6,22 @@ variable "docker_host" {
   default     = null
 }
 
+# IMPORTANT (Tier-2 Pre-Apply Requirement):
+# The default `es_image_ref` below carries a non-pullable placeholder digest containing
+# `000000000000` (matching `configs/env.lock.json` pending live Mac pull). Before running
+# `terraform apply`, you MUST pull Elasticsearch 9.5.5, inspect its real immutable RepoDigest:
+#   docker pull docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+#   docker inspect --format='{{index .RepoDigests 0}}' docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+# and set `es_image_ref` in `terraform.tfvars` (never apply with an all-zero placeholder substring
+# like `000000000000` — Docker will reject it with `manifest unknown`).
 variable "es_image_ref" {
-  description = "Digest-pinned multi-arch Elasticsearch 9.5.x image reference matching configs/env.lock.json (Tier-2 placeholder digest 82ac14f4...9550 pending live Mac docker pull)."
+  description = "Digest-pinned multi-arch Elasticsearch 9.5.x image reference. WARNING: default contains non-pullable Tier-2 placeholder `000000000000`; MUST override with real `docker inspect` RepoDigest before `terraform apply`."
   type        = string
   default     = "docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550"
 
   validation {
     condition     = can(regex("@sha256:[0-9a-f]{64}$", var.es_image_ref))
-    error_message = "es_image_ref MUST be pinned by immutable @sha256:<64hex> digest."
+    error_message = "es_image_ref MUST be pinned by immutable @sha256:<64hex> digest (and replaced with a real pulled digest without `000000000000` placeholder substrings before `terraform apply`)."
   }
 }
 

@@ -19,6 +19,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import stat
 import subprocess
 import sys
@@ -62,6 +63,161 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "tables/eval_summary.md",
     "tables/eval_summary.tex",
 )
+
+REPORT_PDF_MIN_PAGES: int = 8
+REPORT_PDF_MAX_PAGES: int = 15
+
+# Matches all 9 mandatory numbered top-level sections of `docs/IMPLEMENTATION_REPORT.pdf`
+# (synchronized with `docs/IMPLEMENTATION_PLAN.md` §1.4 & `docs/IMPLEMENTATION_REPORT.md`).
+REQUIRED_REPORT_SECTION_PATTERNS: tuple[tuple[int, str, re.Pattern[str]], ...] = (
+    (1, "1. Executive Summary", re.compile(r"(?im)^\s*1\.\s+.*executive\s+summary")),
+    (
+        2,
+        "2. Architecture / Traceability",
+        re.compile(r"(?im)^\s*2\.\s+.*(?:architecture|traceability|alignment)"),
+    ),
+    (
+        3,
+        "3. Traceability / Architecture",
+        re.compile(r"(?im)^\s*3\.\s+.*(?:traceability|architecture)"),
+    ),
+    (4, "4. Core Engineering", re.compile(r"(?im)^\s*4\.\s+.*core\s+engineering")),
+    (
+        5,
+        "5. Testing / Validation / AI",
+        re.compile(r"(?im)^\s*5\.\s+.*(?:testing|validation|ai/ml|guardrails)"),
+    ),
+    (
+        6,
+        "6. Empirical Evaluation / Testing",
+        re.compile(r"(?im)^\s*6\.\s+.*(?:evaluation|testing|empirical)"),
+    ),
+    (
+        7,
+        "7. Reproducibility / Deployment / IaC",
+        re.compile(r"(?im)^\s*7\.\s+.*(?:reproducibility|deployment|iac)"),
+    ),
+    (
+        8,
+        "8. Limitations / Roadmap / AI Log",
+        re.compile(r"(?im)^\s*8\.\s+.*(?:limitations|roadmap|ai-assisted|contribution)"),
+    ),
+    (
+        9,
+        "9. Contribution / Declaration / Limitations",
+        re.compile(r"(?im)^\s*9\.\s+.*(?:contribution|declaration|limitations|lessons)"),
+    ),
+)
+
+_LOCAL_PATH_LEAK_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?:[A-Z]:[\\/]+Users[\\/]|/(?:Users|home)/[^\s<\"']+)"
+)
+_JUNIT_HOSTNAME_ATTR_RE: re.Pattern[str] = re.compile(r'\bhostname=["\']([^"\']*)["\']')
+_COVERAGE_SOURCE_TAG_RE: re.Pattern[str] = re.compile(r"<source>([^<]*)</source>")
+_ALLOWED_JUNIT_HOSTNAMES: frozenset[str] = frozenset({"", "redacted-host", "localhost"})
+
+
+def check_implementation_report_pdf(
+    project_root: Path,
+) -> tuple[bool, bool, list[str], dict[str, Any]]:
+    """Verify `docs/IMPLEMENTATION_REPORT.pdf` exists, has 8-15 pages, and all 9 section headings."""
+    pdf_path = project_root / "docs" / "IMPLEMENTATION_REPORT.pdf"
+    if not pdf_path.is_file():
+        return False, True, ["Missing docs/IMPLEMENTATION_REPORT.pdf"], {"missing": True}
+
+    issues: list[str] = []
+    header = pdf_path.read_bytes()[:8]
+    if not header.startswith(b"%PDF-"):
+        return (
+            False,
+            False,
+            ["Corrupt docs/IMPLEMENTATION_REPORT.pdf (invalid PDF header)"],
+            {"missing": False, "valid_pdf_header": False},
+        )
+
+    meta: dict[str, Any] = {"missing": False, "valid_pdf_header": True}
+    try:
+        import fitz
+    except ImportError:
+        meta["fitz_available"] = False
+        return True, False, [], meta
+
+    meta["fitz_available"] = True
+    try:
+        doc = fitz.open(str(pdf_path))
+        try:
+            page_count = len(doc)
+            full_text = "\n".join(page.get_text() for page in doc)
+        finally:
+            doc.close()
+    except Exception as exc:
+        return (
+            False,
+            False,
+            [f"Failed to parse docs/IMPLEMENTATION_REPORT.pdf via fitz: {exc}"],
+            meta,
+        )
+
+    meta["page_count"] = page_count
+    if not (REPORT_PDF_MIN_PAGES <= page_count <= REPORT_PDF_MAX_PAGES):
+        issues.append(
+            f"docs/IMPLEMENTATION_REPORT.pdf page count {page_count} outside required "
+            f"[{REPORT_PDF_MIN_PAGES}, {REPORT_PDF_MAX_PAGES}] range"
+        )
+
+    matched_sections: list[int] = []
+    missing_sections: list[str] = []
+    for sec_num, label, pattern in REQUIRED_REPORT_SECTION_PATTERNS:
+        if pattern.search(full_text):
+            matched_sections.append(sec_num)
+        else:
+            missing_sections.append(label)
+
+    meta["matched_sections"] = matched_sections
+    meta["missing_sections"] = missing_sections
+    if missing_sections:
+        issues.append(
+            "docs/IMPLEMENTATION_REPORT.pdf missing required section heading(s): "
+            + ", ".join(missing_sections)
+        )
+
+    return len(issues) == 0, False, issues, meta
+
+
+def check_xml_host_metadata(artifacts_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
+    """Verify `artifacts/pytest.xml` and `artifacts/coverage.xml` contain zero host-path/name leaks."""
+    leaks: list[str] = []
+    checked: list[str] = []
+
+    for rel_name in ("pytest.xml", "coverage.xml"):
+        xml_path = artifacts_dir / rel_name
+        if not xml_path.is_file():
+            continue
+        checked.append(rel_name)
+        text = xml_path.read_text(encoding="utf-8", errors="replace")
+        if _LOCAL_PATH_LEAK_RE.search(text):
+            leaks.append(
+                f"Local host user-directory path leak detected in artifacts/{rel_name} "
+                "(run `python tools/tasks.py test` to sanitize)"
+            )
+        if rel_name == "pytest.xml":
+            for m in _JUNIT_HOSTNAME_ATTR_RE.finditer(text):
+                host_val = m.group(1).strip()
+                if host_val not in _ALLOWED_JUNIT_HOSTNAMES:
+                    leaks.append(
+                        f"Unredacted hostname `{host_val}` leaked in artifacts/pytest.xml "
+                        '(expected `hostname="redacted-host"`)'
+                    )
+        if rel_name == "coverage.xml":
+            for m in _COVERAGE_SOURCE_TAG_RE.finditer(text):
+                src_val = m.group(1).strip()
+                if ":" in src_val or src_val.startswith(("/", "\\")):
+                    leaks.append(
+                        f"Absolute <source> path `{src_val}` leaked in artifacts/coverage.xml "
+                        "(expected `<source>.</source>`)"
+                    )
+
+    return len(leaks) == 0, leaks, {"files_checked": checked, "leaks": leaks}
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -401,7 +557,22 @@ def verify_submission(
     for m in tbl_missing:
         _record_missing(f"Missing required table: artifacts/{m}")
 
-    # 9. Honest historical Windows spike reference (NEVER crash on absent validation/ dir!)
+    # 9. Implementation Report PDF (8-15 pages, all 9 required section headings)
+    pdf_ok, pdf_missing, pdf_issues, pdf_meta = check_implementation_report_pdf(root)
+    checks["implementation_report_pdf"] = {"ok": pdf_ok, **pdf_meta}
+    if pdf_missing:
+        for issue in pdf_issues:
+            _record_missing(issue)
+    elif not pdf_ok:
+        errors.extend(pdf_issues)
+
+    # 10. Sanitized XML artifacts (zero local Windows/POSIX path or hostname leaks)
+    xml_ok, xml_leaks, xml_meta = check_xml_host_metadata(artifacts_dir)
+    checks["xml_metadata_sanitized"] = {"ok": xml_ok, **xml_meta}
+    for leak in xml_leaks:
+        _record_missing(leak)
+
+    # 11. Honest historical Windows spike reference (NEVER crash on absent validation/ dir!)
     validation_dir_present = (root / "validation").is_dir()
     checks["historical_windows_spikes"] = {
         "ok": True,

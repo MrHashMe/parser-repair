@@ -7,12 +7,32 @@ macOS, and Linux (and delegated to by `Makefile`).
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
+_JUNIT_HOSTNAME_RE: re.Pattern[str] = re.compile(r'\bhostname=(["\'])[^"\']*\1')
+_COVERAGE_SOURCE_RE: re.Pattern[str] = re.compile(r"<source>[^<]*</source>")
+
+
+def sanitize_test_xml_artifacts(artifacts_dir: Path) -> None:
+    """Strip hostnames and absolute repo paths from JUnit/Cobertura XML artifacts in place."""
+    pytest_xml = artifacts_dir / "pytest.xml"
+    if pytest_xml.is_file():
+        raw = pytest_xml.read_text(encoding="utf-8")
+        sanitized = _JUNIT_HOSTNAME_RE.sub('hostname="redacted-host"', raw)
+        if sanitized != raw:
+            pytest_xml.write_text(sanitized, encoding="utf-8")
+
+    coverage_xml = artifacts_dir / "coverage.xml"
+    if coverage_xml.is_file():
+        raw = coverage_xml.read_text(encoding="utf-8")
+        sanitized = _COVERAGE_SOURCE_RE.sub("<source>.</source>", raw)
+        if sanitized != raw:
+            coverage_xml.write_text(sanitized, encoding="utf-8")
 
 
 def _run_step(label: str, cmd: list[str]) -> int:
@@ -37,7 +57,7 @@ def _run_sequence(steps: list[tuple[str, list[str]]]) -> int:
 
 def target_test() -> int:
     py = sys.executable
-    return _run_sequence(
+    rc = _run_sequence(
         [
             (
                 "pytest-cov",
@@ -55,6 +75,8 @@ def target_test() -> int:
             ),
         ]
     )
+    sanitize_test_xml_artifacts(PROJECT_ROOT / "artifacts")
+    return rc
 
 
 def target_check_arch() -> int:
