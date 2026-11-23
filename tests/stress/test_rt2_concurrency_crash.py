@@ -807,7 +807,7 @@ def test_rt2_05_filelock_fast_blocking_multithread_and_subprocess_kill_recovery(
     src_path = str(Path(__file__).resolve().parents[2] / "src")
     env["PYTHONPATH"] = f"{src_path}{os.pathsep}{env.get('PYTHONPATH', '')}"
 
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", child_code, str(proc_lock)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

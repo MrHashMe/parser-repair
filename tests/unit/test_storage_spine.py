@@ -118,7 +118,7 @@ def test_config_from_env_and_loopback_guards(
 
     # Non-loopback host/URLs MUST be rejected:
     with pytest.raises(ValueError):
-        WorkbenchConfig(project_root=project_root, bind_host="0.0.0.0")
+        WorkbenchConfig(project_root=project_root, bind_host="0.0.0.0")  # noqa: S104
     with pytest.raises(ValueError):
         WorkbenchConfig(project_root=project_root, llm_base_url="https://api.openai.com")
     with pytest.raises(ValueError):
