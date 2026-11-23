@@ -241,3 +241,37 @@ def test_rsigma_live_cli_dispatch_mocked(monkeypatch: pytest.MonkeyPatch) -> Non
     assert res.lost_alerts == 0
     assert res.added_alerts == 0
     assert res.vacuous is False
+
+
+def test_rsigma_unsupported_modifier_fails_closed_even_under_short_circuit() -> None:
+    """Unsupported modifiers MUST fail closed in `_validate_selection_modifiers` even when an
+    earlier AND/OR predicate short-circuits before `_match_field_predicate` runs.
+    """
+    short_circuit_and = {
+        "id": "sc-and-unsupported-mod",
+        "detection": {
+            "sel": {
+                "event.code": "302013",
+                "destination.port|gt": 1024,
+            },
+            "condition": "sel",
+        },
+    }
+    # First key (`event.code == "302013"`) fails on `event.code == "999999"`, so `all()`
+    # short-circuits; `_validate_selection_modifiers` MUST still fail closed with ValueError!
+    with pytest.raises(ValueError, match="Unsupported Sigma field modifier"):
+        evaluate_sigma_rule(short_circuit_and, {"event": {"code": "999999"}})
+
+    short_circuit_or = {
+        "id": "sc-or-unsupported-mod",
+        "detection": {
+            "sel": [
+                {"event.code": "302013"},
+                {"destination.port|lte": 1024},
+            ],
+            "condition": "sel",
+        },
+    }
+    # First list item matches; `_validate_selection_modifiers` MUST still reject `|lte`!
+    with pytest.raises(ValueError, match="Unsupported Sigma field modifier"):
+        evaluate_sigma_rule(short_circuit_or, {"event": {"code": "302013"}})

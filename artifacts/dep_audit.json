@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T01:10:53Z",
+  "generated_at": "2026-11-23T05:38:19Z",
   "audit_mode": "offline_policy_audit_only",
   "network_calls_made": false,
   "sbom_scope": "transitive_closure",

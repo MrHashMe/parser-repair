@@ -2,10 +2,11 @@
 
 NEVER modifies `src/` in-place! Copies `src/parser_repair/` into an isolated
 `tempfile.TemporaryDirectory()`, applies curated high-value decision mutations
-(`30-60` mutants across trusted core modules), runs targeted fast pytest suites
+(`34` balanced core FSM/gate/persistence mutants + `8` surgical Rounds 1–4 security
+and concurrency guard mutants = `42` total mutants), runs targeted fast pytest suites
 in parallel subprocesses (`timeout=15 s`) with `PYTHONPATH` + pytest `pythonpath`
-override pointing strictly to the mutated copy, writes `artifacts/mutation_report.json`
-in `< 30 s`, and exits `0` iff `kill_rate >= --min-kill` (default `0.85`).
+override pointing strictly to the mutated copy, writes `artifacts/mutation_report.json`,
+and exits `0` iff `kill_rate >= --min-kill` (default `0.85`).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 # Target trusted modules -> fast focused pytest files exercising their invariants
 MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
@@ -90,6 +91,125 @@ HIGH_VALUE_FUNCTIONS: dict[str, frozenset[str]] = {
     ),
 }
 
+
+@dataclass(frozen=True)
+class TargetedGuardSpec:
+    """Surgical AST mutant targeting a critical Rounds 1–4 security or concurrency guard."""
+
+    guard_key: str
+    rel_module: str
+    function_name: str
+    mode: Literal["disable_if", "force_if_true", "disable_unary_not"]
+    test_substr: str
+    body_substr: str | None
+    description: str
+    test_files: tuple[str, ...]
+
+
+# 8 surgical AST mutants covering critical Rounds 1–4 hardening guards across all layers
+TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
+    TargetedGuardSpec(
+        guard_key="c5_underscore_prefix",
+        rel_module="core/c5_linter.py",
+        function_name="_is_valid_field_name",
+        mode="disable_unary_not",
+        test_substr="not name.startswith('_')",
+        body_substr=None,
+        description="guard: disable leading-'_' field rejection (not name.startswith('_') -> True)",
+        test_files=(
+            "tests/adversarial/test_rt3_gates_es_sigma.py::test_rt3_crit1_underscore_field_smuggling_blocked_in_c5_g2_and_g5",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c6_g5_underscore_smuggle",
+        rel_module="core/c6_c7_gates.py",
+        function_name="_check_docs_against_mapping",
+        mode="disable_if",
+        test_substr="field_path.startswith('_')",
+        body_substr="undeclared += 1",
+        description="guard: disable G5 leading-'_' field smuggling check (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_gates_es_sigma.py::test_rt3_crit1_underscore_field_smuggling_blocked_in_c5_g2_and_g5",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="rsigma_unsupported_modifier",
+        rel_module="core/rsigma_runner.py",
+        function_name="_validate_selection_modifiers",
+        mode="disable_if",
+        test_substr="unknown",
+        body_substr="Unsupported Sigma field modifier",
+        description="guard: disable pre-eval unsupported Sigma modifier check (if unknown -> False)",
+        test_files=(
+            "tests/unit/test_rsigma_runner.py::test_rsigma_unsupported_modifier_fails_closed_even_under_short_circuit",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="outbox_non_lf_tail",
+        rel_module="core/outbox.py",
+        function_name="_validate_and_clean_non_lf_tail_unlocked",
+        mode="force_if_true",
+        test_substr="last_byte == b'\\n'",
+        body_substr="return",
+        description="guard: bypass non-LF tail validation & cleanup (if last_byte == b'\\n' -> True)",
+        test_files=(
+            "tests/stress/test_rt2_concurrency_crash.py::test_rt2_02_outbox_flush_recovers_torn_unflushed_tail_and_fails_closed_on_flushed_damage",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c9_tx2_revocation",
+        rel_module="core/c9_release.py",
+        function_name="activate_job",
+        mode="disable_if",
+        test_substr="db.is_approval_revoked(approval_sha256, conn=conn)",
+        body_substr="revoked_after_es = True",
+        description="guard: disable C9 TX-2 post-ES revocation check (if is_approval_revoked -> False)",
+        test_files=(
+            "tests/stress/test_rt2_concurrency_crash.py::test_rt2_01b_activate_tx2_revocation_aborts_into_t12b_reinstall",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="evidence_dup_zip_member",
+        rel_module="core/evidence_export.py",
+        function_name="verify_evidence_zip",
+        mode="disable_if",
+        test_substr="len(raw_names) != len(set(raw_names))",
+        body_substr="Duplicate zip member names",
+        description="guard: disable duplicate zip member check in verify_evidence_zip (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt1_security_fuzz.py::test_rt1_03_evidence_zip_blocks_duplicates_drive_letters_and_symlinks",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="evaluator_adr033_n_clusters",
+        rel_module="core/evaluator.py",
+        function_name="symmetric_verdict",
+        mode="disable_if",
+        test_substr="n_clusters < 2",
+        body_substr="Inconclusive",
+        description="guard: disable ADR-033 n_clusters < 2 -> Inconclusive guard (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_pipeline_eval.py::test_crit2_symmetric_verdict_adr033_all_branches",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="es_docker_non_2xx_fail_closed",
+        rel_module="adapters/es_docker.py",
+        function_name="_exec_curl",
+        mode="disable_if",
+        test_substr="200 <= http_status < 300",
+        body_substr="ReasonCode.ES_ERROR",
+        description="guard: disable DockerESAdapter non-2xx HTTP fail-closed check (if -> False)",
+        test_files=(
+            "tests/stress/test_rt4_live_e2e_torture.py::test_rt4_04_docker_es_adapter_non_2xx_flag_injection_curl_flags_and_rbac",
+        ),
+    ),
+)
+
+_TARGETED_GUARD_BY_KEY: dict[str, TargetedGuardSpec] = {
+    spec.guard_key: spec for spec in TARGETED_GUARD_MUTANTS
+}
+
 _CMP_SWAP: dict[type[ast.cmpop], tuple[type[ast.cmpop], str]] = {
     ast.Eq: (ast.NotEq, "== -> !="),
     ast.NotEq: (ast.Eq, "!= -> =="),
@@ -146,6 +266,127 @@ def _is_main_guard(node: ast.If) -> bool:
         and isinstance(test.left, ast.Name)
         and test.left.id == "__name__"
     )
+
+
+def _test_target_exists(project_root: Path, target: str) -> bool:
+    """Return True iff the pytest file path (stripping optional `::node_id`) exists."""
+    file_part = target.split("::", 1)[0]
+    return (project_root / file_part).is_file()
+
+
+def _matches_targeted_if(node: ast.If, spec: TargetedGuardSpec) -> bool:
+    test_src = ast.unparse(node.test)
+    if spec.test_substr not in test_src:
+        return False
+    if spec.body_substr is not None:
+        body_src = "\n".join(ast.unparse(stmt) for stmt in node.body)
+        if spec.body_substr not in body_src:
+            return False
+    return True
+
+
+def _locate_targeted_guard_line(tree: ast.Module, spec: TargetedGuardSpec) -> int:
+    """Locate the unique AST line matching `spec`; raises RuntimeError if 0 or >1 matches."""
+    matched_lines: list[int] = []
+
+    class _Finder(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.func_stack: list[str] = []
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self.func_stack.append(node.name)
+            self.generic_visit(node)
+            self.func_stack.pop()
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            self.func_stack.append(node.name)
+            self.generic_visit(node)
+            self.func_stack.pop()
+
+        def visit_If(self, node: ast.If) -> None:
+            if (
+                spec.mode in ("disable_if", "force_if_true")
+                and self.func_stack
+                and self.func_stack[-1] == spec.function_name
+                and _matches_targeted_if(node, spec)
+            ):
+                matched_lines.append(node.lineno)
+            self.generic_visit(node)
+
+        def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
+            if (
+                spec.mode == "disable_unary_not"
+                and isinstance(node.op, ast.Not)
+                and self.func_stack
+                and self.func_stack[-1] == spec.function_name
+                and spec.test_substr in ast.unparse(node)
+            ):
+                matched_lines.append(node.lineno)
+            self.generic_visit(node)
+
+    _Finder().visit(tree)
+    if len(matched_lines) != 1:
+        raise RuntimeError(
+            f"Targeted guard {spec.guard_key!r} in {spec.rel_module}:{spec.function_name} "
+            f"expected 1 unique AST match, found {len(matched_lines)} ({matched_lines})"
+        )
+    return matched_lines[0]
+
+
+def _apply_targeted_guard_mutation(tree: ast.Module, spec: TargetedGuardSpec) -> ast.Module:
+    """Apply a single deterministic Rounds 1–4 security/concurrency guard mutation."""
+
+    class _GuardMutator(ast.NodeTransformer):
+        def __init__(self) -> None:
+            self.func_stack: list[str] = []
+            self.applied_count: int = 0
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+            self.func_stack.append(node.name)
+            result = self.generic_visit(node)
+            self.func_stack.pop()
+            return result
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+            self.func_stack.append(node.name)
+            result = self.generic_visit(node)
+            self.func_stack.pop()
+            return result
+
+        def visit_If(self, node: ast.If) -> ast.AST:
+            if (
+                spec.mode in ("disable_if", "force_if_true")
+                and self.func_stack
+                and self.func_stack[-1] == spec.function_name
+                and _matches_targeted_if(node, spec)
+            ):
+                node.test = ast.Constant(value=(spec.mode == "force_if_true"))
+                self.applied_count += 1
+                return node
+            return self.generic_visit(node)
+
+        def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+            if (
+                spec.mode == "disable_unary_not"
+                and isinstance(node.op, ast.Not)
+                and self.func_stack
+                and self.func_stack[-1] == spec.function_name
+                and spec.test_substr in ast.unparse(node)
+            ):
+                self.applied_count += 1
+                return ast.Constant(value=True)
+            return self.generic_visit(node)
+
+    mutator = _GuardMutator()
+    mutated = mutator.visit(copy.deepcopy(tree))
+    ast.fix_missing_locations(mutated)
+    if mutator.applied_count != 1:
+        raise RuntimeError(
+            f"Targeted guard mutation {spec.guard_key!r} expected 1 application, "
+            f"applied {mutator.applied_count}"
+        )
+    assert isinstance(mutated, ast.Module)
+    return mutated
 
 
 def _collect_candidates_in_tree(
@@ -210,9 +451,19 @@ def _collect_candidates_in_tree(
                     if self.in_if_test:
                         _, desc = _CMP_SWAP[op_cls]
                         bp = _base_prio(self.func_stack[-1])
-                        op_prio = 1 if op_cls in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE) else 2
+                        op_prio = (
+                            1
+                            if op_cls in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+                            else 2
+                        )
                         candidates.append(
-                            (bp + op_prio, node.lineno, self.func_stack[-1], f"cmp:{self.site_counter}", desc)
+                            (
+                                bp + op_prio,
+                                node.lineno,
+                                self.func_stack[-1],
+                                f"cmp:{self.site_counter}",
+                                desc,
+                            )
                         )
                     self.site_counter += 1
             self.generic_visit(node)
@@ -222,11 +473,23 @@ def _collect_candidates_in_tree(
                 bp = _base_prio(self.func_stack[-1])
                 if isinstance(node.op, ast.And):
                     candidates.append(
-                        (bp + 3, node.lineno, self.func_stack[-1], f"boolop:{self.site_counter}", "and -> or")
+                        (
+                            bp + 3,
+                            node.lineno,
+                            self.func_stack[-1],
+                            f"boolop:{self.site_counter}",
+                            "and -> or",
+                        )
                     )
                 elif isinstance(node.op, ast.Or):
                     candidates.append(
-                        (bp + 3, node.lineno, self.func_stack[-1], f"boolop:{self.site_counter}", "or -> and")
+                        (
+                            bp + 3,
+                            node.lineno,
+                            self.func_stack[-1],
+                            f"boolop:{self.site_counter}",
+                            "or -> and",
+                        )
                     )
                 self.site_counter += 1
             self.generic_visit(node)
@@ -238,9 +501,19 @@ def _collect_candidates_in_tree(
                 and isinstance(node.value.value, bool)
             ):
                 bp = _base_prio(self.func_stack[-1])
-                desc = "return True -> return False" if node.value.value else "return False -> return True"
+                desc = (
+                    "return True -> return False"
+                    if node.value.value
+                    else "return False -> return True"
+                )
                 candidates.append(
-                    (bp + 1, node.lineno, self.func_stack[-1], f"retbool:{self.site_counter}", desc)
+                    (
+                        bp + 1,
+                        node.lineno,
+                        self.func_stack[-1],
+                        f"retbool:{self.site_counter}",
+                        desc,
+                    )
                 )
                 self.site_counter += 1
             self.generic_visit(node)
@@ -251,10 +524,18 @@ def _collect_candidates_in_tree(
 
 
 def apply_single_mutation(source: str, target_kind_key: str) -> str:
-    """Apply exactly one AST mutation identified by `target_kind_key` (`<type>:<site_idx>`)."""
+    """Apply exactly one AST mutation identified by `target_kind_key` (`<type>:<site_or_guard>`)."""
     tree = ast.parse(source)
-    kind_type, idx_str = target_kind_key.split(":", 1)
-    target_idx = int(idx_str)
+    kind_type, payload = target_kind_key.split(":", 1)
+
+    if kind_type == "guard":
+        guard_spec = _TARGETED_GUARD_BY_KEY.get(payload)
+        if guard_spec is None:
+            raise RuntimeError(f"Unknown targeted guard key: {payload!r}")
+        mutated_tree = _apply_targeted_guard_mutation(tree, guard_spec)
+        return ast.unparse(mutated_tree) + "\n"
+
+    target_idx = int(payload)
 
     class _Mutator(ast.NodeTransformer):
         def __init__(self) -> None:
@@ -336,82 +617,128 @@ def select_curated_mutants(
     max_mutants: int = 42,
     module_filter: list[str] | None = None,
 ) -> list[MutantSpec]:
-    """Deterministically select a balanced set of high-value decision mutants across trusted modules."""
+    """Deterministically select balanced decision mutants + Rounds 1–4 targeted guard mutants."""
     pkg_root = project_root / "src" / "parser_repair"
-    active_modules: list[tuple[str, tuple[str, ...]]] = []
 
+    # 1. Resolve matching surgical Rounds 1–4 security & concurrency guard mutants.
+    resolved_guards: list[tuple[TargetedGuardSpec, int, tuple[str, ...]]] = []
+    guard_sites: set[tuple[str, str, int]] = set()
+    for gspec in TARGETED_GUARD_MUTANTS:
+        if module_filter and not any(flt in gspec.rel_module for flt in module_filter):
+            continue
+        mod_path = pkg_root / gspec.rel_module
+        if not mod_path.is_file():
+            continue
+        existing_tests = tuple(t for t in gspec.test_files if _test_target_exists(project_root, t))
+        if not existing_tests:
+            continue
+        tree = ast.parse(mod_path.read_text(encoding="utf-8"), filename=gspec.rel_module)
+        lineno = _locate_targeted_guard_line(tree, gspec)
+        resolved_guards.append((gspec, lineno, existing_tests))
+        guard_sites.add((gspec.rel_module, gspec.function_name, lineno))
+
+    # Reserve budget for targeted guards so full runs always include all 8 Rounds 1–4 guards.
+    guards_budget = min(len(resolved_guards), max_mutants)
+    resolved_guards = resolved_guards[:guards_budget]
+    curated_budget = max(0, max_mutants - len(resolved_guards))
+
+    # 2. Collect balanced auto-curated decision mutants across core modules.
+    active_modules: list[tuple[str, tuple[str, ...]]] = []
     for rel_mod, raw_tests in MODULE_TEST_MAP.items():
         if module_filter and not any(flt in rel_mod for flt in module_filter):
             continue
         mod_path = pkg_root / rel_mod
         if not mod_path.is_file():
             continue
-        existing_tests = tuple(t for t in raw_tests if (project_root / t).is_file())
+        existing_tests = tuple(t for t in raw_tests if _test_target_exists(project_root, t))
         if not existing_tests:
             continue
         active_modules.append((rel_mod, existing_tests))
 
-    if not active_modules:
-        return []
-
-    per_module_cap = max(2, (max_mutants + len(active_modules) - 1) // len(active_modules))
     selected: list[MutantSpec] = []
     counter = 0
 
-    for rel_mod, existing_tests in active_modules:
-        source = (pkg_root / rel_mod).read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=rel_mod)
-        raw_cands = _collect_candidates_in_tree(tree, rel_mod, existing_tests)
-        if not raw_cands:
-            continue
+    if active_modules and curated_budget > 0:
+        per_module_cap = max(2, (curated_budget + len(active_modules) - 1) // len(active_modules))
 
-        # Sort by priority (preferred security/FSM functions first), then line number
-        raw_cands.sort(key=lambda c: (c[0], c[1]))
-        preferred_funcs = HIGH_VALUE_FUNCTIONS.get(rel_mod, frozenset())
-        pool_primary = [c for c in raw_cands if c[2] in preferred_funcs] if preferred_funcs else raw_cands
-        pool_fallback = [c for c in raw_cands if c not in pool_primary]
+        for rel_mod, existing_tests in active_modules:
+            source = (pkg_root / rel_mod).read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=rel_mod)
+            raw_cands = [
+                c
+                for c in _collect_candidates_in_tree(tree, rel_mod, existing_tests)
+                if (rel_mod, c[2], c[1]) not in guard_sites
+            ]
+            if not raw_cands:
+                continue
 
-        chosen: list[tuple[int, int, str, str, str]] = []
-        used_funcs: set[str] = set()
-
-        # Pass 1: one mutant per distinct high-value function first
-        for cand in pool_primary:
-            if len(chosen) >= per_module_cap:
-                break
-            if cand[2] not in used_funcs:
-                chosen.append(cand)
-                used_funcs.add(cand[2])
-
-        # Pass 2: fill remaining quota from high-value functions; only dip into
-        # fallback helpers if high-value functions yielded < 3 sites.
-        pools = (pool_primary,) if len(pool_primary) >= 3 else (pool_primary, pool_fallback)
-        for pool in pools:
-            remaining = [c for c in pool if c not in chosen]
-            need = per_module_cap - len(chosen)
-            if need <= 0:
-                break
-            if remaining:
-                step = max(1, len(remaining) // need)
-                for cand in remaining[::step][:need]:
-                    chosen.append(cand)
-
-        for _prio, lineno, func_name, kind_key, desc in chosen:
-            if len(selected) >= max_mutants:
-                break
-            counter += 1
-            site_idx = int(kind_key.split(":", 1)[1])
-            selected.append(
-                MutantSpec(
-                    mutant_id=f"M{counter:03d}",
-                    rel_module=rel_mod,
-                    function_name=func_name,
-                    line=lineno,
-                    kind=kind_key,
-                    description=desc,
-                    site_index=site_idx,
-                    test_files=existing_tests,
-                )
+            # Sort by priority (preferred security/FSM functions first), then line number
+            raw_cands.sort(key=lambda c: (c[0], c[1]))
+            preferred_funcs = HIGH_VALUE_FUNCTIONS.get(rel_mod, frozenset())
+            pool_primary = (
+                [c for c in raw_cands if c[2] in preferred_funcs] if preferred_funcs else raw_cands
             )
+            pool_fallback = [c for c in raw_cands if c not in pool_primary]
+
+            chosen: list[tuple[int, int, str, str, str]] = []
+            used_funcs: set[str] = set()
+
+            # Pass 1: one mutant per distinct high-value function first
+            for cand in pool_primary:
+                if len(chosen) >= per_module_cap:
+                    break
+                if cand[2] not in used_funcs:
+                    chosen.append(cand)
+                    used_funcs.add(cand[2])
+
+            # Pass 2: fill remaining quota from high-value functions; only dip into
+            # fallback helpers if high-value functions yielded < 3 sites.
+            pools = (pool_primary,) if len(pool_primary) >= 3 else (pool_primary, pool_fallback)
+            for pool in pools:
+                remaining = [c for c in pool if c not in chosen]
+                need = per_module_cap - len(chosen)
+                if need <= 0:
+                    break
+                if remaining:
+                    step = max(1, len(remaining) // need)
+                    for cand in remaining[::step][:need]:
+                        chosen.append(cand)
+
+            for _prio, lineno, func_name, kind_key, desc in chosen:
+                if len(selected) >= curated_budget:
+                    break
+                counter += 1
+                site_idx = int(kind_key.split(":", 1)[1])
+                selected.append(
+                    MutantSpec(
+                        mutant_id=f"M{counter:03d}",
+                        rel_module=rel_mod,
+                        function_name=func_name,
+                        line=lineno,
+                        kind=kind_key,
+                        description=desc,
+                        site_index=site_idx,
+                        test_files=existing_tests,
+                    )
+                )
+
+    # 3. Append the surgical Rounds 1–4 security & concurrency guard mutants.
+    for g_idx, (gspec, lineno, existing_tests) in enumerate(resolved_guards):
+        if len(selected) >= max_mutants:
+            break
+        counter += 1
+        selected.append(
+            MutantSpec(
+                mutant_id=f"M{counter:03d}",
+                rel_module=gspec.rel_module,
+                function_name=gspec.function_name,
+                line=lineno,
+                kind=f"guard:{gspec.guard_key}",
+                description=gspec.description,
+                site_index=g_idx,
+                test_files=existing_tests,
+            )
+        )
 
     return selected
 
@@ -485,7 +812,7 @@ def run_mutation_check(
     project_root: Path,
     *,
     min_kill: float = 0.85,
-    max_mutants: int = 35,
+    max_mutants: int = 42,
     timeout_s: float = 15.0,
     workers: int | None = None,
     module_filter: list[str] | None = None,
@@ -586,8 +913,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-mutants",
         type=int,
-        default=35,
-        help="Curated mutant budget across trusted modules (default: 35).",
+        default=42,
+        help="Curated mutant budget across trusted modules (default: 42).",
     )
     parser.add_argument(
         "--timeout",
@@ -599,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         "--workers",
         type=int,
         default=None,
-        help="Parallel worker count (default: min(4, cpu_count)).",
+        help="Parallel worker count (default: min(8, cpu_count)).",
     )
     parser.add_argument(
         "--out",
