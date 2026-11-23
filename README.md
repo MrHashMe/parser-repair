@@ -2,7 +2,7 @@
 
 **Course:** `MAAI-7102-002` — Systems Engineering for Applied AI (MBZUAI MSc Applied AI)  
 **Author:** Ahmed Mohamed Alhashmi (`26021248`) · **Instructor:** Professor Manzoor  
-**Package Version:** `1.0.0` · **Python:** `3.11.x` · **Repository Baseline:** `b4fb191..0b83d45`
+**Package Version:** `1.0.0` · **Python:** `3.11.x` · **Repository Baseline:** `b4fb191..c992156`
 
 > **Zero-Fabrication & Honesty Banner:** **`[TIER 1 SANDBOX — MOCKED ADAPTERS; LIVE MAC T2 PENDING]`**  
 > All code, schemas, SQLite triggers, AST boundaries, gates, chaos drills, mutation tests, and 16-case benchmark numbers reported in this repository were **executed and verified live** on Windows 11 using real-logic deterministic Tier-1 adapters (`MockESAdapter`, `MockLLMAdapter`, offline 15-rule `RSigmaRunner`). Every `RunRecord v1` stamps `adapter_is_mock=True` and `rsigma_is_mock=True`, and `[MOCKED]` banners appear explicitly across `C8` HTML reports, `GET /health`, `artifacts/runs.csv`, and all 4 vector figures. Target-host Apple Silicon MacBook Pro M5 Max runs (`Qwen3.8-27B`/`gpt-oss-20b` via `llama-server`, live `DockerESAdapter` + `elastic-package 0.126.4`, live `rsigma`, macOS `pf` firewall `T4`, APFS SSD drill `T9`) are explicitly marked **`[PENDING MAC EXECUTION]`** with a turnkey runbook below.
@@ -21,7 +21,7 @@
 
 | Scope Tier | Execution Status | Key Verified Evidence / Pending Target |
 |---|---|---|
-| **Tier 1 — Executable Core** *(Windows 11 / POSIX offline)* | **VERIFIED `[TIER 1 SANDBOX — MOCKED ADAPTERS]`** | `360/360` tests (`0` failed); **`87.07%`** combined line+branch coverage across all 38 modules (every module `>= 80%`); `ruff` (`0`), `mypy --strict` (`0`), `ast_check.py` (`38` files, `0` violations), `lints.py` (`16/16` immutable `docs/specs/*`, `0` errors); **`34/34 (100.0%)`** AST mutation kill; **`6/6 PASS`** Chaos suite (`9.69s`); 16-case benchmark **`C4 15/16 (93.8%)` vs `B1 v1 11/16 (68.8%)`** (`+25.0 pp`, 95% CI `[+4.0%, +57.1%]`, `MDE(80%)=33.2%`, Verdict `Positive`); `50` transitive CycloneDX 1.5 SBOM components (`18/18` lockfile pins, `0` network calls); `7/7` live demo (`16.00s`); strict `validation-artifacts.zip` (`743,712 B`, `20` files + `MANIFEST.sha256`, `0` errors / `0` warnings). |
+| **Tier 1 — Executable Core** *(Windows 11 / POSIX offline)* | **VERIFIED `[TIER 1 SANDBOX — MOCKED ADAPTERS]`** | **`460/460`** tests (`0` failed across `27` test modules & `7` categories); **`85.33%`** combined line+branch coverage (`88.64%` line `10,303/11,624`, `77.75%` branch `3,939/5,066`; min module `78.78%` / `79%` rounded `core/startup_check.py`); `ruff` (`0`), `mypy --strict` (`0`), `ast_check.py` (`38` files, `0` violations, hardened against `17` evasion probes), `lints.py` (`16/16` immutable `docs/specs/*`, `0` errors); **`42/42 (100.0%)`** AST mutation kill (`38` killed + `4` timeout in `25.53 s`); **`6/6 PASS`** Chaos suite (`5.44 s`); 16-case benchmark **`C4 15/16 (93.8%)` vs `B1 v1 11/16 (68.8%)`** (`+25.0 pp`, 95% CI `[+4.0%, +57.1%]`, `MDE(80%)=31.25%`, strict `ADR-033` Verdict `Positive`); `50` transitive CycloneDX 1.5 SBOM components (`18/18` lockfile pins, `0` network calls); `7/7` live demo (`10.39 s`); strict `validation-artifacts.zip` (`754,552 B`, `20` files + `MANIFEST.sha256`, `sha256:6dac65b4...2414e`, `0` errors / `0` warnings); **6 adversarial red-team & stress waves** (Wave B3 + 5 orthogonal post-implementation rounds `RT1–RT5`: **83** real defects + `1` mutation-coverage gap closed, `+119` permanent tests `341 -> 460`). |
 | **Tier 2 — MacBook Pro M5 Max** *(`arm64`, 64 GB unified)* | **`[PENDING MAC EXECUTION]`** | Live `llama-server` (`Qwen3.8-27B Q4_K_M` / `gpt-oss-20b`), live `DockerESAdapter` (ES 9.5.5 `arm64`), live `rsigma 0.23.0`, `elastic-package 0.126.4` (`T5`), macOS `pf`/`pflog0` zero-egress witness (`T4`), `_assistant`/`_llama` `EACCES` isolation, APFS Encrypted SSD restore drill (`T9`), live human `T11` canary. |
 | **Tier 3 — Explicitly Deferred** | **Deferred by Design** | `G3` OCSF `1.9.0` class `4001` (emits `status="N/A"`), cloud workers / public API (`ADR-018`), K8s/MLflow/Airflow (`ADR-028`), model fine-tuning/RAG. |
 
@@ -109,24 +109,24 @@ Key environment variables (validated at startup in [`src/parser_repair/config.py
 [`tools/tasks.py`](tools/tasks.py) is the zero-dependency cross-platform runner (identical on Windows 11 PowerShell, macOS, and Linux; [`Makefile`](Makefile) delegates every target to it):
 
 ```bash
-# Run the complete verification pipeline (lint -> mypy -> AST -> specs -> mutation -> pytest/cov -> IaC -> chaos -> benchmark/figures -> SBOM -> strict submission zip)
+# Run the complete 8-stage verification pipeline (check-arch -> test -> infra-plan -> chaos -> figures -> sbom -> demo -> verify)
 python tools/tasks.py all
 
-# Run the 7-stage turnkey live demo (boots loopback FastAPI :8000, runs %FTD-6-302013 C1->C9 + 6/6 Chaos + evidence zip)
+# Run the 7-stage turnkey live demo standalone (boots loopback FastAPI :8000, runs %FTD-6-302013 C1->C9 + 6/6 Chaos + evidence zip)
 python tools/tasks.py demo
 ```
 
 | Target (`python tools/tasks.py <target>`) | Underlying Command(s) | Verified Tier-1 Gate |
 |---|---|---|
-| `check-arch` | `ruff`, `mypy`, `ast_check.py`, `lints.py`, `mutate_check.py --min-kill 0.85` | `0` errors; **`34/34 (100.0%)`** mutation kill |
-| `test` | `pytest --cov=parser_repair --cov-branch --cov-fail-under=85` | **`360/360 passed`**, **`87.07%`** coverage |
-| `infra-plan` | `tools/validate_iac.py --out artifacts/iac_audit.json` | `0` errors (Terraform + Compose + Dockerfile) |
-| `chaos` | `scripts/chaos_break_test.py --output artifacts/chaos_report.json` | **`6/6 PASS`** (`9.69s`) |
-| `figures` | `scripts/run_benchmark.py --mode mock` + `scripts/make_figures.py` | `64` CSV rows, 4 PDFs + 4 PNGs, MD/LaTeX tables |
-| `sbom` | `tools/sbom_and_audit.py` | `50` CycloneDX 1.5 components, `18/18` pins |
-| `verify` | `tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip` | **`PASS`** (`0` errors, `0` warnings, `743,712 B`) |
-| `demo` | `scripts/run_live_demo.py --headless` | **`7/7 stages PASS`** (`16.00s`) |
-| `all` | `check-arch` -> `test` -> `infra-plan` -> `chaos` -> `figures` -> `sbom` -> `verify` | Complete green offline build |
+| `check-arch` | `ruff`, `mypy`, `ast_check.py`, `lints.py`, `mutate_check.py --min-kill 0.85` | `0` errors; **`42/42 (100.0%)`** mutation kill (`25.53 s`) |
+| `test` | `pytest --cov=parser_repair --cov-branch --cov-fail-under=85` | **`460/460 passed`**, **`85.33%`** combined coverage (`88.64%` line / `77.75%` branch) |
+| `infra-plan` | `tools/validate_iac.py --out artifacts/iac_audit.json` | `0` errors (Terraform + Compose + Dockerfile; `11` IaC evasion checks) |
+| `chaos` | `scripts/chaos_break_test.py --output artifacts/chaos_report.json` | **`6/6 PASS`** (`5.44 s`) |
+| `figures` | `scripts/run_benchmark.py --mode mock` + `scripts/make_figures.py` | `64` CSV rows, 4 PDFs + 4 PNGs, MD/LaTeX tables (`19.98 s`) |
+| `sbom` | `tools/sbom_and_audit.py` *(offline default; `--allow-network` opt-in)* | `50` CycloneDX 1.5 components, `18/18` pins, `0` network calls |
+| `demo` | `scripts/run_live_demo.py --headless` | **`7/7 stages PASS`** (`10.39 s`) |
+| `verify` | `tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip` | **`PASS`** (`0` errors, `0` warnings, `754,552 B`, `sha256:6dac65b4...2414e`) |
+| `all` | **All 8 stages:** `check-arch` -> `test` -> `infra-plan` -> `chaos` -> `figures` -> `sbom` -> `demo` -> `verify` | Complete green offline build (matches `.github/workflows/ci.yml`) |
 
 To launch the live demo with interactive browser preview of the `C8` HTML report:
 ```bash
@@ -145,7 +145,7 @@ uvicorn parser_repair.api.app:create_app --factory --host 127.0.0.1 --port 8000
 # Or via the CLI entrypoint:
 parser-repair serve --host 127.0.0.1 --port 8000
 ```
-Interactive OpenAPI docs are served on loopback at `http://127.0.0.1:8000/docs`. `GET /health` is public on loopback; all 20 `/v1/*` routes enforce `Authorization: Bearer <token>` (`401` missing, `403` wrong token).
+Interactive OpenAPI docs are served on loopback at `http://127.0.0.1:8000/docs`. `GET /health` is public on loopback; all 20 `/v1/*` routes enforce pre-body `Authorization: Bearer <token>` (`401` missing/non-ASCII, `403` wrong token), a strict `1 MiB` request-body cap (`413`), loopback `Host` header validation (`400`), and hardened security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
 
 ### All 21 REST Routes ([`src/parser_repair/api/app.py`](src/parser_repair/api/app.py))
 
@@ -154,9 +154,9 @@ Interactive OpenAPI docs are served on loopback at `http://127.0.0.1:8000/docs`.
 | 1 | `GET /health` | Public | Liveness & dependency status (`200` healthy / `503` degraded or `refuse_run`) |
 | 2 | `GET /v1/status` | Bearer | Alarm flags, queue depth, active stream digests, `chain_head_seq` |
 | 3 | `GET /v1/metrics` | Bearer | Aggregated `RunRecord v1` counts, `TTFT`/`ITL` p50/p95, gate pass rate |
-| 4 | `POST /v1/scan` | Bearer | Run `C1` per-type drift scan (`no_input` / `es_error` handled fail-closed) |
+| 4 | `POST /v1/scan` | Bearer | Run `C1` per-type drift scan and materialize `CaseBundle` (`no_input` / `es_error` fail-closed) |
 | 5 | `POST /v1/jobs` | Bearer | Enqueue `c4`, `b1_v1`, or `manual` repair job (`run_immediately` optional) |
-| 6 | `GET /v1/jobs` | Bearer | List jobs filtered by `state`, `case_id`, `method`, `limit` |
+| 6 | `GET /v1/jobs` | Bearer | List jobs filtered by `state`, `case_id`, `method`, `limit`, `offset` (with exact SQL `COUNT(*)` `total`) |
 | 7 | `GET /v1/jobs/{job_id}` | Bearer | Inspect job state, attempts, receipt digest, approval, timings |
 | 8 | `POST /v1/jobs/{job_id}/re-attempt` | Bearer | Void current receipt and run attempt `k + 1` (strict cap `< 3`) |
 | 9 | `POST /v1/jobs/{job_id}/approve` | Bearer | Approve exact `EvidenceReceipt v1` digest (`409` on stale/changed) |
@@ -194,8 +194,8 @@ Global flags: `--json`, `--version`, `--var-dir <path>`. Exit codes: `0` success
 
 Zero cloud providers (`AWS`/`GCP`/`Azure`) are used anywhere (`NFR-4` / `ADR-018`):
 - **Terraform ([`infra/terraform/`](infra/terraform/)):** Uses `kreuzwerker/docker ~> 3.0` (`main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`) to provision `eval-es` and `sandbox-es` strictly with `network_mode = "none"`, `memory = 3072` MiB, `tmpfs /run/cm4` (`mode = 448` / `0700`, `16 MiB`), zero published ports, and optional loopback `mock-llm` (`127.0.0.1:8080`).
-- **Docker Compose ([`compose.yaml`](compose.yaml)):** 4-service topology (`eval-es`, `sandbox-es`, `mock-llm`, `workbench-api`) validated cleanly via `docker compose config -q`.
-- **Multi-Stage Container ([`Dockerfile`](Dockerfile)):** 2-stage `python:3.11-slim` build, `--no-cache-dir`, pinned `requirements.lock`, non-root `USER 1000:1000`, loopback-default `API_HOST=127.0.0.1`, and `/health` `HEALTHCHECK`.
+- **Docker Compose ([`compose.yaml`](compose.yaml)):** 4-service topology (`eval-es`, `sandbox-es`, `mock-llm` with `do_POST` `/v1/chat/completions` & `/tokenize`, `workbench-api`) with ES healthchecks, validated cleanly via `docker compose config -q`.
+- **Multi-Stage Container ([`Dockerfile`](Dockerfile)):** 2-stage `python:3.11-slim` build, `--no-cache-dir`, pinned `requirements.lock`, wheel + `project_root` runtime layout, non-root `USER 1000:1000`, loopback-default `API_HOST=127.0.0.1`, and `/health` `HEALTHCHECK`.
 
 ```bash
 # Audit IaC offline (runs static HCL2/Compose/Dockerfile checks + docker compose config -q):
