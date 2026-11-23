@@ -369,7 +369,7 @@ def run_demo(*, headless: bool = True, port: int = 8000) -> dict[str, Any]:
         print("\n[Step 7/7] Running ADR-020 AST gate & submission verifier...")
         ast_res = check_architecture(PROJECT_ROOT / "src" / "parser_repair")
         assert ast_res["ok"], f"AST check failed: {ast_res['violations']}"
-        sub_res = verify_submission(PROJECT_ROOT, strict=False)
+        sub_res = verify_submission(PROJECT_ROOT, strict=False, write_report=False)
         assert sub_res["ok"], f"Submission check failed: {sub_res['errors']}"
         elapsed = round(time.monotonic() - t0, 2)
         print(f"\n=== DEMO COMPLETE: ALL 7 STAGES PASSED in {elapsed:.2f}s ===")

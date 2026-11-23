@@ -380,6 +380,49 @@ def verify_evidence_zip(zip_path: Path) -> tuple[bool, list[str]]:
     return (len(errors) == 0, errors)
 
 
+_PROTECTED_VAR_PREFIXES: tuple[str, ...] = (
+    "records/",
+    "locks/",
+    "secrets/",
+)
+
+_DELETABLE_PREFIXES_BY_CLASS: dict[str, tuple[str, ...]] = {
+    "raw_event": ("cases/", "cas/", "backups/"),
+    "processed_cas": ("cas/", "backups/"),
+    "heldout_cas": ("cases/", "cas/", "backups/"),
+    "c8_report": ("reports/", "exports/", "backups/"),
+    "rereplay_output": ("cas/", "exports/", "reports/", "backups/"),
+}
+
+
+def _validate_deletable_target(artifact_class: str, posix_rel: str) -> None:
+    """Enforce strict allowlist of deletable `var/` prefixes matching `artifact_class`."""
+    if (
+        posix_rel == "jobs.sqlite"
+        or posix_rel.startswith("jobs.sqlite")
+        or posix_rel in ("records", "locks", "secrets")
+        or any(posix_rel.startswith(p) for p in _PROTECTED_VAR_PREFIXES)
+    ):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Refusing to delete protected runtime state path: {posix_rel}",
+            http_status=422,
+        )
+    allowed_prefixes = _DELETABLE_PREFIXES_BY_CLASS.get(artifact_class)
+    if allowed_prefixes is None:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Unsupported artifact_class for deletion: {artifact_class}",
+            http_status=422,
+        )
+    if not any(posix_rel.startswith(prefix) and len(posix_rel) > len(prefix) for prefix in allowed_prefixes):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Target path '{posix_rel}' is not in the deletable allowlist for artifact_class '{artifact_class}'",
+            http_status=422,
+        )
+
+
 def delete_expired_artifacts(
     *,
     operator: str,
@@ -416,7 +459,14 @@ def delete_expired_artifacts(
                 http_status=422,
             )
 
-        candidate_path = (var_root / Path(raw_rel)).resolve()
+        raw_candidate = var_root / Path(raw_rel)
+        if raw_candidate.is_symlink():
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"Refusing to delete symlink target: {raw_rel}",
+                http_status=422,
+            )
+        candidate_path = raw_candidate.resolve()
         try:
             posix_rel = to_posix_relpath(candidate_path, var_root)
         except ValueError as exc:
@@ -425,6 +475,8 @@ def delete_expired_artifacts(
                 f"Target path escapes var_dir: {raw_rel}",
                 http_status=422,
             ) from exc
+
+        _validate_deletable_target(artifact_class, posix_rel)
 
         if candidate_path.is_file():
             actual_sha = sha256_prefixed(candidate_path.read_bytes())

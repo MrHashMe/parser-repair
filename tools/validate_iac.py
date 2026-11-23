@@ -246,6 +246,25 @@ def audit_compose(compose_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
         for req_var in ("WORKBENCH_ADAPTER_MODE", "LLM_BASE_URL", "EVAL_ES_CONTAINER", "SANDBOX_ES_CONTAINER"):
             if req_var not in api_env:
                 errors.append(f"compose service `workbench-api` missing 12-factor env `{req_var}`")
+        llm_url = str(api_env.get("LLM_BASE_URL", ""))
+        if api_cfg.get("network_mode") != "host" and (
+            "127.0.0.1" in llm_url or "localhost" in llm_url
+        ):
+            errors.append(
+                "compose service `workbench-api` LLM_BASE_URL must target the shared bridge service "
+                "`http://mock-llm:8080`, not container-local loopback"
+            )
+    if isinstance(api_cfg, dict):
+        volumes = api_cfg.get("volumes") or []
+        has_secrets_mount = any(
+            (isinstance(v, str) and "/app/var/secrets" in v)
+            or (isinstance(v, dict) and v.get("target") == "/app/var/secrets")
+            for v in volumes
+        )
+        if not has_secrets_mount:
+            errors.append(
+                "compose service `workbench-api` must mount `/app/var/secrets` so api.token is reachable"
+            )
 
     # Optional live `docker compose config -q`
     docker_bin = shutil.which("docker")
@@ -296,14 +315,19 @@ def audit_dockerfile(dockerfile_path: Path) -> tuple[bool, list[str], dict[str, 
     if not from_lines or not all("python:3.11-slim" in ln for ln in from_lines):
         errors.append("Dockerfile must use `python:3.11-slim` base image")
 
-    # Join line continuations to inspect full RUN statements
-    joined = re.sub(r"\\\r?\n\s*", " ", text)
+    # Strip comments and join line continuations to inspect effective Dockerfile instructions
+    non_comment_text = "\n".join(
+        ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+    )
+    joined = re.sub(r"\\\r?\n\s*", " ", non_comment_text)
     pip_calls = re.findall(r"pip\s+install[^\n&|;]*", joined)
     if not pip_calls:
         errors.append("Dockerfile must contain pip install command(s)")
     for call in pip_calls:
         if "--no-cache-dir" not in call:
             errors.append(f"Dockerfile pip install missing `--no-cache-dir`: {call[:60]}")
+    if not any("-r requirements.lock" in call for call in pip_calls):
+        errors.append("Dockerfile must install pinned dependencies via `-r requirements.lock`")
 
     user_lines = [ln for ln in lines if ln.upper().startswith("USER ")]
     if not user_lines:
@@ -312,6 +336,9 @@ def audit_dockerfile(dockerfile_path: Path) -> tuple[bool, list[str], dict[str, 
         last_user = user_lines[-1].split(None, 1)[1].strip()
         if last_user in ("root", "0", "0:0"):
             errors.append(f"Dockerfile final USER must be non-root, got `{last_user}`")
+
+    if "/app/var" not in joined or "1000:1000" not in joined:
+        errors.append("Dockerfile must create `/app/var` owned by `1000:1000`")
 
     health_lines = [ln for ln in joined.splitlines() if ln.strip().upper().startswith("HEALTHCHECK ")]
     if not health_lines or "http://127.0.0.1:8000/health" not in " ".join(health_lines):

@@ -34,6 +34,7 @@ class DockerESAdapter:
         *,
         timeout_s: float = 30.0,
         curl_config_dir: str = "/run/cm4",
+        ca_cert_path: str | None = None,
     ) -> None:
         self.meta: AdapterMeta = AdapterMeta(mode="live", is_mock=False, label="docker-es")
         self._containers: dict[str, str] = {
@@ -42,6 +43,9 @@ class DockerESAdapter:
         }
         self._timeout_s = float(timeout_s)
         self._curl_config_dir = curl_config_dir.rstrip("/")
+        self._ca_cert_path: str | None = (
+            ca_cert_path.strip() if isinstance(ca_cert_path, str) and ca_cert_path.strip() else None
+        )
 
     def _validate_role(self, role: str) -> None:
         if role not in _VALID_ROLES:
@@ -70,6 +74,7 @@ class DockerESAdapter:
             )
         container = self._containers[node]
         curlrc = f"{self._curl_config_dir}/{role}.curlrc"
+        tls_args = ["--cacert", self._ca_cert_path] if self._ca_cert_path else ["-k"]
         cmd = [
             docker_bin,
             "exec",
@@ -77,7 +82,7 @@ class DockerESAdapter:
             container,
             "curl",
             "-sS",
-            "-k",
+            *tls_args,
             "-K",
             curlrc,
             "-X",

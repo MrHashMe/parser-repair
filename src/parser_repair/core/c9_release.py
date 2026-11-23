@@ -338,6 +338,9 @@ def activate_job(
         commit_sha = config.resolve_commit_sha()
 
         # Atomically claim activations(action='activate', ok=NULL) inside BEGIN IMMEDIATE.
+        revoked_in_tx = False
+        prior_act: ActivationRow | None = None
+        claimed: ActivationRow | None = None
         with db.write_tx() as conn:
             fresh_job = db.get_job(job_id, conn=conn)
             if fresh_job is None or fresh_job.state != "approved":
@@ -374,50 +377,53 @@ def activate_job(
                         "metrics": {},
                     },
                 )
-                raise WorkbenchError(
-                    ReasonCode.APPROVAL_REVOKED,
-                    "Approval revoked before activation claim",
-                    http_status=409,
+                revoked_in_tx = True
+            else:
+                prior_act = db.get_latest_active_activation(
+                    job.stream,
+                    require_unrevoked=True,
+                    conn=conn,
                 )
-
-            prior_act = db.get_latest_active_activation(
-                job.stream,
-                require_unrevoked=True,
-                conn=conn,
-            )
-            claimed = db.claim_activation(
-                stream=job.stream,
-                job_id=job_id,
-                approval_sha256=approval_sha256,
-                parser_sha256=candidate_sha256,
-                action="activate",
-                reason_code=None,
-                conn=conn,
-            )
-            outbox.append_in_tx(
-                conn,
-                {
-                    "job_id": job_id,
-                    "producer": "C9 Activate/restore",
-                    "step": "activation_claimed",
-                    "commit_sha": commit_sha,
-                    "bundle_sha256": receipt_doc["bundle_sha256"],
-                    "environment_sha256": current_env_sha256,
-                    "model_sha256": receipt_doc.get("model_sha256"),
-                    "method": job.method,
-                    "mode": job.mode,
-                    "seed": config.global_seed,
-                    "outcome": "in_flight",
-                    "reason_code": None,
-                    "cas_digests": [approval_sha256, candidate_sha256],
-                    "timings_ms": empty_timings_ms(),
-                    "metrics": {"adapter_is_mock": es_read.meta.is_mock},
-                },
-            )
+                claimed = db.claim_activation(
+                    stream=job.stream,
+                    job_id=job_id,
+                    approval_sha256=approval_sha256,
+                    parser_sha256=candidate_sha256,
+                    action="activate",
+                    reason_code=None,
+                    conn=conn,
+                )
+                outbox.append_in_tx(
+                    conn,
+                    {
+                        "job_id": job_id,
+                        "producer": "C9 Activate/restore",
+                        "step": "activation_claimed",
+                        "commit_sha": commit_sha,
+                        "bundle_sha256": receipt_doc["bundle_sha256"],
+                        "environment_sha256": current_env_sha256,
+                        "model_sha256": receipt_doc.get("model_sha256"),
+                        "method": job.method,
+                        "mode": job.mode,
+                        "seed": config.global_seed,
+                        "outcome": "in_flight",
+                        "reason_code": None,
+                        "cas_digests": [approval_sha256, candidate_sha256],
+                        "timings_ms": empty_timings_ms(),
+                        "metrics": {"adapter_is_mock": es_read.meta.is_mock},
+                    },
+                )
         outbox.flush_pending()
 
+        if revoked_in_tx or claimed is None:
+            raise WorkbenchError(
+                ReasonCode.APPROVAL_REVOKED,
+                "Approval revoked before activation claim",
+                http_status=409,
+            )
+
         # Execute PUT + GET read-back on sandbox-es via sole C9 chokepoint.
-        t0 = time.monotonic()
+        t0 = time.perf_counter()
         matched = False
         fail_code: ReasonCode | None = None
         try:
@@ -430,7 +436,7 @@ def activate_job(
                 fail_code = ReasonCode.READBACK_MISMATCH
         except WorkbenchError:
             fail_code = ReasonCode.DEPENDENCY_ERROR
-        c9_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        c9_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
         if matched:
             manifest, manifest_sha = _build_release_manifest(
@@ -860,7 +866,7 @@ def restore_stream(
             )
 
         target_pipeline = cas.get_json(target_parser_sha)
-        t0 = time.monotonic()
+        t0 = time.perf_counter()
         matched = False
         fail_code: ReasonCode | None = None
         try:
@@ -872,7 +878,7 @@ def restore_stream(
                 fail_code = ReasonCode.READBACK_MISMATCH
         except WorkbenchError:
             fail_code = ReasonCode.DEPENDENCY_ERROR
-        c9_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        c9_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
         if matched:
             manifest, manifest_sha = _build_release_manifest(
@@ -1204,7 +1210,11 @@ def ack_alarms(
             )
 
         tomb_digests, _ = outbox.get_tombstone_digests(cas)
-        cas_res = cas.verify_all(tombstoned_digests=tomb_digests)
+        required_digests = reconcile.collect_required_cas_digests(db, outbox)
+        cas_res = cas.verify_all(
+            tombstoned_digests=tomb_digests,
+            required_digests=required_digests,
+        )
         if not cas_res.ok:
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,

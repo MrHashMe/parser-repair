@@ -22,12 +22,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from parser_repair.adapters.base import ESAdapter, LLMAdapter
+from parser_repair import ZERO_SHA256_PREFIXED
+from parser_repair.adapters.base import ESAdapter, LLMAdapter, LLMCompletionResult
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.b1_baseline import run_b1_search
 from parser_repair.core.c2_store import CaseBundle
 from parser_repair.core.c3_localizer import localize_suspects
-from parser_repair.core.c4_adapter import invoke_c4
+from parser_repair.core.c4_adapter import C4CallOutcome, invoke_c4
 from parser_repair.core.c5_linter import C5LintResult, lint_raw_reply
 from parser_repair.core.c6_c7_gates import (
     GateEvalResult,
@@ -43,9 +44,11 @@ from parser_repair.core.repair_case import build_and_check_budget
 from parser_repair.core.rsigma_runner import RSigmaRunner
 from parser_repair.core.schemas import (
     SchemaRegistry,
+    sha256_prefixed,
     strip_es_pipeline_timestamps,
     utc_now_iso,
 )
+from parser_repair.core.worker import OfflineTokenizerAdapter
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 RUNS_CSV_COLUMNS: tuple[str, ...] = (
@@ -549,7 +552,7 @@ def _execute_single_arm(
                 suspects=suspects,
                 hints=hints,
                 system_prompt_text=system_prompt,
-                llm=llm,
+                llm=OfflineTokenizerAdapter(),
                 max_input_tokens=max_input_tokens,
                 schemas=schemas,
                 cas=cas,
@@ -639,6 +642,9 @@ def _execute_single_arm(
             prior_feedback: list[tuple[str, str]] | None = None
             tot_prefill = 0.0
             tot_decode = 0.0
+            winning_candidate: (
+                tuple[int, dict[str, Any], str, dict[str, Any], str, str, str] | None
+            ) = None
 
             for attempt_no in range(1, max_attempts + 1):
                 built = build_and_check_budget(
@@ -660,15 +666,51 @@ def _execute_single_arm(
                 attempts_used = attempt_no
                 db.charge_attempt(job_id, attempt_no)
 
-                c4_out = invoke_c4(
-                    repair_case=built.repair_case,
-                    attempt_no=attempt_no,
-                    prior_feedback=prior_feedback,
-                    llm=llm,
-                    schemas=schemas,
-                    config=config,
-                    model_profile=model_profile,
-                )
+                try:
+                    c4_out = invoke_c4(
+                        repair_case=built.repair_case,
+                        attempt_no=attempt_no,
+                        prior_feedback=prior_feedback,
+                        llm=llm,
+                        schemas=schemas,
+                        config=config,
+                        model_profile=model_profile,
+                    )
+                except WorkbenchError as exc:
+                    if exc.reason_code != ReasonCode.OVERSIZE:
+                        raise
+                    sentinel_bytes = b"X" * 8193
+                    req_digest = str(
+                        exc.context.get("request_digest")
+                        or sha256_prefixed(built.rendered_user_prompt.encode("utf-8"))
+                    )
+                    c4_out = C4CallOutcome(
+                        raw_bytes=sentinel_bytes,
+                        request_digest=req_digest,
+                        model_id=str(
+                            exc.context.get("model_id")
+                            or model_profile.get("model_id", "unknown")
+                        ),
+                        model_sha256=str(
+                            exc.context.get("model_sha256")
+                            or model_profile.get("model_sha256", ZERO_SHA256_PREFIXED)
+                        ),
+                        prompt_sha256=str(
+                            exc.context.get("prompt_sha256")
+                            or sha256_prefixed(system_prompt.encode("utf-8"))
+                        ),
+                        completion=LLMCompletionResult(
+                            raw_bytes=sentinel_bytes,
+                            prefill_ms=0.0,
+                            decode_ms=0.0,
+                            prompt_tokens=built.input_tokens,
+                            completion_tokens=0,
+                            total_tokens=built.input_tokens,
+                            finish_reason="length",
+                            tokens_per_second=0.0,
+                        ),
+                    )
+
                 model_sha_used = c4_out.model_sha256
                 tot_prefill += c4_out.completion.prefill_ms
                 tot_decode += c4_out.completion.decode_ms
@@ -716,11 +758,12 @@ def _execute_single_arm(
                     continue
 
                 cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-                gate_res = evaluate_candidate(
+                # Strictly evaluate search_pass inside the retry loop (zero held-out leakage!).
+                search_gate = evaluate_candidate(
                     job_id=job_id,
                     attempt_no=attempt_no,
                     method="c4",
-                    scope="held_out",
+                    scope="search_pass",
                     bundle=bundle,
                     proposal=lint_res.proposal,
                     proposal_sha256=lint_res.proposal_sha256,
@@ -736,32 +779,105 @@ def _execute_single_arm(
                     environment_sha256=env_sha256,
                     bundle_sha256=bundle_sha256,
                 )
-                rsigma_is_mock = gate_res.rsigma_is_mock
-                c6_sim_ms = gate_res.timings_ms["c6_sim_ms"]
-                c6_g5_ms = gate_res.timings_ms["c6_g5_ms"]
-                c6_rsigma_ms = gate_res.timings_ms["c6_rsigma_ms"]
-                cas_digests.extend([gate_res.replay_report_sha256, gate_res.gate_report_sha256])
+                gate_res = search_gate
+                rsigma_is_mock = search_gate.rsigma_is_mock
+                c6_sim_ms = round((c6_sim_ms or 0.0) + float(search_gate.timings_ms["c6_sim_ms"]), 3)
+                c6_g5_ms = round((c6_g5_ms or 0.0) + float(search_gate.timings_ms["c6_g5_ms"]), 3)
+                c6_rsigma_ms = round(
+                    (c6_rsigma_ms or 0.0) + float(search_gate.timings_ms["c6_rsigma_ms"]),
+                    3,
+                )
+                cas_digests.extend(
+                    [search_gate.replay_report_sha256, search_gate.gate_report_sha256]
+                )
 
-                if gate_res.inconclusive:
+                if search_gate.inconclusive:
                     outcome = "failed"
                     final_job_state = "failed"
                     reason_code = ReasonCode.INCONCLUSIVE.value
                     break
-                if gate_res.overall_pass and gate_res.receipt_sha256 is not None:
-                    cas_digests.append(gate_res.receipt_sha256)
-                    db.record_receipt(gate_res.receipt_sha256, lint_res.proposal_sha256)
-                    outcome = "passed"
-                    final_job_state = "awaiting_review"
-                    reason_code = None
+                if search_gate.overall_pass:
+                    winning_candidate = (
+                        attempt_no,
+                        lint_res.proposal,
+                        lint_res.proposal_sha256,
+                        cand_pipe,
+                        lint_res.candidate_sha256,
+                        c4_out.model_sha256,
+                        c4_out.prompt_sha256,
+                    )
                     break
 
                 outcome = "gates_failed"
                 final_job_state = "gates_failed"
-                if gate_res.redos_timed_out:
+                if search_gate.redos_timed_out:
                     reason_code = ReasonCode.REDOS_RISK.value
                     prior_feedback = [(ReasonCode.REDOS_RISK.value, "/ops/0")]
                 else:
-                    prior_feedback = [(ReasonCode.SCHEMA_VIOLATION.value, "/ops")]
+                    failed_gates = [
+                        (f"gate_{gk}_failed", f"/gates/{gk}")
+                        for gk, gval in search_gate.gate_report.get("gates", {}).items()
+                        if isinstance(gval, dict) and gval.get("status") == "False"
+                    ]
+                    prior_feedback = failed_gates or [(ReasonCode.SCHEMA_VIOLATION.value, "/ops")]
+
+            # Evaluate held_out ONCE on the search_pass winner (never retry on held-out failure!).
+            if winning_candidate is not None:
+                (
+                    win_attempt,
+                    win_proposal,
+                    win_proposal_sha,
+                    win_cand_pipe,
+                    win_cand_sha,
+                    win_model_sha,
+                    win_prompt_sha,
+                ) = winning_candidate
+                held_gate = evaluate_candidate(
+                    job_id=job_id,
+                    attempt_no=win_attempt,
+                    method="c4",
+                    scope="held_out",
+                    bundle=bundle,
+                    proposal=win_proposal,
+                    proposal_sha256=win_proposal_sha,
+                    candidate_pipeline=win_cand_pipe,
+                    candidate_sha256=win_cand_sha,
+                    es_read=es_read,
+                    rsigma=rsigma,
+                    schemas=schemas,
+                    cas=cas,
+                    config=config,
+                    model_sha256=win_model_sha,
+                    prompt_sha256=win_prompt_sha,
+                    environment_sha256=env_sha256,
+                    bundle_sha256=bundle_sha256,
+                )
+                gate_res = held_gate
+                rsigma_is_mock = held_gate.rsigma_is_mock
+                c6_sim_ms = round((c6_sim_ms or 0.0) + float(held_gate.timings_ms["c6_sim_ms"]), 3)
+                c6_g5_ms = round((c6_g5_ms or 0.0) + float(held_gate.timings_ms["c6_g5_ms"]), 3)
+                c6_rsigma_ms = round(
+                    (c6_rsigma_ms or 0.0) + float(held_gate.timings_ms["c6_rsigma_ms"]),
+                    3,
+                )
+                cas_digests.extend(
+                    [held_gate.replay_report_sha256, held_gate.gate_report_sha256]
+                )
+                if held_gate.inconclusive:
+                    outcome = "failed"
+                    final_job_state = "failed"
+                    reason_code = ReasonCode.INCONCLUSIVE.value
+                elif held_gate.overall_pass and held_gate.receipt_sha256 is not None:
+                    cas_digests.append(held_gate.receipt_sha256)
+                    db.record_receipt(held_gate.receipt_sha256, win_proposal_sha)
+                    outcome = "passed"
+                    final_job_state = "awaiting_review"
+                    reason_code = None
+                else:
+                    outcome = "gates_failed"
+                    final_job_state = "gates_failed"
+                    if held_gate.redos_timed_out:
+                        reason_code = ReasonCode.REDOS_RISK.value
 
             c4_prefill_ms = round(tot_prefill, 3) if attempts_used > 0 else None
             c4_decode_ms = round(tot_decode, 3) if attempts_used > 0 else None
@@ -771,7 +887,22 @@ def _execute_single_arm(
         final_job_state = "failed"
         reason_code = exc.reason_code.value
 
-    total_ms = round((time.perf_counter() - t_job_start) * 1000.0, 3)
+    c5_ms_rounded = round(c5_ms, 3)
+    phase_sum = sum(
+        v
+        for v in (
+            c2_ms,
+            c3_ms,
+            c4_prefill_ms,
+            c4_decode_ms,
+            c5_ms_rounded,
+            c6_sim_ms,
+            c6_g5_ms,
+            c6_rsigma_ms,
+        )
+        if v is not None
+    )
+    total_ms = round(max((time.perf_counter() - t_job_start) * 1000.0, phase_sum), 3)
 
     # Transition SQLite job cleanly (reason_code strictly NULL unless state == "failed")
     job_rc = reason_code if final_job_state == "failed" else None

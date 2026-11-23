@@ -191,13 +191,13 @@ def localize_suspects(
     es_read: ESReadClient,
 ) -> LocalizationResult:
     """Localize top 0-3 suspect processor pointers using verbose `eval-es` simulation."""
-    t0 = time.monotonic()
+    t0 = time.perf_counter()
     processors = pipeline.get("processors", [])
     if not shown_failing or not isinstance(processors, list) or not processors:
         return LocalizationResult(
             suspects=[],
             hints=[],
-            elapsed_ms=round((time.monotonic() - t0) * 1000.0, 3),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 3),
         )
 
     sim_docs = [{"_source": {"message": str(item.get("message", ""))}} for item in shown_failing]
@@ -424,7 +424,7 @@ def localize_suspects(
         for rank, idx in enumerate(ranked_indices, start=1)
     ]
 
-    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 3)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
     return LocalizationResult(suspects=suspects, hints=hints, elapsed_ms=elapsed_ms)
 
 

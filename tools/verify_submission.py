@@ -85,11 +85,25 @@ def _run_tool_json(root: Path, rel_script: str, extra_args: list[str] | None = N
     return proc.returncode == 0 and bool(payload.get("ok")), payload
 
 
-def build_and_verify_zip(artifacts_dir: Path, zip_path: Path) -> tuple[bool, list[str], dict[str, Any]]:
+def _to_repo_relative_posix(path: Path, root: Path) -> str:
+    """Return a repo-relative POSIX path (never leaking local absolute host directories)."""
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def build_and_verify_zip(
+    artifacts_dir: Path,
+    zip_path: Path,
+    *,
+    project_root: Path | None = None,
+) -> tuple[bool, list[str], dict[str, Any]]:
     """Build `validation-artifacts.zip` with sorted POSIX `MANIFEST.sha256` and self-verify."""
     errors: list[str] = []
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     zip_resolved = zip_path.resolve()
+    base_root = project_root.resolve() if project_root is not None else artifacts_dir.resolve().parent
 
     collected: list[tuple[str, bytes]] = []
     if artifacts_dir.is_dir():
@@ -99,7 +113,7 @@ def build_and_verify_zip(artifacts_dir: Path, zip_path: Path) -> tuple[bool, lis
             if file_path.resolve() == zip_resolved:
                 continue
             rel_posix = file_path.relative_to(artifacts_dir).as_posix()
-            if rel_posix.endswith(".zip"):
+            if rel_posix.endswith(".zip") or rel_posix == "archive_summary.json":
                 continue
             collected.append((rel_posix, file_path.read_bytes()))
 
@@ -114,11 +128,16 @@ def build_and_verify_zip(artifacts_dir: Path, zip_path: Path) -> tuple[bool, lis
     # Independent read-back verification
     ok, verify_errs = verify_archive_manifest(zip_path)
     errors.extend(verify_errs)
+    zip_bytes = zip_path.read_bytes()
+    archive_rel = _to_repo_relative_posix(zip_path, base_root)
     return (
         ok,
         errors,
         {
-            "zip_path": zip_path.as_posix(),
+            "archive_path": archive_rel,
+            "zip_path": archive_rel,
+            "size_bytes": len(zip_bytes),
+            "sha256": "sha256:" + _sha256_hex(zip_bytes),
             "member_count": len(collected),
             "manifest_sha256": "sha256:" + _sha256_hex(manifest_bytes),
         },
@@ -168,6 +187,7 @@ def verify_submission(
     *,
     strict: bool = False,
     build_zip: Path | None = None,
+    write_report: bool = True,
 ) -> dict[str, Any]:
     """Run full submission verification across specs, static gates, and generated artifacts."""
     root = project_root.resolve()
@@ -207,8 +227,11 @@ def verify_submission(
     if not lints_ok:
         errors.append("tools/lints.py failed")
 
-    iac_out = artifacts_dir / "iac_audit.json"
-    iac_ok, iac_payload = _run_tool_json(root, "tools/validate_iac.py", ["--out", str(iac_out)])
+    iac_args: list[str] | None = None
+    if write_report:
+        iac_out = artifacts_dir / "iac_audit.json"
+        iac_args = ["--out", str(iac_out)]
+    iac_ok, iac_payload = _run_tool_json(root, "tools/validate_iac.py", iac_args)
     checks["validate_iac"] = {"ok": iac_ok, "error_count": len(iac_payload.get("errors", []))}
     if not iac_ok:
         errors.append("tools/validate_iac.py failed")
@@ -332,6 +355,12 @@ def verify_submission(
         "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
     }
 
+    zip_target: Path | None = None
+    archive_rel: str | None = None
+    if build_zip is not None:
+        zip_target = build_zip if build_zip.is_absolute() else (root / build_zip)
+        archive_rel = _to_repo_relative_posix(zip_target, root)
+
     report: dict[str, Any] = {
         "ok": len(errors) == 0,
         "strict": strict,
@@ -341,21 +370,55 @@ def verify_submission(
         "warnings": warnings,
         "errors": errors,
     }
+    if archive_rel is not None:
+        report["archive_path"] = archive_rel
 
-    # Save verification_report.json before zipping so it is included in MANIFEST.sha256
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    # Write verification_report.json ONCE before zipping and NEVER mutate it afterward
+    # so the file on disk matches its copy inside validation-artifacts.zip byte-for-byte.
     report_path = artifacts_dir / "verification_report.json"
-    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if write_report:
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    # 10. Optional zip build + self-verification
-    if build_zip is not None:
-        zip_target = build_zip if build_zip.is_absolute() else (root / build_zip)
-        zip_ok, zip_errs, zip_meta = build_and_verify_zip(artifacts_dir, zip_target)
-        report["archive"] = {"ok": zip_ok, "errors": zip_errs, **zip_meta}
+    # 10. Optional zip build + self-verification (writes post-zip metadata to archive_summary.json)
+    if zip_target is not None:
+        zip_ok, zip_errs, zip_meta = build_and_verify_zip(
+            artifacts_dir,
+            zip_target,
+            project_root=root,
+        )
+        report_sha_matches = True
+        if write_report and report_path.is_file():
+            disk_sha = _sha256_hex(report_path.read_bytes())
+            with zipfile.ZipFile(zip_target, mode="r") as zf:
+                zip_sha = _sha256_hex(zf.read("verification_report.json"))
+            report_sha_matches = disk_sha == zip_sha
+            if not report_sha_matches:
+                zip_ok = False
+                zip_errs.append(
+                    "SHA-256 mismatch between artifacts/verification_report.json on disk and inside zip"
+                )
+
+        archive_summary: dict[str, Any] = {
+            "ok": zip_ok,
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "archive_path": zip_meta["archive_path"],
+            "zip_path": zip_meta["zip_path"],
+            "size_bytes": zip_meta["size_bytes"],
+            "sha256": zip_meta["sha256"],
+            "member_count": zip_meta["member_count"],
+            "manifest_sha256": zip_meta["manifest_sha256"],
+            "verification_report_sha256_matches_zip": report_sha_matches,
+            "errors": zip_errs,
+        }
+        if write_report:
+            summary_path = artifacts_dir / "archive_summary.json"
+            summary_path.write_text(json.dumps(archive_summary, indent=2) + "\n", encoding="utf-8")
+
+        report["archive"] = archive_summary
         if not zip_ok:
             report["ok"] = False
             report["errors"].extend(zip_errs)
-        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     return report
 

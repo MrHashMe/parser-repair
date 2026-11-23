@@ -1,9 +1,11 @@
 """CycloneDX 1.5 JSON SBOM Generator & Offline Dependency Policy Auditor.
 
 Generates a spec-compliant CycloneDX 1.5 JSON SBOM (`artifacts/sbom.cdx.json`)
-using stdlib `importlib.metadata` (exact versions, purls, licenses, and wheel
-RECORD SHA-256 hashes — zero network calls required!) plus a dependency/security
-policy audit (`artifacts/dep_audit.json`).
+scoped strictly to the transitive dependency closure rooted at `parser-repair`
+(build-system + core + `api`, `viz`, `dev` extras) using `importlib.metadata`
+(exact versions, purls, licenses, and wheel RECORD SHA-256 hashes — zero
+network calls required!) plus a dependency/security policy audit
+(`artifacts/dep_audit.json`).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import tomllib
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,7 +29,11 @@ BANNED_PROJECT_PACKAGES: frozenset[str] = frozenset(
     {"pickle5", "dill", "joblib", "cloudpickle", "marshalparser"}
 )
 
+DEFAULT_SBOM_EXTRAS: tuple[str, ...] = ("api", "viz", "dev")
+
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
+_PEP508_HEAD_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\s*\[\s*([^\]]+)\s*\])?")
+_EXTRA_MARKER_RE = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
 
 
 def _normalize_pkg_name(name: str) -> str:
@@ -37,6 +44,147 @@ def _meta_get(dist: importlib_metadata.Distribution, key: str) -> str:
     meta: Any = dist.metadata
     val = meta.get(key)
     return str(val).strip() if val is not None else ""
+
+
+def _parse_pep508_requirement(req_str: str) -> tuple[str | None, tuple[str, ...], str]:
+    """Parse `(normalized_name, normalized_extras, marker_expr)` from a PEP 508 string."""
+    spec_part, _, marker_part = req_str.partition(";")
+    match = _PEP508_HEAD_RE.match(spec_part)
+    if match is None:
+        return None, (), marker_part.strip()
+    norm_name = _normalize_pkg_name(match.group(1))
+    raw_extras = match.group(2) or ""
+    extras = tuple(
+        _normalize_pkg_name(tok.strip())
+        for tok in raw_extras.split(",")
+        if tok.strip()
+    )
+    return norm_name, extras, marker_part.strip()
+
+
+def _marker_matches(marker_expr: str, active_extra: str) -> bool:
+    """Evaluate a PEP 508 environment marker for either base (`""`) or a specific extra."""
+    has_extra_clause = _EXTRA_MARKER_RE.search(marker_expr) is not None
+    if not active_extra and has_extra_clause:
+        return False
+    if active_extra and not has_extra_clause:
+        return False
+    if not marker_expr:
+        return True
+
+    try:
+        from packaging.markers import Marker
+
+        return bool(Marker(marker_expr).evaluate({"extra": active_extra}))
+    except Exception:
+        # Pure-stdlib fallback when `packaging` is unavailable or marker syntax is exotic.
+        if active_extra:
+            declared = {_normalize_pkg_name(m) for m in _EXTRA_MARKER_RE.findall(marker_expr)}
+            return active_extra in declared
+        lower = marker_expr.lower()
+        if "sys_platform" in lower:
+            if '== "win32"' in lower or "== 'win32'" in lower:
+                return sys.platform == "win32"
+            if '!= "win32"' in lower or "!= 'win32'" in lower:
+                return sys.platform != "win32"
+            if '== "darwin"' in lower or "== 'darwin'" in lower:
+                return sys.platform == "darwin"
+            if '== "linux"' in lower or "== 'linux'" in lower:
+                return sys.platform.startswith("linux")
+        return True
+
+
+def _index_installed_distributions() -> dict[str, importlib_metadata.Distribution]:
+    """Index all installed Python distributions by PEP 503 normalized name."""
+    indexed: dict[str, importlib_metadata.Distribution] = {}
+    for dist in importlib_metadata.distributions():
+        raw_name = _meta_get(dist, "Name") or str(getattr(dist, "name", "") or "").strip()
+        if not raw_name:
+            continue
+        norm = _normalize_pkg_name(raw_name)
+        if norm not in indexed:
+            indexed[norm] = dist
+    return indexed
+
+
+def resolve_transitive_closure(
+    project_root: Path,
+    *,
+    extras: tuple[str, ...] = DEFAULT_SBOM_EXTRAS,
+    dists_by_norm: dict[str, importlib_metadata.Distribution] | None = None,
+) -> set[str]:
+    """Compute the installed transitive dependency closure rooted at `parser-repair`.
+
+    Seeds directly from `pyproject.toml` (`build-system.requires`, `project.dependencies`,
+    and the requested `project.optional-dependencies` groups) and traverses installed
+    distribution `Requires-Dist` edges without pulling in unrelated host site-packages.
+    """
+    dists = _index_installed_distributions() if dists_by_norm is None else dists_by_norm
+    pyproject_path = project_root / "pyproject.toml"
+    proj_norm = "parser-repair"
+    seed_specs: list[str] = []
+
+    if pyproject_path.is_file():
+        pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        build_sys = pyproject.get("build-system", {})
+        if isinstance(build_sys, dict):
+            seed_specs.extend(str(s) for s in build_sys.get("requires", []))
+        proj_tbl = pyproject.get("project", {})
+        if isinstance(proj_tbl, dict):
+            proj_norm = _normalize_pkg_name(str(proj_tbl.get("name", proj_norm)))
+            seed_specs.extend(str(s) for s in proj_tbl.get("dependencies", []))
+            opt_deps = proj_tbl.get("optional-dependencies", {})
+            if isinstance(opt_deps, dict):
+                for group in extras:
+                    seed_specs.extend(str(s) for s in opt_deps.get(group, []))
+
+    queue: deque[tuple[str, str]] = deque()
+    for spec in seed_specs:
+        dep_norm, dep_extras, marker = _parse_pep508_requirement(spec)
+        if dep_norm is None or dep_norm == proj_norm:
+            continue
+        if marker and not _marker_matches(marker, ""):
+            continue
+        queue.append((dep_norm, ""))
+        for ex in dep_extras:
+            queue.append((dep_norm, ex))
+
+    # Also traverse installed root distribution metadata if pyproject.toml had no specs
+    if not queue and proj_norm in dists:
+        queue.append((proj_norm, ""))
+        for ex in extras:
+            queue.append((proj_norm, _normalize_pkg_name(ex)))
+
+    visited_states: set[tuple[str, str]] = set()
+    closure: set[str] = set()
+
+    while queue:
+        pkg_norm, active_extra = queue.popleft()
+        state = (pkg_norm, active_extra)
+        if state in visited_states:
+            continue
+        visited_states.add(state)
+
+        dist = dists.get(pkg_norm)
+        if dist is None:
+            continue
+
+        if pkg_norm != proj_norm:
+            closure.add(pkg_norm)
+
+        for req_str in dist.requires or []:
+            dep_norm, dep_extras, marker = _parse_pep508_requirement(req_str)
+            if dep_norm is None or dep_norm == proj_norm:
+                continue
+            if not _marker_matches(marker, active_extra):
+                continue
+            if (dep_norm, "") not in visited_states:
+                queue.append((dep_norm, ""))
+            for ex in dep_extras:
+                if (dep_norm, ex) not in visited_states:
+                    queue.append((dep_norm, ex))
+
+    return closure
 
 
 def _extract_license_entries(dist: importlib_metadata.Distribution) -> list[dict[str, Any]]:
@@ -75,8 +223,12 @@ def _compute_dist_record_hash(dist: importlib_metadata.Distribution) -> tuple[st
     return None, 0
 
 
-def generate_cyclonedx_sbom(project_root: Path) -> dict[str, Any]:
-    """Build a spec-compliant CycloneDX 1.5 JSON SBOM from installed distributions."""
+def generate_cyclonedx_sbom(
+    project_root: Path,
+    *,
+    extras: tuple[str, ...] = DEFAULT_SBOM_EXTRAS,
+) -> dict[str, Any]:
+    """Build a CycloneDX 1.5 JSON SBOM for `parser-repair`'s transitive dependency closure."""
     pyproject_path = project_root / "pyproject.toml"
     proj_name = "parser-repair"
     proj_version = "1.0.0"
@@ -86,12 +238,19 @@ def generate_cyclonedx_sbom(project_root: Path) -> dict[str, Any]:
         proj_name = str(proj_tbl.get("name", proj_name))
         proj_version = str(proj_tbl.get("version", proj_version))
 
+    dists_by_norm = _index_installed_distributions()
+    closure = resolve_transitive_closure(
+        project_root,
+        extras=extras,
+        dists_by_norm=dists_by_norm,
+    )
+
     seen: dict[str, dict[str, Any]] = {}
-    for dist in importlib_metadata.distributions():
-        raw_name = _meta_get(dist, "Name") or str(getattr(dist, "name", "") or "").strip()
-        if not raw_name:
+    for norm in sorted(closure):
+        dist = dists_by_norm.get(norm)
+        if dist is None:
             continue
-        norm = _normalize_pkg_name(raw_name)
+        raw_name = _meta_get(dist, "Name") or str(getattr(dist, "name", "") or "").strip() or norm
         version = str(dist.version)
         key = f"{norm}@{version}"
         if key in seen:
@@ -137,6 +296,10 @@ def generate_cyclonedx_sbom(project_root: Path) -> dict[str, Any]:
                 "version": proj_version,
                 "purl": f"pkg:pypi/{_normalize_pkg_name(proj_name)}@{proj_version}",
             },
+            "properties": [
+                {"name": "maai:sbom_scope", "value": "transitive_closure"},
+                {"name": "maai:included_extras", "value": ",".join(extras)},
+            ],
         },
         "components": components,
     }
@@ -190,7 +353,7 @@ def run_dependency_audit(project_root: Path, sbom: dict[str, Any]) -> dict[str, 
         if core_dep not in installed_by_norm:
             errors.append(f"Required runtime dependency `{core_dep}` not found in Python environment")
 
-    # Verify requirements.lock parity against installed environment
+    # Verify requirements.lock parity against the transitive SBOM closure
     lock_pins = _parse_requirements_lock(project_root / "requirements.lock")
     pin_checks: list[dict[str, Any]] = []
     for norm_pkg, locked_ver in sorted(lock_pins.items()):
@@ -205,7 +368,7 @@ def run_dependency_audit(project_root: Path, sbom: dict[str, Any]) -> dict[str, 
             }
         )
         if actual_ver is None:
-            warnings.append(f"requirements.lock package `{norm_pkg}=={locked_ver}` is not installed")
+            warnings.append(f"requirements.lock package `{norm_pkg}=={locked_ver}` is not in SBOM closure")
         elif not matched:
             warnings.append(
                 f"requirements.lock version mismatch for `{norm_pkg}`: "
@@ -234,6 +397,7 @@ def run_dependency_audit(project_root: Path, sbom: dict[str, Any]) -> dict[str, 
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "audit_mode": pip_audit_status,
         "network_calls_made": False,
+        "sbom_scope": "transitive_closure",
         "total_sbom_components": len(sbom.get("components", [])),
         "declared_project_dependencies": sorted(declared_pkgs),
         "banned_packages_found": banned_declared,

@@ -1017,16 +1017,31 @@ def evaluate_candidate(
     t_rsigma_start = time.perf_counter()
     raw_rules_path = str(bundle.sigma_rules_path or "").strip()
     resolved_rules_path: Path | None = None
+    missing_rules_file = False
     if raw_rules_path:
         cand_path = Path(raw_rules_path)
         if not cand_path.is_absolute():
             cand_path = config.project_root / cand_path
         if cand_path.is_file():
             resolved_rules_path = cand_path
+        else:
+            missing_rules_file = True
 
-    if resolved_rules_path is None:
+    if missing_rules_file:
         rsigma_is_mock = shutil.which(config.rsigma_bin) is None
         g4_obj: dict[str, Any] = {
+            "status": "False",
+            "vacuous": False,
+            "rsigma_version": RSIGMA_SCHEMA_VERSION,
+            "rules_evaluated": 0,
+            "lost_alerts": 0,
+            "added_alerts": 0,
+            "engine_errors": 1,
+            "per_event_verdicts": [],
+        }
+    elif resolved_rules_path is None:
+        rsigma_is_mock = shutil.which(config.rsigma_bin) is None
+        g4_obj = {
             "status": "N/A",
             "vacuous": False,
             "rsigma_version": RSIGMA_SCHEMA_VERSION,

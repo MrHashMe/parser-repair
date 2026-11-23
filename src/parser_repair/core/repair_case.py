@@ -13,13 +13,13 @@ Enforces strict isolation invariants:
 from __future__ import annotations
 
 import copy
-import json
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from parser_repair import ALLOWLIST_VERSION
 from parser_repair.adapters.base import LLMAdapter
 from parser_repair.config import WorkbenchConfig
+from parser_repair.core.c4_adapter import escape_data_json, render_user_prompt
 from parser_repair.core.cas import CASStore
 from parser_repair.core.schemas import (
     SchemaRegistry,
@@ -102,14 +102,7 @@ def strip_processor_metadata(
 
 def _escape_data_json(obj: Any) -> str:
     """Serialize compact canonical UTF-8 JSON with `<`, `>`, `&` escaped as Unicode sequences."""
-    raw = json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
-    return raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return escape_data_json(obj)
 
 
 def _render_user_prompt(
@@ -118,16 +111,10 @@ def _render_user_prompt(
     attempt_no: int,
     prior_feedback: list[tuple[str, str]] | None = None,
 ) -> str:
-    attempt_obj: dict[str, Any] = {
-        "attempt_no": int(attempt_no),
-        "prior_feedback": [
-            {"reason_code": str(code), "path": str(path)}
-            for code, path in (prior_feedback or [])
-        ],
-    }
-    return (
-        f'<data kind="repair_case">{_escape_data_json(repair_case)}</data>\n'
-        f'<data kind="attempt">{_escape_data_json(attempt_obj)}</data>'
+    return render_user_prompt(
+        repair_case,
+        attempt_no=attempt_no,
+        prior_feedback=prior_feedback,
     )
 
 

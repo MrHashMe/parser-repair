@@ -107,19 +107,26 @@ def _load_jsonl_file(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
-            f"Events file not found: {path}",
+            f"Events file not found: {path.name}",
             http_status=422,
         )
     events: list[dict[str, Any]] = []
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    for line_no, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
-        parsed = json.loads(line)
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise WorkbenchError(
+                ReasonCode.NOT_JSON,
+                f"Invalid JSON in events file {path.name} at line {line_no}",
+                http_status=422,
+            ) from exc
         if not isinstance(parsed, dict):
             raise WorkbenchError(
                 ReasonCode.SCHEMA_VIOLATION,
-                "Each JSONL event line must be a JSON object",
+                f"Events file {path.name} line {line_no} must be a JSON object",
                 http_status=422,
             )
         events.append(parsed)
@@ -242,6 +249,7 @@ def _build_local_adapters(config: WorkbenchConfig) -> tuple[ESAdapter, LLMAdapte
         es: ESAdapter = DockerESAdapter(
             eval_container=config.eval_es_container,
             sandbox_container=config.sandbox_es_container,
+            ca_cert_path=config.es_ca_cert_path,
         )
         llm: LLMAdapter = HttpLLMAdapter(
             base_url=config.llm_base_url,
@@ -528,9 +536,16 @@ def _dispatch_via_api(
 
     if cmd == "submit":
         method = "manual" if args.manual_file else args.method
-        manual_payload = (
-            _load_json_file(Path(args.manual_file), "manual patch") if args.manual_file else None
-        )
+        manual_payload: str | None = None
+        if args.manual_file:
+            manual_path = Path(args.manual_file)
+            if not manual_path.is_file():
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"Manual patch file not found: {manual_path.name}",
+                    http_status=422,
+                )
+            manual_payload = manual_path.read_bytes().decode("utf-8", errors="replace")
         _, data = _api_request(
             config,
             "POST",
@@ -715,7 +730,14 @@ def _dispatch_via_api(
         return _EXIT_OK
 
     if cmd == "export-evidence":
-        _, data = _api_request(config, "POST", f"/v1/jobs/{args.job_id}/export-evidence", body={})
+        query = {"out_dir": str(args.out_dir)} if args.out_dir else None
+        _, data = _api_request(
+            config,
+            "POST",
+            f"/v1/jobs/{args.job_id}/export-evidence",
+            body={},
+            query=query,
+        )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
@@ -758,6 +780,7 @@ def _dispatch_direct(
             global_seed=config.global_seed,
             rsigma_bin=config.rsigma_bin,
         )
+        os.environ["WORKBENCH_VAR_DIR"] = str(serve_cfg.var_dir)
         os.environ["WORKBENCH_BIND_HOST"] = serve_cfg.bind_host
         os.environ["WORKBENCH_BIND_PORT"] = str(serve_cfg.bind_port)
         uvicorn.run(
@@ -1001,13 +1024,10 @@ def _dispatch_direct(
         bundle = c2_store.load_case_bundle(app_job.case_id, config.cases_dir)
         env_sha = c6_c7_gates.resolve_environment_sha256(config)
         bun_sha = c6_c7_gates.compute_bundle_sha256(config, schemas)
-        try:
-            live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
-            live_base = sha256_prefixed(
-                canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
-            )
-        except WorkbenchError:
-            live_base = bundle.base_sha256
+        live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
+        live_base = sha256_prefixed(
+            canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
+        )
         doc, app_sha = c8_report.approve_receipt(
             job_id=args.job_id,
             receipt_sha256=args.receipt_sha256,

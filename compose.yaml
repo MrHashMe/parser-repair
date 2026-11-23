@@ -1,9 +1,22 @@
 # 4-Service Local Isolation Topology for parser-repair (Lecture 09 / ADR-018 / ADR-030).
-# Both Elasticsearch nodes run strictly with network_mode: none and zero published ports;
-# Workbench API and Mock LLM bind strictly to loopback 127.0.0.1.
+# - Both Elasticsearch nodes run strictly with network_mode: none and zero published ports.
+# - workbench-api and mock-llm communicate over an isolated compose bridge network
+#   (`workbench-bridge`), with host ports strictly bound to loopback 127.0.0.1.
+# - Tier-2 digest notes:
+#     * ES_IMAGE_REF default uses placeholder digest `82ac14f4...9550` pending live Tier-2 Mac pull.
+#     * mock-llm uses floating `python:3.11-slim` pending Tier-2 @sha256 digest pin.
+# - Pre-flight secret setup (required so /v1/* endpoints authenticate instead of 503):
+#     mkdir -p var/secrets
+#     python -c "import secrets,pathlib; pathlib.Path('var/secrets/api.token').write_text(secrets.token_hex(24)+'\n')"
+#     chmod 600 var/secrets/api.token   # POSIX hosts
+
+networks:
+  workbench-bridge:
+    driver: bridge
 
 services:
   eval-es:
+    # Tier-2 placeholder digest pending live Mac docker pull (matches configs/env.lock.json)
     image: "${ES_IMAGE_REF:-docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550}"
     container_name: "${EVAL_ES_CONTAINER:-eval-es}"
     network_mode: "none"
@@ -25,6 +38,7 @@ services:
     restart: unless-stopped
 
   sandbox-es:
+    # Tier-2 placeholder digest pending live Mac docker pull (matches configs/env.lock.json)
     image: "${ES_IMAGE_REF:-docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550}"
     container_name: "${SANDBOX_ES_CONTAINER:-sandbox-es}"
     network_mode: "none"
@@ -46,8 +60,11 @@ services:
     restart: unless-stopped
 
   mock-llm:
+    # Tier-2 note: floating python:3.11-slim tag pending @sha256 digest pin on Tier-2 Mac pull
     image: "python:3.11-slim"
     container_name: "mock-llm"
+    networks:
+      - workbench-bridge
     mem_limit: "512m"
     ports:
       - "127.0.0.1:8080:8080"
@@ -68,15 +85,23 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: "workbench-api"
+    networks:
+      - workbench-bridge
     mem_limit: "1g"
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      # Mount local host secrets read-only so /app/var/secrets/api.token is present for /v1/* auth
+      - "./var/secrets:/app/var/secrets:ro"
     environment:
       WORKBENCH_ADAPTER_MODE: "${WORKBENCH_ADAPTER_MODE:-mock}"
+      # Container listens on internal bridge interface; host port stays strictly 127.0.0.1:8000
+      API_HOST: "0.0.0.0"
       WORKBENCH_BIND_HOST: "127.0.0.1"
       WORKBENCH_BIND_PORT: "8000"
       WORKBENCH_API_TOKEN_FILE: "/app/var/secrets/api.token"
-      LLM_BASE_URL: "${LLM_BASE_URL:-http://127.0.0.1:8080}"
+      # Shared compose bridge DNS so workbench-api reaches mock-llm cleanly
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://mock-llm:8080}"
       LLM_API_KEY_FILE: "/app/var/secrets/llm.key"
       LLM_MODEL_PROFILE: "${LLM_MODEL_PROFILE:-qwen38_27b}"
       EVAL_ES_CONTAINER: "${EVAL_ES_CONTAINER:-eval-es}"

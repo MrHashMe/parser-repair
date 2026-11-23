@@ -74,28 +74,6 @@ def _verify_lock_files(config: WorkbenchConfig) -> list[str]:
     return errs
 
 
-def _collect_required_cas_digests(db: Database, outbox: OutboxWriter) -> set[str]:
-    required: set[str] = set()
-    with db.read_conn() as rconn:
-        for query in (
-            "SELECT proposal_sha256 AS d FROM proposals",
-            "SELECT receipt_sha256 AS d FROM receipts",
-            "SELECT approval_sha256 AS d FROM approvals",
-            "SELECT parser_sha256 AS d FROM approvals WHERE parser_sha256 IS NOT NULL",
-            "SELECT revocation_sha256 AS d FROM revocations",
-            "SELECT parser_sha256 AS d FROM activations",
-        ):
-            for row in rconn.execute(query).fetchall():
-                if row["d"] is not None:
-                    required.add(str(row["d"]))
-
-    for rec in outbox.iter_records():
-        for digest in rec.get("cas_digests", []):
-            if isinstance(digest, str) and digest.startswith("sha256:") and len(digest) == 71:
-                required.add(digest)
-    return required
-
-
 def _append_startup_alarm(
     *,
     reason_code: ReasonCode,
@@ -177,7 +155,7 @@ def run_startup_check(
     except WorkbenchError as exc:
         errors.append(f"tombstone_verify_error:{exc.detail}")
 
-    required_digests = _collect_required_cas_digests(db, outbox) if outbox_res.ok else set()
+    required_digests = reconcile.collect_required_cas_digests(db, outbox) if outbox_res.ok else set()
     cas_res = cas.verify_all(
         tombstoned_digests=tomb_digests,
         required_digests=required_digests,
@@ -306,7 +284,14 @@ def run_startup_check(
                                 None,
                                 conn=conn,
                             )
-                    unknown_live = es_up and (prev is None or live_sha != prev.parser_sha256)
+                    unknown_live = (not es_up) or (
+                        prev is None or live_sha != prev.parser_sha256
+                    )
+                    alarm_rc = (
+                        ReasonCode.UNAPPROVED_WRITE
+                        if (es_up and unknown_live)
+                        else ReasonCode.INTERRUPTED
+                    )
                     outbox.append_in_tx(
                         conn,
                         {
@@ -321,11 +306,7 @@ def run_startup_check(
                             "seed": config.global_seed,
                             "outcome": "alarm" if unknown_live else "interrupted",
                             "raised_by": "startup_check",
-                            "reason_code": (
-                                ReasonCode.UNAPPROVED_WRITE.value
-                                if unknown_live
-                                else ReasonCode.INTERRUPTED.value
-                            ),
+                            "reason_code": alarm_rc.value,
                             "cas_digests": [],
                             "timings_ms": empty_timings_ms(),
                             "metrics": {

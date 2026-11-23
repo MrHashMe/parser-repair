@@ -858,3 +858,42 @@ def test_json_value_equal_grok_expand_and_g6_edge_cases(
     assert res_err.gate_report["gates"]["g1"]["status"] == "False"
     assert res_err.gate_report["gates"]["g2"]["status"] == "False"
     assert res_err.gate_report["gates"]["g5"]["pipeline_errors"] >= 3
+
+
+def test_m2_missing_sigma_rules_file_fails_g4_closed(
+    project_root: Path,
+    workbench_config: WorkbenchConfig,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> None:
+    bundle, base_body = _load_case01(project_root)
+    cand, proposal = _make_fixed_case01(base_body, bundle)
+    _, es_read = _make_es(bundle, base_body)
+    prop_sha = cas.put_json(proposal)
+    cand_sha = sha256_prefixed(canonical_json_bytes(cand))
+
+    missing_sigma = CaseBundle(
+        **{**bundle.__dict__, "sigma_rules_path": "configs/fixtures/DOES_NOT_EXIST_SIGMA.yml"}
+    )
+    res_missing = evaluate_candidate(
+        job_id="job-g4-missing-file",
+        attempt_no=1,
+        method="c4",
+        scope="held_out",
+        bundle=missing_sigma,
+        proposal=proposal,
+        proposal_sha256=prop_sha,
+        candidate_pipeline=cand,
+        candidate_sha256=cand_sha,
+        es_read=es_read,
+        rsigma=RSigmaRunner(),
+        schemas=schemas,
+        cas=cas,
+        config=workbench_config,
+    )
+    assert res_missing.gate_report["gates"]["g4"]["status"] == "False"
+    assert res_missing.gate_report["gates"]["g4"]["engine_errors"] == 1
+    assert res_missing.gate_report["gates"]["g4"]["rules_evaluated"] == 0
+    assert res_missing.overall_pass is False
+    assert res_missing.receipt is None
+

@@ -51,7 +51,7 @@ jobs:
         run: python tools/tasks.py demo
 
       - name: Strict submission verification & evidence bundle build
-        run: python tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip
+        run: python tools/tasks.py verify
 
       - name: Upload verification artifacts
         if: always()

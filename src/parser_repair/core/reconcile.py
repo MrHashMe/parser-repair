@@ -177,4 +177,27 @@ def check_stream(
     )
 
 
-__all__ = ["ReconcileResult", "check_stream"]
+def collect_required_cas_digests(db: Database, outbox: OutboxWriter) -> set[str]:
+    """Collect all CAS SHA-256 digests referenced by SQLite tables and flushed outbox records."""
+    required: set[str] = set()
+    with db.read_conn() as rconn:
+        for query in (
+            "SELECT proposal_sha256 AS d FROM proposals",
+            "SELECT receipt_sha256 AS d FROM receipts",
+            "SELECT approval_sha256 AS d FROM approvals",
+            "SELECT parser_sha256 AS d FROM approvals WHERE parser_sha256 IS NOT NULL",
+            "SELECT revocation_sha256 AS d FROM revocations",
+            "SELECT parser_sha256 AS d FROM activations",
+        ):
+            for row in rconn.execute(query).fetchall():
+                if row["d"] is not None:
+                    required.add(str(row["d"]))
+
+    for rec in outbox.iter_records():
+        for digest in rec.get("cas_digests", []):
+            if isinstance(digest, str) and digest.startswith("sha256:") and len(digest) == 71:
+                required.add(digest)
+    return required
+
+
+__all__ = ["ReconcileResult", "check_stream", "collect_required_cas_digests"]

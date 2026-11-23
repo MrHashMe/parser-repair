@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from parser_repair import PACKAGE_VERSION
@@ -103,6 +104,7 @@ def _default_es_adapter(config: WorkbenchConfig) -> ESAdapter:
         return DockerESAdapter(
             eval_container=config.eval_es_container,
             sandbox_container=config.sandbox_es_container,
+            ca_cert_path=config.es_ca_cert_path,
         )
     initial_pipelines: dict[str, dict[str, Any]] = {}
     index_mappings: dict[str, dict[str, Any]] = {}
@@ -191,6 +193,39 @@ def create_app(
     @app.exception_handler(WorkbenchError)
     async def _handle_workbench_error(_request: Request, exc: WorkbenchError) -> JSONResponse:
         return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_validation_error(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        sanitized_errors: list[dict[str, Any]] = []
+        for err in exc.errors():
+            clean: dict[str, Any] = {}
+            for k, v in err.items():
+                if k == "input":
+                    continue
+                if k == "ctx" and isinstance(v, dict):
+                    clean[k] = {
+                        str(ck): (
+                            cv
+                            if isinstance(cv, (str, int, float, bool, type(None)))
+                            else str(cv)
+                        )
+                        for ck, cv in v.items()
+                    }
+                else:
+                    clean[k] = v
+            sanitized_errors.append(clean)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "reason_code": ReasonCode.SCHEMA_VIOLATION.value,
+                "detail": "Request validation failed",
+                "http_status": 422,
+                "errors": sanitized_errors,
+            },
+        )
 
     def _adapter_mode() -> Literal["live", "mock"]:
         return "mock" if (es_read.meta.is_mock or resolved_llm.meta.is_mock) else "live"
@@ -521,14 +556,10 @@ def create_app(
         env_sha = c6_c7_gates.resolve_environment_sha256(cfg)
         bun_sha = c6_c7_gates.compute_bundle_sha256(cfg, schemas)
 
-        try:
-            live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
-            live_base_sha = sha256_prefixed(
-                canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
-            )
-        except WorkbenchError:
-            latest_act = db.get_latest_active_activation(job.stream, require_unrevoked=False)
-            live_base_sha = latest_act.parser_sha256 if latest_act is not None else bundle.base_sha256
+        live_pipe = es_read.get_pipeline("sandbox-es", bundle.base_pipeline)
+        live_base_sha = sha256_prefixed(
+            canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
+        )
 
         approval_doc, approval_sha = c8_report.approve_receipt(
             job_id=job_id,
@@ -847,13 +878,17 @@ def create_app(
         response_model=ExportEvidenceResponse,
         dependencies=[Depends(_require_bearer_auth)],
     )
-    def post_export_evidence(job_id: str) -> ExportEvidenceResponse:
+    def post_export_evidence(
+        job_id: str,
+        out_dir: str | None = Query(default=None),
+    ) -> ExportEvidenceResponse:
         exp = evidence_export.export_job_evidence(
             job_id=job_id,
             db=db,
             cas=cas,
             outbox=outbox,
             config=cfg,
+            output_dir=Path(out_dir) if out_dir else None,
         )
         return ExportEvidenceResponse(
             job_id=job_id,

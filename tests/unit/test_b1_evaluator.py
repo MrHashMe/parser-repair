@@ -380,9 +380,12 @@ def test_run_paired_benchmark_16_cases_end_to_end(
     assert summary.verdict == "Positive"
     assert summary.c4_wilson is not None and summary.c4_wilson.k == 15
     assert summary.b1_wilson is not None and summary.b1_wilson.k == 11
-    assert summary.ablation_summary["c4_no_c3"]["passed_count"] < summary.ablation_summary["c4"]["passed_count"]
+    assert summary.ablation_summary["c4"]["passed_count"] == 15
+    assert summary.ablation_summary["c4_no_retry"]["passed_count"] == 13
+    assert summary.ablation_summary["b1_v1"]["passed_count"] == 11
+    assert summary.ablation_summary["c4_no_c3"]["passed_count"] == 4
 
-    # Verify runs.csv projection and honest mock labeling
+    # Verify runs.csv projection, honest mock labeling, and C3 timing consistency (total_ms >= sum(phases))
     assert out_csv.is_file()
     with out_csv.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -390,6 +393,23 @@ def test_run_paired_benchmark_16_cases_end_to_end(
         rows = list(reader)
     assert len(rows) == 64
     assert all(r["adapter_mode"] == "mock" for r in rows)
+    for r in rows:
+        phase_cols = (
+            "c2_ms",
+            "c3_ms",
+            "c4_prefill_ms",
+            "c4_decode_ms",
+            "c5_ms",
+            "c6_sim_ms",
+            "c6_g5_ms",
+            "c6_rsigma_ms",
+        )
+        phase_sum = sum(float(r[c]) for c in phase_cols if r[c] != "")
+        total_ms = float(r["total_ms"])
+        assert total_ms + 1e-2 >= phase_sum, f"Timing contradiction on {r['job_id']}: {total_ms} < {phase_sum}"
+    # Verify L1 sub-ms Windows timing precision on localized C4 rows
+    c4_c3_ms = [float(r["c3_ms"]) for r in rows if r["arm"] == "c4"]
+    assert all(val > 0.0 for val in c4_c3_ms)
 
     # Verify eval_summary.json written & valid
     loaded_summary = json.loads(out_summary.read_text(encoding="utf-8"))
@@ -474,8 +494,11 @@ def test_b1_dissect_skip_tokens_and_evaluator_retry_redos_and_down_branches(
         include_ablations=False,
     )
     down_c4 = next(r for r in sum_down.per_case_rows if r["arm"] == "c4")
+    down_b1 = next(r for r in sum_down.per_case_rows if r["arm"] == "b1_v1")
     assert down_c4["outcome"] == "failed"
     assert down_c4["reason_code"] == "dependency_error"
+    # M7: b1_v1 uses OfflineTokenizerAdapter and STILL passes when LLM is down!
+    assert down_b1["outcome"] == "passed"
     assert sum_down.verdict == "Negative"
 
     # 3. dynamic_redos -> c4 fails closed with g6_overfit_or_redos & redos_risk

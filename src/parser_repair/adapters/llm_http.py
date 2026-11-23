@@ -162,7 +162,7 @@ class HttpLLMAdapter:
                         ReasonCode.OVERSIZE,
                         f"LLM HTTP response exceeded {limit} byte cap",
                         http_status=422,
-                        context={"max_read_bytes": limit},
+                        context={"max_read_bytes": limit, "bytes_read": total_read},
                     )
                 chunks.append(chunk)
             return status, b"".join(chunks)
@@ -260,7 +260,7 @@ class HttpLLMAdapter:
         body = json.dumps(request_payload, separators=(",", ":"), ensure_ascii=False).encode(
             "utf-8"
         )
-        t0 = time.monotonic()
+        t0 = time.perf_counter()
         status, raw = self._request_bounded(
             "POST",
             "/v1/chat/completions",
@@ -269,7 +269,7 @@ class HttpLLMAdapter:
             max_read_bytes=max_read_bytes,
             require_auth=True,
         )
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         if status in (401, 403):
             raise WorkbenchError(

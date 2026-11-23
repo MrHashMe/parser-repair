@@ -32,6 +32,10 @@ from parser_repair.core.schemas import (
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 _VALID_REASON_VALUES: frozenset[str] = frozenset(rc.value for rc in ReasonCode)
+_GATE_FAILURE_FEEDBACK_TOKENS: frozenset[str] = frozenset(
+    {f"gate_g{i}_failed" for i in range(1, 7)}
+)
+_VALID_FEEDBACK_TOKENS: frozenset[str] = _VALID_REASON_VALUES | _GATE_FAILURE_FEEDBACK_TOKENS
 _SAFE_PATH_RE: re.Pattern[str] = re.compile(r"^(/([A-Za-z0-9_.-]+|<unknown:[0-9a-f]{8}>))*$")
 _THROTTLE_SPEED_RATIO: float = 0.75
 _MAX_HTTP_READ_BYTES: int = 65536
@@ -75,7 +79,7 @@ def format_retry_feedback(
         else:
             raw_code = str(item[0])
             raw_path = str(item[1])
-        if raw_code not in _VALID_REASON_VALUES:
+        if raw_code not in _VALID_FEEDBACK_TOKENS:
             continue
         safe_path = (
             raw_path
@@ -233,6 +237,19 @@ def invoke_c4(
             max_read_bytes=_MAX_HTTP_READ_BYTES,
         )
     except WorkbenchError as exc:
+        if exc.reason_code == ReasonCode.OVERSIZE:
+            raise WorkbenchError(
+                ReasonCode.OVERSIZE,
+                exc.detail,
+                http_status=exc.http_status,
+                context={
+                    **exc.context,
+                    "request_digest": request_digest,
+                    "model_id": str(model_profile["model_id"]),
+                    "model_sha256": str(model_profile["model_sha256"]),
+                    "prompt_sha256": prompt_sha256,
+                },
+            ) from exc
         if exc.reason_code == ReasonCode.C4_TIMEOUT:
             observed = exc.context.get("observed_tok_s")
             if isinstance(observed, (int, float)) and not isinstance(observed, bool):

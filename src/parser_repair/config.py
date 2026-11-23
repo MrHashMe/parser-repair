@@ -18,6 +18,7 @@ from typing import Literal, cast
 from urllib.parse import urlparse
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_MOCK_INTERNAL_LLM_HOSTS: frozenset[str] = frozenset({"mock-llm"})
 _COMMIT_SHA_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{7,40}$")
 _UNSET_PATH: Path = Path("__UNSET_WORKBENCH_PATH__")
 
@@ -26,11 +27,17 @@ def _default_project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _validate_loopback_url(url: str, label: str) -> None:
+def _validate_loopback_url(
+    url: str,
+    label: str,
+    *,
+    extra_allowed_hosts: frozenset[str] = frozenset(),
+) -> None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError(f"{label} must use http or https scheme: {url!r}")
-    if parsed.hostname not in _LOOPBACK_HOSTS:
+    allowed_hosts = _LOOPBACK_HOSTS | extra_allowed_hosts
+    if parsed.hostname not in allowed_hosts:
         raise ValueError(f"{label} must target a loopback host (ADR-018): {url!r}")
 
 
@@ -52,6 +59,7 @@ class WorkbenchConfig:
     llm_model_profile: str = "qwen38_27b"
     eval_es_container: str = "eval-es"
     sandbox_es_container: str = "sandbox-es"
+    es_ca_cert_path: str | None = None
     global_seed: int = 42
     job_budget_s: int = 900
     memory_ceiling_bytes: int = int(41.7 * 1024**3)
@@ -92,7 +100,13 @@ class WorkbenchConfig:
             )
         if not (1 <= self.bind_port <= 65535):
             raise ValueError(f"bind_port out of range 1..65535: {self.bind_port}")
-        _validate_loopback_url(self.llm_base_url, "llm_base_url")
+        _validate_loopback_url(
+            self.llm_base_url,
+            "llm_base_url",
+            extra_allowed_hosts=(
+                _MOCK_INTERNAL_LLM_HOSTS if self.adapter_mode == "mock" else frozenset()
+            ),
+        )
         if self.api_url is not None:
             _validate_loopback_url(self.api_url, "api_url")
         if self.job_budget_s < 1:
@@ -184,7 +198,17 @@ class WorkbenchConfig:
     ) -> WorkbenchConfig:
         """Build a validated WorkbenchConfig from process environment variables."""
         root = _default_project_root() if project_root is None else Path(project_root)
-        resolved_var = (root / "var") if var_dir is None else Path(var_dir)
+        if var_dir is not None:
+            resolved_var = Path(var_dir)
+        else:
+            raw_var_dir = os.getenv("WORKBENCH_VAR_DIR", "").strip()
+            if raw_var_dir:
+                var_candidate = Path(raw_var_dir)
+                resolved_var = (
+                    var_candidate if var_candidate.is_absolute() else (root / var_candidate)
+                )
+            else:
+                resolved_var = root / "var"
 
         raw_mode = os.getenv("WORKBENCH_ADAPTER_MODE", "mock").strip().lower()
         if raw_mode not in ("live", "mock"):
@@ -216,6 +240,9 @@ class WorkbenchConfig:
         else:
             llm_api_key_file = resolved_var / "secrets" / "llm.key"
 
+        raw_es_ca = os.getenv("ES_CA_CERT_PATH", "").strip()
+        es_ca_cert_path: str | None = raw_es_ca if raw_es_ca else None
+
         return cls(
             project_root=root,
             specs_dir=root / "docs" / "specs",
@@ -231,6 +258,7 @@ class WorkbenchConfig:
             llm_model_profile=os.getenv("LLM_MODEL_PROFILE", "qwen38_27b").strip(),
             eval_es_container=os.getenv("EVAL_ES_CONTAINER", "eval-es").strip(),
             sandbox_es_container=os.getenv("SANDBOX_ES_CONTAINER", "sandbox-es").strip(),
+            es_ca_cert_path=es_ca_cert_path,
             global_seed=int(os.getenv("WORKBENCH_SEED", "42")),
             rsigma_bin=os.getenv("RSIGMA_BIN", "rsigma").strip() or "rsigma",
         )

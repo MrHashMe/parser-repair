@@ -293,7 +293,7 @@ def scan_batch(
     base_pipeline_override: dict[str, Any] | None = None,
 ) -> ScanResult:
     """Scan a batch of raw events on `sandbox-es` and emit per-message-type DriftIncidents."""
-    t0 = time.monotonic()
+    t0 = time.perf_counter()
 
     if len(events) == 0:
         fallback_sha = _resolve_fallback_base_sha256(
@@ -312,7 +312,7 @@ def scan_batch(
             schemas=schemas,
             config=config,
             es_read=es_read,
-            elapsed_ms=(time.monotonic() - t0) * 1000.0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
     sim_docs: list[dict[str, Any]] = [
@@ -343,7 +343,7 @@ def scan_batch(
             schemas=schemas,
             config=config,
             es_read=es_read,
-            elapsed_ms=(time.monotonic() - t0) * 1000.0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
     sim_results = sim_response.get("docs")
@@ -364,7 +364,7 @@ def scan_batch(
             schemas=schemas,
             config=config,
             es_read=es_read,
-            elapsed_ms=(time.monotonic() - t0) * 1000.0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
     cleaned_pipeline = strip_es_pipeline_timestamps(pipeline_body)
@@ -497,7 +497,7 @@ def scan_batch(
         incident_digests.append(digest)
         case_ids.append(case_id)
 
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
     _record_c1_run(
         db=db,
         outbox=outbox,

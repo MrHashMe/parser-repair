@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import fitz
 import pandas as pd
@@ -14,7 +17,11 @@ from scripts.make_figures import MOCK_WATERMARK, generate_all_figures_and_tables
 from tools.ast_check import check_architecture
 from tools.lints import check_mermaid_html_tokens, run_all_lints
 from tools.mutate_check import apply_single_mutation, run_mutation_check
-from tools.sbom_and_audit import generate_cyclonedx_sbom, run_dependency_audit
+from tools.sbom_and_audit import (
+    generate_cyclonedx_sbom,
+    resolve_transitive_closure,
+    run_dependency_audit,
+)
 from tools.validate_iac import (
     audit_compose,
     audit_dockerfile,
@@ -291,13 +298,21 @@ def test_validate_iac_catches_insecure_compose_and_dockerfile(tmp_path: Path) ->
         "    network_mode: bridge\n"
         "    ports: ['9200:9200']\n"
         "  workbench-api:\n"
-        "    ports: ['0.0.0.0:8000:8000']\n",
+        "    ports: ['0.0.0.0:8000:8000']\n"
+        "    environment:\n"
+        "      WORKBENCH_BIND_HOST: '127.0.0.1'\n"
+        "      WORKBENCH_ADAPTER_MODE: 'mock'\n"
+        "      LLM_BASE_URL: 'http://127.0.0.1:8080'\n"
+        "      EVAL_ES_CONTAINER: 'eval-es'\n"
+        "      SANDBOX_ES_CONTAINER: 'sandbox-es'\n",
         encoding="utf-8",
     )
     cmp_ok, cmp_errs, _ = audit_compose(bad_compose)
     assert cmp_ok is False
     assert any("network_mode" in e for e in cmp_errs)
     assert any("127.0.0.1" in e for e in cmp_errs)
+    assert any("http://mock-llm:8080" in e for e in cmp_errs)
+    assert any("/app/var/secrets" in e for e in cmp_errs)
 
     bad_docker = tmp_path / "Dockerfile"
     bad_docker.write_text("FROM python:3.12\nRUN pip install fastapi\nUSER root\n", encoding="utf-8")
@@ -305,8 +320,22 @@ def test_validate_iac_catches_insecure_compose_and_dockerfile(tmp_path: Path) ->
     assert dkr_ok is False
     assert any("python:3.11-slim" in e for e in dkr_errs)
     assert any("--no-cache-dir" in e for e in dkr_errs)
+    assert any("-r requirements.lock" in e for e in dkr_errs)
+    assert any("/app/var" in e for e in dkr_errs)
     assert any("non-root" in e for e in dkr_errs)
     assert any("HEALTHCHECK" in e for e in dkr_errs)
+
+
+def test_gitignore_ignores_runtime_state_and_allows_artifacts(project_root: Path) -> None:
+    gi_lines = [
+        ln.strip()
+        for ln in (project_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    for required_ignore in ("var/", ".env", "*.sqlite*", ".coverage"):
+        assert required_ignore in gi_lines
+    assert "!artifacts/" in gi_lines
+    assert "artifacts/" not in gi_lines
 
 
 # ---------------------------------------------------------------------------
@@ -319,15 +348,52 @@ def test_sbom_and_audit_offline(project_root: Path) -> None:
     assert sbom["bomFormat"] == "CycloneDX"
     assert sbom["specVersion"] == "1.5"
     assert sbom["metadata"]["component"]["name"] == "parser-repair"
-    assert len(sbom["components"]) >= 5
+    # Strictly filtered to parser-repair transitive closure (not 399 unrelated host packages!)
+    assert 15 <= len(sbom["components"]) <= 120
+    comp_names = {re.sub(r"[-_.]+", "-", str(c["name"])).lower() for c in sbom["components"]}
+    for expected in ("pyyaml", "jsonschema", "fastapi", "pandas", "tabulate", "jinja2", "pytest"):
+        assert expected in comp_names
+
     sample = sbom["components"][0]
     assert sample["purl"].startswith("pkg:pypi/")
     assert isinstance(sample["licenses"], list) and len(sample["licenses"]) >= 1
+    assert isinstance(sample.get("hashes"), list) and sample["hashes"][0]["alg"] == "SHA-256"
 
     audit = run_dependency_audit(project_root, sbom)
     assert audit["ok"] is True, f"Audit errors: {audit['errors']}"
+    assert audit["warnings"] == [], f"Unexpected audit warnings: {audit['warnings']}"
     assert audit["network_calls_made"] is False
+    assert audit["sbom_scope"] == "transitive_closure"
     assert audit["banned_packages_found"] == []
+
+
+def test_sbom_transitive_closure_excludes_unrelated_host_packages(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools>=65"]\n'
+        '[project]\nname = "demo-app"\nversion = "1.0.0"\n'
+        'dependencies = ["alpha>=1.0"]\n'
+        '[project.optional-dependencies]\napi = ["beta>=1.0"]\n',
+        encoding="utf-8",
+    )
+
+    class _FakeDist:
+        def __init__(self, name: str, requires: list[str]) -> None:
+            self.name = name
+            self.metadata = {"Name": name}
+            self.requires = requires
+
+    fake_dists: dict[str, Any] = {
+        "setuptools": _FakeDist("setuptools", []),
+        "alpha": _FakeDist("alpha", ["gamma>=1.0", 'opt-only>=1.0; extra == "docs"']),
+        "beta": _FakeDist("beta", []),
+        "gamma": _FakeDist("gamma", []),
+        "opt-only": _FakeDist("opt-only", []),
+        "unrelated-host-pkg": _FakeDist("unrelated-host-pkg", []),
+    }
+    closure = resolve_transitive_closure(tmp_path, extras=("api",), dists_by_norm=fake_dists)
+    assert closure == {"setuptools", "alpha", "beta", "gamma"}
+    assert "unrelated-host-pkg" not in closure
+    assert "opt-only" not in closure
 
 
 # ---------------------------------------------------------------------------
@@ -368,22 +434,34 @@ def test_verify_submission_handles_absent_validation_dir_and_verifies_zip(
     project_root: Path,
     tmp_path: Path,
 ) -> None:
-    report = verify_submission(project_root, strict=False)
+    # write_report=False MUST NOT mutate or clobber artifacts/verification_report.json
+    report_file = project_root / "artifacts" / "verification_report.json"
+    before_bytes = report_file.read_bytes() if report_file.is_file() else None
+    report = verify_submission(project_root, strict=False, write_report=False)
+    after_bytes = report_file.read_bytes() if report_file.is_file() else None
+    assert before_bytes == after_bytes
     assert report["ok"] is True, f"Non-strict verify failed: {report['errors']}"
     assert report["historical_windows_spikes_ref"] == "ARCHITECTURE_FIXED.md Appendix C.2"
     assert report["checks"]["docs_specs_immutable"]["ok"] is True
 
-    # Test zip build + tamper detection
+    # Test zip build + repo-relative POSIX archive_path + archive_summary exclusion + tamper detection
     art_dir = tmp_path / "artifacts"
     art_dir.mkdir()
     (art_dir / "sample.json").write_text('{"ok": true}\n', encoding="utf-8")
+    (art_dir / "archive_summary.json").write_text('{"stale": true}\n', encoding="utf-8")
     (art_dir / "sub").mkdir()
     (art_dir / "sub" / "nested.txt").write_text("hello\n", encoding="utf-8")
 
     zip_path = art_dir / "validation-artifacts.zip"
-    ok, errs, meta = build_and_verify_zip(art_dir, zip_path)
+    ok, errs, meta = build_and_verify_zip(art_dir, zip_path, project_root=tmp_path)
     assert ok is True, f"Zip build failed: {errs}"
     assert meta["member_count"] == 2
+    assert meta["archive_path"] == "artifacts/validation-artifacts.zip"
+    assert ":" not in meta["archive_path"] and "\\" not in meta["archive_path"]
+    assert meta["size_bytes"] > 0
+    assert str(meta["sha256"]).startswith("sha256:")
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        assert "archive_summary.json" not in zf.namelist()
 
     # Corrupt 1 byte inside zip and confirm verify_archive_manifest catches it
     tampered_zip = tmp_path / "tampered.zip"
@@ -397,6 +475,52 @@ def test_verify_submission_handles_absent_validation_dir_and_verifies_zip(
     t_ok, t_errs = verify_archive_manifest(tampered_zip)
     assert t_ok is False
     assert any("SHA-256 mismatch" in e for e in t_errs)
+
+
+def test_verify_submission_non_mutating_report_matches_zip_copy(
+    project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove verification_report.json is written once, uses relative POSIX paths, and matches zip SHA-256."""
+    import shutil
+
+    import tools.verify_submission as vs_mod
+
+    fake_root = tmp_path / "repo"
+    shutil.copytree(project_root / "docs" / "specs", fake_root / "docs" / "specs")
+    monkeypatch.setattr(vs_mod, "_run_tool_json", lambda root, script, extra=None: (True, {"ok": True}))
+
+    res = vs_mod.verify_submission(
+        fake_root,
+        strict=False,
+        build_zip=Path("artifacts/validation-artifacts.zip"),
+        write_report=True,
+    )
+    assert res["ok"] is True
+    assert res["archive_path"] == "artifacts/validation-artifacts.zip"
+
+    report_disk = fake_root / "artifacts" / "verification_report.json"
+    summary_disk = fake_root / "artifacts" / "archive_summary.json"
+    zip_disk = fake_root / "artifacts" / "validation-artifacts.zip"
+    assert report_disk.is_file() and summary_disk.is_file() and zip_disk.is_file()
+
+    # Disk verification_report.json MUST match its zipped copy byte-for-byte (no post-zip mutation)
+    disk_bytes = report_disk.read_bytes()
+    with zipfile.ZipFile(zip_disk, "r") as zf:
+        zip_bytes = zf.read("verification_report.json")
+        assert "archive_summary.json" not in zf.namelist()
+    assert hashlib.sha256(disk_bytes).hexdigest() == hashlib.sha256(zip_bytes).hexdigest()
+
+    disk_json = json.loads(disk_bytes.decode("utf-8"))
+    assert disk_json["archive_path"] == "artifacts/validation-artifacts.zip"
+    assert str(tmp_path) not in report_disk.read_text(encoding="utf-8")
+
+    summary_json = json.loads(summary_disk.read_text(encoding="utf-8"))
+    assert summary_json["archive_path"] == "artifacts/validation-artifacts.zip"
+    assert summary_json["verification_report_sha256_matches_zip"] is True
+    assert summary_json["size_bytes"] == zip_disk.stat().st_size
+    assert summary_json["sha256"] == "sha256:" + hashlib.sha256(zip_disk.read_bytes()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +572,7 @@ def test_make_figures_generates_all_4_vector_pdfs_pngs_and_tables(tmp_path: Path
         backend="reportlab",
     )
     assert res["ok"] is True
+    assert res["backend"] == "reportlab_vector"
     assert res["is_mock"] is True
     assert len(res["figures"]) == 8
 
@@ -468,11 +593,79 @@ def test_make_figures_generates_all_4_vector_pdfs_pngs_and_tables(tmp_path: Path
         finally:
             doc.close()
         assert "MOCKED ADAPTERS" in pdf_text
+        if stem == "fig2_failure_taxonomy":
+            assert "Viridis Sequential Palette" in pdf_text
+            assert "Okabe-Ito Palette" not in pdf_text
+        if stem == "fig4_pareto_frontier":
+            assert "Pareto frontier" in pdf_text
+            assert "Bubble radius" in pdf_text
 
     md_tbl = tbls_dir / "eval_summary.md"
     tex_tbl = tbls_dir / "eval_summary.tex"
-    assert md_tbl.is_file() and MOCK_WATERMARK in md_tbl.read_text(encoding="utf-8")
-    assert tex_tbl.is_file() and "\\begin{tabular}" in tex_tbl.read_text(encoding="utf-8")
+    md_text = md_tbl.read_text(encoding="utf-8")
+    tex_text = tex_tbl.read_text(encoding="utf-8")
+    assert md_tbl.is_file() and MOCK_WATERMARK in md_text
+    assert tex_tbl.is_file() and "\\begin{tabular}" in tex_text
+    # Ensure floats are formatted cleanly to 3 decimals (no 6-decimal 0.123000 leaks)
+    assert not re.search(r"\d+\.\d{6}", tex_text)
+    assert not re.search(r"\d+\.\d{6}", md_text)
+
+
+def test_make_figures_stdlib_table_fallback_without_tabulate_or_jinja2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove make_figures generates valid 3-decimal Markdown & LaTeX tables even if tabulate/jinja2 are missing."""
+    csv_path = tmp_path / "runs.csv"
+    pd.DataFrame(
+        [
+            {
+                "case_id": "case-0000000000000001",
+                "family": "cisco_asa_conn",
+                "method": "c4",
+                "passed": True,
+                "outcome": "passed",
+                "reason_code": "",
+                "adapter_mode": "mock",
+                "total_ms": 247.3,
+            },
+            {
+                "case_id": "case-0000000000000001",
+                "family": "cisco_asa_conn",
+                "method": "b1_v1",
+                "passed": False,
+                "outcome": "abstained",
+                "reason_code": "",
+                "adapter_mode": "mock",
+                "total_ms": 335.9,
+            },
+        ]
+    ).to_csv(csv_path, index=False)
+
+    def _raise_tabulate(*_args: Any, **_kwargs: Any) -> str:
+        raise ImportError("Missing optional dependency 'tabulate'")
+
+    def _raise_jinja2(*_args: Any, **_kwargs: Any) -> str:
+        raise ImportError("Missing optional dependency 'Jinja2'")
+
+    monkeypatch.setattr(pd.DataFrame, "to_markdown", _raise_tabulate)
+    monkeypatch.setattr(pd.DataFrame, "to_latex", _raise_jinja2)
+
+    tbls_dir = tmp_path / "tables_fallback"
+    res = generate_all_figures_and_tables(
+        csv_path,
+        out_dir=tmp_path / "figs_fallback",
+        tables_dir=tbls_dir,
+        backend="auto",
+    )
+    assert res["ok"] is True
+    assert res["backend"] == "reportlab_vector"
+
+    md_text = (tbls_dir / "eval_summary.md").read_text(encoding="utf-8")
+    tex_text = (tbls_dir / "eval_summary.tex").read_text(encoding="utf-8")
+    assert "| Method" in md_text and "0.247" in md_text and "0.336" in md_text
+    assert "\\begin{tabular}" in tex_text and "\\toprule" in tex_text and "0.247" in tex_text
+    assert not re.search(r"\d+\.\d{6}", tex_text)
 
 
 @pytest.mark.parametrize("bad_mode", ["live"])

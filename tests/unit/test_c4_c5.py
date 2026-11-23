@@ -812,6 +812,7 @@ def test_c3_to_c5_end_to_end_across_all_16_benchmark_cases(
     case_files = sorted(bench_dir.glob("case_*.json"))
     assert len(case_files) == 16
 
+    retry_cases_exercised = 0
     for case_file in case_files:
         data = json.loads(case_file.read_text(encoding="utf-8"))
         bundle = CaseBundle.from_dict(data)
@@ -854,6 +855,21 @@ def test_c3_to_c5_end_to_end_across_all_16_benchmark_cases(
             config=workbench_config,
             model_profile=profile,
         )
+        if not lint.ok:
+            retry_cases_exercised += 1
+            assert lint.retry_feedback, f"Expected retry_feedback on {case_file.name}"
+            _, lint = invoke_and_lint_c4(
+                job_id=f"job-{bundle.slug}",
+                repair_case=built.repair_case,
+                attempt_no=2,
+                prior_feedback=list(lint.retry_feedback),
+                base_pipelines={bundle.base_pipeline: data["base_pipeline_body"]},
+                llm=llm,
+                schemas=schemas,
+                cas=cas,
+                config=workbench_config,
+                model_profile=profile,
+            )
         assert lint.ok is True, f"Failed C5 on {case_file.name}: {lint.rejection}"
         assert lint.proposal is not None
         if data["expected_c4_outcome"] == "abstain":
@@ -879,6 +895,8 @@ def test_c3_to_c5_end_to_end_across_all_16_benchmark_cases(
             for res_doc, expected_item in zip(osim["docs"], bundle.old_events, strict=True):
                 assert "error" not in res_doc, f"Old regression on {case_file.name}"
                 assert res_doc["doc"]["_source"] == expected_item["expected"]
+
+    assert retry_cases_exercised == 2
 
 
 def test_c5_additional_edge_cases_and_non_c4_producers(
@@ -966,4 +984,215 @@ def test_c5_additional_edge_cases_and_non_c4_producers(
         ]
     )
     assert _lint(bad_kv_keys, schemas=schemas, cas=cas).rejection["reason_code"] == "schema_violation"
+
+
+def test_c5_grok_pattern_definitions_clean_and_redos_kills_m005(
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> None:
+    # Clean grok.pattern_definitions MUST pass lint_raw_reply (kills M005 `is not -> is`!)
+    clean_def = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": _PIPELINE_ID,
+                "pointer": "/processors/0",
+                "processor": {
+                    "grok": {
+                        "field": "message",
+                        "patterns": ["%{SAFE_CODE:event.code} %{GREEDYDATA:cisco.asa.msg}"],
+                        "pattern_definitions": {"SAFE_CODE": r"[0-9]{6}"},
+                    }
+                },
+            }
+        ]
+    )
+    res_clean = _lint(clean_def, schemas=schemas, cas=cas)
+    assert res_clean.ok is True, f"Clean pattern_definitions failed: {res_clean.rejection}"
+
+    # Cyclic & ReDoS pattern_definitions MUST fail with redos_risk
+    cyclic_def = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": _PIPELINE_ID,
+                "pointer": "/processors/0",
+                "processor": {
+                    "grok": {
+                        "field": "message",
+                        "patterns": ["%{LOOP_A:event.code}"],
+                        "pattern_definitions": {"LOOP_A": "%{LOOP_B}", "LOOP_B": "%{LOOP_A}"},
+                    }
+                },
+            }
+        ]
+    )
+    res_cyc = _lint(cyclic_def, schemas=schemas, cas=cas)
+    assert res_cyc.ok is False and res_cyc.rejection["reason_code"] == "redos_risk"
+
+    # Deep nesting (>= 8 parens) inside pattern_definitions fails with redos_risk
+    deep_def = _patch_bytes(
+        [
+            {
+                "op": "replace",
+                "pipeline": _PIPELINE_ID,
+                "pointer": "/processors/0",
+                "processor": {
+                    "grok": {
+                        "field": "message",
+                        "patterns": ["%{DEEP_PAT:event.code}"],
+                        "pattern_definitions": {"DEEP_PAT": "((((((((a))))))))"},
+                    }
+                },
+            }
+        ]
+    )
+    res_deep = _lint(deep_def, schemas=schemas, cas=cas)
+    assert res_deep.ok is False and res_deep.rejection["reason_code"] == "redos_risk"
+
+
+def test_h4_gate_feedback_tokens_consistent_in_c4_adapter_and_repair_case(
+    project_root: Path,
+    workbench_config: WorkbenchConfig,
+    cas: CASStore,
+    schemas: SchemaRegistry,
+) -> None:
+    from parser_repair.core.c4_adapter import format_retry_feedback, render_user_prompt
+
+    gate_feedback = [
+        ("gate_g1_failed", "/gates/g1"),
+        ("gate_g2_failed", "/gates/g2"),
+        ("gate_g6_failed", "/gates/g6"),
+        ("redos_risk", "/ops/0"),
+        ("not_a_real_token_evil", "/ops/0"),
+    ]
+    formatted = format_retry_feedback(gate_feedback)
+    assert formatted == [
+        ("gate_g1_failed", "/gates/g1"),
+        ("gate_g2_failed", "/gates/g2"),
+        ("gate_g6_failed", "/gates/g6"),
+        ("redos_risk", "/ops/0"),
+    ]
+
+    # Verify repair_case.build_and_check_budget renders the EXACT same user prompt as c4_adapter!
+    case_path = project_root / "configs" / "fixtures" / "benchmark_cases" / "case_01_asa_302013_ftd_prefix.json"
+    data = json.loads(case_path.read_text(encoding="utf-8"))
+    bundle = CaseBundle.from_dict(data)
+    llm = MockLLMAdapter(scenario="valid_asa_patch")
+    built = build_and_check_budget(
+        job_id="job-h4-sync",
+        bundle=bundle,
+        base_pipeline_body=data["base_pipeline_body"],
+        suspects=[{"rank": 1, "pointer": "/processors/0", "divergence_kind": "pipeline_error"}],
+        hints=["test"],
+        system_prompt_text="sys",
+        llm=llm,
+        max_input_tokens=14336,
+        schemas=schemas,
+        cas=cas,
+        config=workbench_config,
+        attempt_feedback=gate_feedback,
+        attempt_no=2,
+    )
+    expected_prompt = render_user_prompt(
+        built.repair_case,
+        attempt_no=2,
+        prior_feedback=gate_feedback,
+    )
+    assert built.rendered_user_prompt == expected_prompt
+    assert "gate_g1_failed" in built.rendered_user_prompt
+    assert "not_a_real_token_evil" not in built.rendered_user_prompt
+
+
+def test_h5_oversize_http_error_routes_to_c5_rejection_and_retries(
+    project_root: Path,
+    workbench_config: WorkbenchConfig,
+    db: Any,
+    cas: CASStore,
+    outbox: Any,
+    schemas: SchemaRegistry,
+) -> None:
+    from parser_repair.core.c2_store import create_case_bundle
+    from parser_repair.core.rsigma_runner import RSigmaRunner
+    from parser_repair.core.worker import RepairWorker
+
+    case_path = project_root / "configs" / "fixtures" / "benchmark_cases" / "case_01_asa_302013_ftd_prefix.json"
+    data = json.loads(case_path.read_text(encoding="utf-8"))
+    es = MockESAdapter(
+        initial_pipelines={data["base_pipeline"]: data["base_pipeline_body"]},
+        index_mappings={data["index_name"]: data["index_mapping"]},
+    )
+    es_read = ESReadClient(es)
+    bundle = create_case_bundle(
+        case_id=data["case_id"],
+        stream=data["stream"],
+        base_pipeline=data["base_pipeline"],
+        base_pipeline_body=data["base_pipeline_body"],
+        incident_sha256=data["incident_sha256"],
+        failing_events=data["shown_failing"] + data["heldout_lines"],
+        passing_events=data["old_events"],
+        old_events=data["old_events"],
+        oracle=data["oracle"],
+        index_mapping=data["index_mapping"],
+        sigma_rules_path=data["sigma_rules_path"],
+        config=workbench_config,
+        cas=cas,
+    )
+
+    # Attempt 1 raises WorkbenchError(ReasonCode.OVERSIZE) just like HttpLLMAdapter >64 KiB cap;
+    # Attempt 2 returns valid ASA patch!
+    class _OversizeThenValidLLM(MockLLMAdapter):
+        def chat_completions(
+            self,
+            request_payload: dict[str, Any],
+            *,
+            timeout_s: float,
+            max_read_bytes: int = 65536,
+        ) -> Any:
+            if self.call_count == 0:
+                self.call_count += 1
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    "Simulated >64 KiB HTTP reply cap",
+                    http_status=422,
+                    context={"max_read_bytes": max_read_bytes},
+                )
+            return super().chat_completions(
+                request_payload,
+                timeout_s=timeout_s,
+                max_read_bytes=max_read_bytes,
+            )
+
+    llm = _OversizeThenValidLLM(scenario="valid_asa_patch")
+    worker = RepairWorker(
+        config=workbench_config,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        es_adapter=es,
+        es_read=es_read,
+        llm=llm,
+        rsigma=RSigmaRunner(),
+    )
+    db.enqueue_job(
+        job_id="job-h5-oversize",
+        stream=bundle.stream,
+        case_id=bundle.case_id,
+        method="c4",
+        mode="workflow",
+    )
+    finished = worker.run_job_by_id("job-h5-oversize")
+    assert finished.state == "awaiting_review"
+    assert finished.reason_code is None
+    assert db.count_job_attempts("job-h5-oversize") == 2
+
+    records = [r for r in outbox.iter_records() if r.get("job_id") == "job-h5-oversize"]
+    c5_rejs = [r for r in records if r.get("step") == "c5_rejected"]
+    assert len(c5_rejs) == 1
+    assert c5_rejs[0]["reason_code"] == "oversize"
+    # Verify C5Rejection v1 (oversize) is persisted in CAS
+    rej_objs = [cas.get_json(d) for d in c5_rejs[0]["cas_digests"] if cas.get_json(d).get("schema") == "C5Rejection v1"]
+    assert len(rej_objs) == 1 and rej_objs[0]["reason_code"] == "oversize"
+
 

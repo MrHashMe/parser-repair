@@ -7,7 +7,7 @@ variable "docker_host" {
 }
 
 variable "es_image_ref" {
-  description = "Digest-pinned multi-arch Elasticsearch 9.5.x image reference matching configs/env.lock.json."
+  description = "Digest-pinned multi-arch Elasticsearch 9.5.x image reference matching configs/env.lock.json (Tier-2 placeholder digest 82ac14f4...9550 pending live Mac docker pull)."
   type        = string
   default     = "docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550"
 
@@ -70,7 +70,7 @@ variable "enable_mock_llm" {
 }
 
 variable "mock_llm_image_ref" {
-  description = "Base Python 3.11-slim image used when enable_mock_llm is true."
+  description = "Base Python 3.11-slim image used when enable_mock_llm is true (Tier-2 note: floating tag pending @sha256 digest pin on live Mac pull)."
   type        = string
   default     = "python:3.11-slim"
 }
