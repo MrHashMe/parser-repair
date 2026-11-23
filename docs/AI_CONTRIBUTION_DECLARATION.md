@@ -3,7 +3,7 @@
 **Course:** `MAAI-7102-002` — Systems Engineering for Applied AI (MBZUAI MSc Applied AI)  
 **Project:** `parser-repair` (`v1.0.0`) — AI-Assisted Security-Log Parser Repair Workbench  
 **Student:** Ahmed Mohamed Alhashmi · **Student ID:** `26021248`  
-**Instructor:** Professor Manzoor · **Repository Baseline:** `HEAD = b639936` (`34` commits `b4fb191..b639936`)
+**Instructor:** Professor Manzoor · **Repository Baseline:** `HEAD = 96c5cf1` (`36` commits `b4fb191..96c5cf1`)
 
 ---
 
@@ -13,9 +13,9 @@ In full accordance with MBZUAI academic integrity guidelines and Professor Manzo
 
 | Tool / Platform | Models / Roles Used | Scope of Assistance |
 |---|---|---|
-| **Google Antigravity IDE / Multi-Agent Swarm** | Claude & Gemini family models orchestrated across specialized worker roles | Spec-first planning (`docs/IMPLEMENTATION_PLAN.md`, `docs/IMPLEMENTATION_SPEC.md`), disjoint parallel implementation (`w1`–`w6`), Wave B3 red-teaming, 5 orthogonal post-implementation stress-testing & red-team hardening rounds (`RT1–RT5`), post-audit architectural/packaging/security refactoring (`Tier A+B`: `core/grok_mapping.py`, `core/control_plane.py`), Tier-C multi-vendor `n=32` corpus & Components `#17`/`#21`, live-GPU LM Studio/GBNF wire fixes, master polish & Win64 RSS handle typing (`b639936`: permanent `C901 <= 20` with `0` violations, `857/857 = 100.0%` docstrings, unified `EVAL -> WRK`, async 5-second `_MemoryWatchdog` + live POSIX/Win64 RSS via typed `GetCurrentProcess`/`GetProcessMemoryInfo` handles + `tests/unit/test_platform_io.py`, Compose `WORKBENCH_USE_HTTP_MOCK_LLM=1`, full deduplication, 50-pin `requirements-transitive.lock`, `85/85` all-module true mutation kills, `91.14%` cov across `40/40` modules `>= 82%` exact), Viva code walkthrough sheet (`docs/VIVA_CODE_WALKTHROUGH.md`), and companion documentation/report synthesis. |
+| **Google Antigravity IDE / Multi-Agent Swarm** | Claude & Gemini family models orchestrated across specialized worker roles | Spec-first planning (`docs/IMPLEMENTATION_PLAN.md`, `docs/IMPLEMENTATION_SPEC.md` `v1.0` -> `v1.1` -> `v1.2 §9`), disjoint parallel implementation (`w1`–`w6`), Wave B3 red-teaming, 5 orthogonal post-implementation stress-testing & red-team hardening rounds (`RT1–RT5`), post-audit architectural/packaging/security refactoring (`Tier A+B`: `core/grok_mapping.py`, `core/control_plane.py`), Tier-C multi-vendor `n=32` corpus & Components `#17`/`#21`, live-GPU LM Studio/GBNF wire fixes, master polish, Win64 RSS handle typing, and complete-fixes seal (`96c5cf1`: permanent `E501 <= 100` & `C901 <= 20` with `0` violations, `0` funcs `> 150` LOC [max `146`], `927/927 = 100.0%` docstrings, unified `EVAL -> WRK`, async 5-second `_MemoryWatchdog` with cooperative mid-flight B1/HTTP preemption + `tests/unit/test_worker_and_control_plane.py` + live POSIX/Win64 RSS via typed `GetCurrentProcess`/`GetProcessMemoryInfo` handles + `tests/unit/test_platform_io.py`, Compose `WORKBENCH_USE_HTTP_MOCK_LLM=1`, `Dockerfile -r requirements-api.lock -c requirements-transitive.lock`, full deduplication, 50-pin `requirements-transitive.lock`, `100/100` all-module true mutation kills [`min=2`/`max=6`], `8/8` OS hard-kill chaos drills, `584/584` tests across `31` modules, `91.23%` cov across `40/40` modules `>= 83.4%` exact), Viva code walkthrough sheet (`docs/VIVA_CODE_WALKTHROUGH.md`), and companion documentation/report synthesis. |
 | **Local Open-Weight LLM (Under Empirical Test — Zero Code Authoring)** | `qwen2.5-coder-7b-instruct` (`Q4_K_M`, local LM Studio on `NVIDIA GeForce RTX 5090 32 GB`, `127.0.0.1:8080`) | Strictly served as the evaluated Tier-2 local-GPU `C4` subject model for `T2`, `NFR-11` (96 calls), and `n = 32` 4-arm paired benchmarking (`artifacts/*_live_gpu*`, `artifacts/nfr11_bundle_gate.json`) — never used to author repository code or docs. |
-| **Static & Automated Verification Gatekeepers** *(Deterministic — Zero AI)* | `pytest`, `pytest-cov`, `ruff` (`C901 <= 20`), `mypy --strict`, `tools/ast_check.py`, `tools/lints.py`, `tools/mutate_check.py`, `tools/validate_iac.py`, `tools/sbom_and_audit.py`, `tools/verify_submission.py`, `scripts/chaos_break_test.py` | Independent deterministic verification of every generated line against the 16 immutable upstream contracts in `docs/specs/`. |
+| **Static & Automated Verification Gatekeepers** *(Deterministic — Zero AI)* | `pytest`, `pytest-cov`, `ruff` (`E501 <= 100`, `C901 <= 20`), `mypy --strict`, `tools/ast_check.py`, `tools/lints.py`, `tools/mutate_check.py`, `tools/validate_iac.py`, `tools/sbom_and_audit.py`, `tools/verify_submission.py`, `scripts/chaos_break_test.py` | Independent deterministic verification of every generated line against the 16 immutable upstream contracts in `docs/specs/`. |
 
 ---
 
@@ -25,7 +25,7 @@ No AI-generated output was accepted on trust. Every stage followed a **Spec -> D
 
 1. **Stage A — Specification & Pre-Code Red-Teaming (`b4fb191`):**
    - Froze all 16 immutable upstream files in [`docs/specs/`](specs/) (`schema.sql`, `allowlist-1.0.0.json`, 14 Draft 2020-12 JSON Schemas) plus `PROPOSAL_FIXED.md` (`v2.2`) and `ARCHITECTURE_FIXED.md` (`v3.1`).
-   - Authored [`docs/IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) (`v1.1`) and [`docs/IMPLEMENTATION_SPEC.md`](IMPLEMENTATION_SPEC.md) (`v1.0` -> `v1.1` addendum in `ec81b25`) locking every module signature, layer edge, HTTP status, and error code before writing application code.
+   - Authored [`docs/IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) (`v1.1`) and [`docs/IMPLEMENTATION_SPEC.md`](IMPLEMENTATION_SPEC.md) (`v1.0` -> `v1.1` addendum in `ec81b25` -> `§9. v1.2 Implementation Parity Addendum` in `96c5cf1`) locking every module signature, layer edge, HTTP status, and error code before writing application code.
 2. **Stage B — Disjoint 6-Worker Parallel Build (`227870a..644e619`):**
    - Partitioned initial 38 source modules, baseline test suites (`341` tests), IaC manifests, and 7 verification tools across 6 workers with strict non-overlapping file ownership (`w1-storage-spine` through `w6-iac-tools-chaos`).
 3. **Stage C — Wave B3 Independent Audit & 5-Round Orthogonal Stress-Testing (`c86f4a4..9160d57`, `+119` Tests `341 -> 460`):**
@@ -38,14 +38,17 @@ No AI-generated output was accepted on trust. Every stage followed a **Spec -> D
 5. **Stage E — Tier-C Multi-Vendor Corpus, Ops Scripts, Viva Defense & Real RTX 5090 Live-GPU Empirical Campaign (`7cecd57`, `a7ca2ba`, `b4b6a3b`, `ca39a64`, `b37a9a7`):**
    - Added 16 extended multi-vendor benchmark cases (`case_17..case_32` across Cisco ASA/FTD, Fortinet, Palo Alto PAN-OS, OpenSSH, Check Point -> `n = 32`, `14` clusters), `scripts/run_t2_live_gpu.py`, Component `#17` (`scripts/startup_mac.sh`), Component `#21` (`scripts/tag_release.py`), and the line-anchored oral defense sheet [`docs/VIVA_CODE_WALKTHROUGH.md`](VIVA_CODE_WALKTHROUGH.md).
    - Executed real local GPU inference (`qwen2.5-coder-7b-instruct Q4_K_M` on NVIDIA RTX 5090 `32 GB`, clean checkout `a7ca2ba`, `git_dirty_tracked: false`), catching and fixing **2 genuine real-wire LM Studio / `llama.cpp` GBNF bugs** (`normalize_gbnf_schema()`, HTTP-200 error fallback), verifying `T2` (`TTFT <= 1.24 s` at `12,349` tok, peak VRAM `10,670 MiB`, `all_within_nfr1=True`), and honestly publishing `NFR-11` (`81.25%` -> `gate_pass: false`) and `n = 32` (`B1 v1 50.0%` vs `C4 7B 21.9%`, `p = 0.049042`, `ADR-033 Verdict: Negative`, `0` unsafe escapes).
-6. **Stage F — Post-Regrade Precision Fixes, Master Polish & Win64 RSS Handle Typing (`79010a8..b639936`, `578/578` Tests across `30` Modules, `91.14%` Cov, `85/85` All-Module Mutation, `C901 <= 20`, `100%` Docstrings):**
+6. **Stage F — Post-Regrade Precision Fixes, Master Polish & Win64 RSS Handle Typing *(Historical Progression `79010a8..4726a27`)*:**
    - Closed G5 `"error": None` doc-skip edge case (`grok_mapping.py`) and updated `scripts/startup_mac.sh` to `uvicorn parser_repair.api.app:create_app --factory`.
-   - Permanently enabled `C901` (`max-complexity = 20`) in `pyproject.toml` with **`0` errors across all `40/40` source modules** (down from `92`) and lifted function docstring coverage to **`857 / 857 = 100.0%`**.
-   - Unified `EVAL -> WRK` (`core/evaluator.py` delegates all 4 benchmark arms directly through `RepairWorker.run_benchmark_arm_job()`), added a true async 5-second `_MemoryWatchdog` daemon thread + live POSIX/Win64 RSS (`VmRSS` / `ps -o rss=` / `_sample_windows_process_rss_bytes()` explicitly typing `GetCurrentProcess` [`restype = wintypes.HANDLE`] and `GetProcessMemoryInfo` [`argtypes`/`restype`], verified live returning `22,269,952` bytes on Win64 + regression test `tests/unit/test_platform_io.py::test_sample_process_rss_bytes_live_positive_on_host`), wired Compose `WORKBENCH_USE_HTTP_MOCK_LLM: "1"` (`HttpLLMAdapter(..., declare_mock=True)`), deduplicated all 6 `_load_env_sha256` copies -> Layer-0 `grok_mapping.load_env_sha256`, `schemas.check_json_depth`, and `db.project_alarm_state_from_rows`, lifted `adapters/es_docker.py` coverage to **`99.08%`** and `core/platform_io.py` to **`90.47%`** (all `40/40` modules strictly `>= 82%` exact), added the 50-pin `requirements-transitive.lock` matching `artifacts/sbom.cdx.json` (`audit_mode: "offline_policy_audit_only"`), and expanded non-destructive AST mutation testing to **`85/85 = 100.0%` true assertion kills (`0` timeouts) spanning ALL `34/34` functional non-init modules in `36.24 s`**.
+   - Permanently enabled `C901` (`max-complexity = 20`) in `pyproject.toml`, unified `EVAL -> WRK` (`core/evaluator.py` -> `RepairWorker.run_benchmark_arm_job()`), added the async 5-second `_MemoryWatchdog` daemon thread + live POSIX/Win64 RSS (`VmRSS` / `ps -o rss=` / Win64-typed `GetCurrentProcess` & `GetProcessMemoryInfo` verified live returning `22,269,952` bytes + `tests/unit/test_platform_io.py`), wired Compose `WORKBENCH_USE_HTTP_MOCK_LLM: "1"` (`HttpLLMAdapter(..., declare_mock=True)`), deduplicated `_load_env_sha256` (6->1), `schemas.check_json_depth`, `db.project_alarm_state_from_rows`, and `config.default_stream_fixtures`, and added the 50-pin `requirements-transitive.lock`.
+7. **Stage G — Complete-Fixes Seal (`96c5cf1`, `584/584` Tests across `31` Modules, `91.23%` Cov, `100/100` All-Module Mutation, `8/8` OS Hard-Kill Chaos, `E501 <= 100`, `<= 150` LOC & `927/927` Docstrings):**
+   - Permanently enforced `E501` (`<= 100` chars) on `src/parser_repair/` (`ignore = []` in `pyproject.toml`; `0` errors alongside `C901 <= 20` & `RUF100`), decomposed all `> 145`-LOC functions (`0` functions `> 150` LOC, `0 > 200`, max `146` LOC in `core/reconcile.py:check_stream`, next `126` LOC), and verified **`927 / 927 = 100.0%`** function docstrings by AST audit.
+   - Wired **cooperative mid-flight `_MemoryWatchdog` preemption** (`breached_event` + `cancel_check` in `core/b1_baseline.py`, `cancel_event` in `adapters/base.py`, `adapters/llm_http.py`, `adapters/llm_mock.py`, `core/c4_adapter.py`, `core/worker.py`), verified in new [`tests/unit/test_worker_and_control_plane.py`](../tests/unit/test_worker_and_control_plane.py) preempting both active B1 search and a stalling 15 s HTTP server in `< 0.7 s` with `0` leaked threads.
+   - Pinned `Dockerfile` builder installs to `-r requirements-api.lock -c requirements-transitive.lock` (`pip install --dry-run` exit `0`), appended `§9. v1.2 Implementation Parity Addendum` to [`docs/IMPLEMENTATION_SPEC.md`](IMPLEMENTATION_SPEC.md), expanded AST mutation testing to **`100/100 = 100.0%`** true assertion kills across ALL **`34/34`** functional modules (`min = 2`, `max = 6` per module; `0` single-mutant modules; `32.55 s`), expanded Chaos to **`8/8 PASS`** (`5.06 s`) by adding real OS subprocess `proc.kill()` drills **C7** (`0.610 s`) and **C8** (`0.234 s`), and re-sealed all 8 `python tools/tasks.py all` stages (`1,100,069 B`, `30` payload members, `page_count=13`, `0` errors/warnings).
 
 ---
 
-## 3. Complete Auditable Git Commit Trail (`b4fb191..b639936`, `34` Commits)
+## 3. Complete Auditable Git Commit Trail (`b4fb191..96c5cf1`, `36` Commits)
 
 Every milestone was committed atomically using Conventional Commits (zero destructive rewrites, zero secrets or `var/` files committed):
 
@@ -84,7 +87,9 @@ Every milestone was committed atomically using Conventional Commits (zero destru
 | 31 | `79010a8` | `2026-11-23 16:14:56` | `fix(post-regrade): close G5 error:None skip, startup_mac.sh --factory, and doc precision items` |
 | 32 | `ac9b4c7` | `2026-11-23 17:41:57` | `feat(polish-master): enforce C901<=20 & 100% docstrings, unify EVAL->WRK, add async watchdog & 85/85 all-module mutation (577 tests, 91.13% cov)` *(historical progression commit)* |
 | 33 | `75d5163` | `2026-11-23 18:13:04` | `docs(polish-master): lockstep sync all companion docs, Viva anchors (117/117), and 13-page Report PDF v1.3 to ac9b4c7` *(historical progression commit)* |
-| 34 | `b639936` | `2026-11-23 18:34:52` | `fix(platform_io): type Win64 GetCurrentProcess/GetProcessMemoryInfo handles & re-seal 578-test artifacts` |
+| 34 | `b639936` | `2026-11-23 18:34:52` | `fix(platform_io): type Win64 GetCurrentProcess/GetProcessMemoryInfo handles & re-seal 578-test artifacts` *(historical progression commit)* |
+| 35 | `4726a27` | `2026-11-23 18:48:35` | `docs(win64-rss): lockstep sync companion docs, 118/118 Viva anchors & 13-page Report PDF v1.3 to b639936` *(historical progression commit)* |
+| 36 | `96c5cf1` | `2026-11-23 19:38:17` | `feat(complete-fixes): enforce E501 & <=150 LOC, cooperative preemption, 100/100 mut & 8/8 OS-kill chaos` |
 
 ---
 
@@ -111,6 +116,6 @@ As the sole student author (`Ahmed Mohamed Alhashmi`, `26021248`), I take **100%
 | **Student Full Name** | Ahmed Mohamed Alhashmi |
 | **Student ID** | `26021248` |
 | **Course** | `MAAI-7102-002` — Systems Engineering for Applied AI (MBZUAI) |
-| **Verified Commit Baseline** | `b639936` (`34` commits `b4fb191..b639936`) |
+| **Verified Commit Baseline** | `96c5cf1` (`36` commits `b4fb191..96c5cf1`) |
 | **Signature** | **`[Student Signature Required Before LMS Upload]`** |
 | **Date** | `[YYYY-MM-DD — Fill Upon Signing]` |
