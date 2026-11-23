@@ -1,0 +1,41 @@
+{
+  "ok": true,
+  "generated_at": "2026-11-23T01:10:55Z",
+  "terraform": {
+    "ok": true,
+    "errors": [],
+    "meta": {
+      "files_checked": [
+        "main.tf",
+        "outputs.tf",
+        "variables.tf",
+        "versions.tf"
+      ],
+      "tfvars_example_present": true,
+      "terraform_cli": "not_installed"
+    }
+  },
+  "compose": {
+    "ok": true,
+    "errors": [],
+    "meta": {
+      "services": [
+        "eval-es",
+        "mock-llm",
+        "sandbox-es",
+        "workbench-api"
+      ],
+      "docker_compose_cli": "validated"
+    }
+  },
+  "dockerfile": {
+    "ok": true,
+    "errors": [],
+    "meta": {
+      "stages": 2,
+      "pip_installs": 3,
+      "has_healthcheck": true
+    }
+  },
+  "errors": []
+}

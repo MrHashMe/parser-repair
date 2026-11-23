@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "generated_at": "2026-11-23T01:10:55Z",
+  "archive_path": "artifacts/validation-artifacts.zip",
+  "zip_path": "artifacts/validation-artifacts.zip",
+  "size_bytes": 743712,
+  "sha256": "sha256:becf3677b8a2df44289b6a6600251e525548323fab741c2e5d59fa380205b32a",
+  "member_count": 20,
+  "manifest_sha256": "sha256:d9e42d0a303c65accb9d18714f9773c441889e974e5e3ef26ea29438d9e12939",
+  "verification_report_sha256_matches_zip": true,
+  "errors": []
+}

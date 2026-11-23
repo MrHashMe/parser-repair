@@ -1,0 +1,142 @@
+{
+  "ok": true,
+  "generated_at": "2026-11-23T01:10:53Z",
+  "audit_mode": "offline_policy_audit_only",
+  "network_calls_made": false,
+  "sbom_scope": "transitive_closure",
+  "total_sbom_components": 50,
+  "declared_project_dependencies": [
+    "fastapi",
+    "httpx",
+    "jinja2",
+    "jsonschema",
+    "mizani",
+    "mypy",
+    "numpy",
+    "pandas",
+    "plotnine",
+    "pydantic",
+    "pymupdf",
+    "pytest",
+    "pytest-cov",
+    "pyyaml",
+    "reportlab",
+    "ruff",
+    "scipy",
+    "tabulate",
+    "uvicorn"
+  ],
+  "banned_packages_found": [],
+  "lockfile_checks": [
+    {
+      "package": "fastapi",
+      "locked_version": "0.127.0",
+      "installed_version": "0.127.0",
+      "matched": true
+    },
+    {
+      "package": "httpx",
+      "locked_version": "0.28.1",
+      "installed_version": "0.28.1",
+      "matched": true
+    },
+    {
+      "package": "jinja2",
+      "locked_version": "3.1.6",
+      "installed_version": "3.1.6",
+      "matched": true
+    },
+    {
+      "package": "jsonschema",
+      "locked_version": "4.23.0",
+      "installed_version": "4.23.0",
+      "matched": true
+    },
+    {
+      "package": "mypy",
+      "locked_version": "1.19.1",
+      "installed_version": "1.19.1",
+      "matched": true
+    },
+    {
+      "package": "numpy",
+      "locked_version": "2.2.6",
+      "installed_version": "2.2.6",
+      "matched": true
+    },
+    {
+      "package": "pandas",
+      "locked_version": "2.3.3",
+      "installed_version": "2.3.3",
+      "matched": true
+    },
+    {
+      "package": "pydantic",
+      "locked_version": "2.12.5",
+      "installed_version": "2.12.5",
+      "matched": true
+    },
+    {
+      "package": "pymupdf",
+      "locked_version": "1.26.7",
+      "installed_version": "1.26.7",
+      "matched": true
+    },
+    {
+      "package": "pytest",
+      "locked_version": "9.0.2",
+      "installed_version": "9.0.2",
+      "matched": true
+    },
+    {
+      "package": "pytest-cov",
+      "locked_version": "7.0.0",
+      "installed_version": "7.0.0",
+      "matched": true
+    },
+    {
+      "package": "pyyaml",
+      "locked_version": "6.0.2",
+      "installed_version": "6.0.2",
+      "matched": true
+    },
+    {
+      "package": "reportlab",
+      "locked_version": "4.4.7",
+      "installed_version": "4.4.7",
+      "matched": true
+    },
+    {
+      "package": "ruff",
+      "locked_version": "0.14.10",
+      "installed_version": "0.14.10",
+      "matched": true
+    },
+    {
+      "package": "scipy",
+      "locked_version": "1.16.3",
+      "installed_version": "1.16.3",
+      "matched": true
+    },
+    {
+      "package": "setuptools",
+      "locked_version": "65.5.0",
+      "installed_version": "65.5.0",
+      "matched": true
+    },
+    {
+      "package": "tabulate",
+      "locked_version": "0.9.0",
+      "installed_version": "0.9.0",
+      "matched": true
+    },
+    {
+      "package": "uvicorn",
+      "locked_version": "0.40.0",
+      "installed_version": "0.40.0",
+      "matched": true
+    }
+  ],
+  "warnings": [],
+  "errors": []
+}

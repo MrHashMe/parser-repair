@@ -1,0 +1,64 @@
+{
+  "ok": true,
+  "strict": true,
+  "generated_at": "2026-11-23T01:10:55Z",
+  "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
+  "checks": {
+    "docs_specs_immutable": {
+      "ok": true,
+      "checked": 16
+    },
+    "ast_check": {
+      "ok": true,
+      "files_checked": 38
+    },
+    "lints": {
+      "ok": true,
+      "error_count": 0
+    },
+    "validate_iac": {
+      "ok": true,
+      "error_count": 0
+    },
+    "sbom": {
+      "ok": true,
+      "components": 50
+    },
+    "dep_audit": {
+      "ok": true
+    },
+    "mutation_report": {
+      "ok": true,
+      "kill_rate": 1.0,
+      "total_mutants": 34
+    },
+    "chaos_report": {
+      "ok": true,
+      "passed": 6,
+      "total": 6
+    },
+    "runs_csv": {
+      "ok": true,
+      "rows": 64,
+      "unique_cases": 16
+    },
+    "figures": {
+      "ok": true,
+      "expected": 8,
+      "missing": [],
+      "invalid": []
+    },
+    "tables": {
+      "ok": true,
+      "missing": []
+    },
+    "historical_windows_spikes": {
+      "ok": true,
+      "validation_dir_present": false,
+      "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2"
+    }
+  },
+  "warnings": [],
+  "errors": [],
+  "archive_path": "artifacts/validation-artifacts.zip"
+}

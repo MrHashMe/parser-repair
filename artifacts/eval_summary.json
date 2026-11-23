@@ -1,0 +1,188 @@
+{
+  "schema": "EvalSummary v1",
+  "created_at": "2026-11-23T01:10:50Z",
+  "adapter_mode": "mock",
+  "rsigma_mode": "mock",
+  "seed": 42,
+  "verdict": "Positive",
+  "mde_80": 0.332,
+  "c4_rate": {
+    "point": 0.9375,
+    "ci_lo": 0.785714,
+    "ci_hi": 1.0,
+    "n_clusters": 8,
+    "n_cases": 16,
+    "n_reps": 10000
+  },
+  "b1_rate": {
+    "point": 0.6875,
+    "ci_lo": 0.384615,
+    "ci_hi": 0.923077,
+    "n_clusters": 8,
+    "n_cases": 16,
+    "n_reps": 10000
+  },
+  "paired_gain": {
+    "point": 0.25,
+    "ci_lo": 0.04,
+    "ci_hi": 0.571429,
+    "n_clusters": 8,
+    "n_cases": 16,
+    "n_reps": 10000
+  },
+  "c4_wilson": {
+    "k": 15,
+    "n": 16,
+    "point": 0.9375,
+    "ci_lo": 0.716713,
+    "ci_hi": 0.988881,
+    "confidence": 0.95
+  },
+  "b1_wilson": {
+    "k": 11,
+    "n": 16,
+    "point": 0.6875,
+    "ci_lo": 0.444044,
+    "ci_hi": 0.858354,
+    "confidence": 0.95
+  },
+  "failure_taxonomy": {
+    "c4": {
+      "abstained": 1,
+      "passed": 15
+    },
+    "b1_v1": {
+      "abstained": 5,
+      "passed": 11
+    },
+    "c4_no_c3": {
+      "abstained": 1,
+      "g1_regression": 5,
+      "g2_heldout": 3,
+      "g5_mapping": 3,
+      "passed": 4
+    },
+    "c4_no_retry": {
+      "abstained": 1,
+      "c5_rejected": 2,
+      "passed": 13
+    }
+  },
+  "pareto_summary": [
+    {
+      "arm": "c4",
+      "n_cases": 16,
+      "passed_count": 15,
+      "audited_pass_rate": 0.9375,
+      "wilson_ci_lo": 0.716713,
+      "wilson_ci_hi": 0.988881,
+      "p50_latency_ms": 359.207,
+      "p95_latency_ms": 997.63,
+      "max_latency_ms": 1009.482,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.0625
+    },
+    {
+      "arm": "b1_v1",
+      "n_cases": 16,
+      "passed_count": 11,
+      "audited_pass_rate": 0.6875,
+      "wilson_ci_lo": 0.444044,
+      "wilson_ci_hi": 0.858354,
+      "p50_latency_ms": 249.344,
+      "p95_latency_ms": 970.065,
+      "max_latency_ms": 1050.889,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.3125
+    },
+    {
+      "arm": "c4_no_c3",
+      "n_cases": 16,
+      "passed_count": 4,
+      "audited_pass_rate": 0.25,
+      "wilson_ci_lo": 0.101821,
+      "wilson_ci_hi": 0.494983,
+      "p50_latency_ms": 351.39,
+      "p95_latency_ms": 856.173,
+      "max_latency_ms": 992.977,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.0625
+    },
+    {
+      "arm": "c4_no_retry",
+      "n_cases": 16,
+      "passed_count": 13,
+      "audited_pass_rate": 0.8125,
+      "wilson_ci_lo": 0.569911,
+      "wilson_ci_hi": 0.934084,
+      "p50_latency_ms": 264.672,
+      "p95_latency_ms": 961.612,
+      "max_latency_ms": 991.986,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.0625
+    }
+  ],
+  "ablation_summary": {
+    "c4": {
+      "arm": "c4",
+      "n_cases": 16,
+      "passed_count": 15,
+      "audited_pass_rate": 0.9375,
+      "wilson_ci_lo": 0.716713,
+      "wilson_ci_hi": 0.988881,
+      "p50_latency_ms": 359.207,
+      "p95_latency_ms": 997.63,
+      "max_latency_ms": 1009.482,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.0625
+    },
+    "b1_v1": {
+      "arm": "b1_v1",
+      "n_cases": 16,
+      "passed_count": 11,
+      "audited_pass_rate": 0.6875,
+      "wilson_ci_lo": 0.444044,
+      "wilson_ci_hi": 0.858354,
+      "p50_latency_ms": 249.344,
+      "p95_latency_ms": 970.065,
+      "max_latency_ms": 1050.889,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.3125
+    },
+    "c4_no_c3": {
+      "arm": "c4_no_c3",
+      "n_cases": 16,
+      "passed_count": 4,
+      "audited_pass_rate": 0.25,
+      "wilson_ci_lo": 0.101821,
+      "wilson_ci_hi": 0.494983,
+      "p50_latency_ms": 351.39,
+      "p95_latency_ms": 856.173,
+      "max_latency_ms": 992.977,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.0625
+    },
+    "c4_no_retry": {
+      "arm": "c4_no_retry",
+      "n_cases": 16,
+      "passed_count": 13,
+      "audited_pass_rate": 0.8125,
+      "wilson_ci_lo": 0.569911,
+      "wilson_ci_hi": 0.934084,
+      "p50_latency_ms": 264.672,
+      "p95_latency_ms": 961.612,
+      "max_latency_ms": 991.986,
+      "audit_reject_rate": 0.0,
+      "abstain_rate": 0.0625
+    }
+  },
+  "total_rows": 64,
+  "generated_at": "2026-11-23T01:10:50Z",
+  "adapter_is_mock": true,
+  "banner": "[TIER 1 SANDBOX BENCHMARK \u2014 MOCKED ADAPTERS; LIVE MAC T2 PENDING]",
+  "cases_dir": "configs/fixtures/benchmark_cases",
+  "runs_csv": "artifacts/runs.csv",
+  "include_ablations": true,
+  "elapsed_s": 27.781,
+  "unique_cases": 16
+}

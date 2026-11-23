@@ -1,0 +1,354 @@
+{
+  "ok": true,
+  "generated_at": "2026-11-23T01:06:00Z",
+  "total_mutants": 34,
+  "killed": 29,
+  "survived": 0,
+  "timeout": 5,
+  "kill_rate": 1.0,
+  "min_kill": 0.85,
+  "elapsed_s": 36.188,
+  "src_modified_in_place": false,
+  "mutants": [
+    {
+      "mutant_id": "M001",
+      "rel_module": "core/c5_linter.py",
+      "function_name": "apply_patch_preserving_metadata",
+      "line": 949,
+      "kind": "cmp:185",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 6.625
+    },
+    {
+      "mutant_id": "M002",
+      "rel_module": "core/c5_linter.py",
+      "function_name": "lint_raw_reply",
+      "line": 1086,
+      "kind": "cmp:193",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 6.359
+    },
+    {
+      "mutant_id": "M003",
+      "rel_module": "core/c5_linter.py",
+      "function_name": "apply_patch_preserving_metadata",
+      "line": 951,
+      "kind": "cmp:186",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 7.234
+    },
+    {
+      "mutant_id": "M004",
+      "rel_module": "core/c5_linter.py",
+      "function_name": "lint_raw_reply",
+      "line": 1803,
+      "kind": "cmp:268",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 5.234
+    },
+    {
+      "mutant_id": "M005",
+      "rel_module": "core/c5_linter.py",
+      "function_name": "lint_raw_reply",
+      "line": 1578,
+      "kind": "cmp:244",
+      "description": "is not -> is",
+      "status": "killed",
+      "elapsed_s": 8.015
+    },
+    {
+      "mutant_id": "M006",
+      "rel_module": "core/c6_c7_gates.py",
+      "function_name": "check_g6_static",
+      "line": 662,
+      "kind": "cmp:84",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 8.765
+    },
+    {
+      "mutant_id": "M007",
+      "rel_module": "core/c6_c7_gates.py",
+      "function_name": "evaluate_candidate",
+      "line": 870,
+      "kind": "cmp:110",
+      "description": "> -> <=",
+      "status": "killed",
+      "elapsed_s": 6.453
+    },
+    {
+      "mutant_id": "M008",
+      "rel_module": "core/c6_c7_gates.py",
+      "function_name": "run_post_release_replay",
+      "line": 1331,
+      "kind": "cmp:168",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 8.953
+    },
+    {
+      "mutant_id": "M009",
+      "rel_module": "core/c6_c7_gates.py",
+      "function_name": "run_dynamic_redos_bank",
+      "line": 438,
+      "kind": "cmp:20",
+      "description": "in -> not in",
+      "status": "killed",
+      "elapsed_s": 4.609
+    },
+    {
+      "mutant_id": "M010",
+      "rel_module": "core/c6_c7_gates.py",
+      "function_name": "check_g6_static",
+      "line": 667,
+      "kind": "cmp:86",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 7.609
+    },
+    {
+      "mutant_id": "M011",
+      "rel_module": "core/c8_report.py",
+      "function_name": "escape_html_and_bidi",
+      "line": 109,
+      "kind": "cmp:9",
+      "description": "<= -> >",
+      "status": "killed",
+      "elapsed_s": 4.734
+    },
+    {
+      "mutant_id": "M012",
+      "rel_module": "core/c8_report.py",
+      "function_name": "approve_receipt",
+      "line": 382,
+      "kind": "cmp:15",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 5.359
+    },
+    {
+      "mutant_id": "M013",
+      "rel_module": "core/c8_report.py",
+      "function_name": "record_revocation_in_tx",
+      "line": 775,
+      "kind": "cmp:40",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 5.656
+    },
+    {
+      "mutant_id": "M014",
+      "rel_module": "core/c8_report.py",
+      "function_name": "approve_receipt",
+      "line": 417,
+      "kind": "cmp:22",
+      "description": "== -> !=",
+      "status": "timeout",
+      "elapsed_s": 15.219
+    },
+    {
+      "mutant_id": "M015",
+      "rel_module": "core/c8_report.py",
+      "function_name": "approve_receipt",
+      "line": 416,
+      "kind": "cmp:18",
+      "description": "is not -> is",
+      "status": "timeout",
+      "elapsed_s": 15.219
+    },
+    {
+      "mutant_id": "M016",
+      "rel_module": "core/c9_release.py",
+      "function_name": "activate_job",
+      "line": 196,
+      "kind": "cmp:5",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 6.172
+    },
+    {
+      "mutant_id": "M017",
+      "rel_module": "core/c9_release.py",
+      "function_name": "restore_stream",
+      "line": 778,
+      "kind": "cmp:28",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 9.141
+    },
+    {
+      "mutant_id": "M018",
+      "rel_module": "core/c9_release.py",
+      "function_name": "ack_alarms",
+      "line": 1196,
+      "kind": "boolop:52",
+      "description": "or -> and",
+      "status": "timeout",
+      "elapsed_s": 15.281
+    },
+    {
+      "mutant_id": "M019",
+      "rel_module": "core/c9_release.py",
+      "function_name": "activate_job",
+      "line": 251,
+      "kind": "cmp:12",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 6.828
+    },
+    {
+      "mutant_id": "M020",
+      "rel_module": "core/c9_release.py",
+      "function_name": "activate_job",
+      "line": 250,
+      "kind": "cmp:11",
+      "description": "is not -> is",
+      "status": "killed",
+      "elapsed_s": 6.703
+    },
+    {
+      "mutant_id": "M021",
+      "rel_module": "core/db.py",
+      "function_name": "claim_next_job",
+      "line": 407,
+      "kind": "cmp:27",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 5.016
+    },
+    {
+      "mutant_id": "M022",
+      "rel_module": "core/db.py",
+      "function_name": "transition_job",
+      "line": 443,
+      "kind": "cmp:29",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 4.718
+    },
+    {
+      "mutant_id": "M023",
+      "rel_module": "core/db.py",
+      "function_name": "resolve_activation",
+      "line": 854,
+      "kind": "cmp:57",
+      "description": "== -> !=",
+      "status": "timeout",
+      "elapsed_s": 15.188
+    },
+    {
+      "mutant_id": "M024",
+      "rel_module": "core/db.py",
+      "function_name": "select_monotonic_restore_target",
+      "line": 977,
+      "kind": "cmp:62",
+      "description": "is -> is not",
+      "status": "timeout",
+      "elapsed_s": 15.266
+    },
+    {
+      "mutant_id": "M025",
+      "rel_module": "core/db.py",
+      "function_name": "transition_job",
+      "line": 450,
+      "kind": "cmp:31",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 5.016
+    },
+    {
+      "mutant_id": "M026",
+      "rel_module": "core/reconcile.py",
+      "function_name": "check_stream",
+      "line": 148,
+      "kind": "cmp:5",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 4.485
+    },
+    {
+      "mutant_id": "M027",
+      "rel_module": "core/reconcile.py",
+      "function_name": "check_stream",
+      "line": 99,
+      "kind": "cmp:3",
+      "description": "is not -> is",
+      "status": "killed",
+      "elapsed_s": 5.157
+    },
+    {
+      "mutant_id": "M028",
+      "rel_module": "core/reconcile.py",
+      "function_name": "check_stream",
+      "line": 129,
+      "kind": "cmp:4",
+      "description": "is -> is not",
+      "status": "killed",
+      "elapsed_s": 4.453
+    },
+    {
+      "mutant_id": "M029",
+      "rel_module": "core/reconcile.py",
+      "function_name": "check_stream",
+      "line": 99,
+      "kind": "boolop:2",
+      "description": "and -> or",
+      "status": "killed",
+      "elapsed_s": 4.141
+    },
+    {
+      "mutant_id": "M030",
+      "rel_module": "core/outbox.py",
+      "function_name": "recover_and_verify",
+      "line": 271,
+      "kind": "cmp:6",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 5.265
+    },
+    {
+      "mutant_id": "M031",
+      "rel_module": "core/outbox.py",
+      "function_name": "get_system_alarm_state",
+      "line": 428,
+      "kind": "cmp:25",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 9.297
+    },
+    {
+      "mutant_id": "M032",
+      "rel_module": "core/outbox.py",
+      "function_name": "recover_and_verify",
+      "line": 273,
+      "kind": "cmp:7",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 4.937
+    },
+    {
+      "mutant_id": "M033",
+      "rel_module": "core/outbox.py",
+      "function_name": "recover_and_verify",
+      "line": 351,
+      "kind": "cmp:18",
+      "description": "!= -> ==",
+      "status": "killed",
+      "elapsed_s": 5.579
+    },
+    {
+      "mutant_id": "M034",
+      "rel_module": "core/outbox.py",
+      "function_name": "get_system_alarm_state",
+      "line": 432,
+      "kind": "cmp:27",
+      "description": "== -> !=",
+      "status": "killed",
+      "elapsed_s": 8.36
+    }
+  ]
+}
