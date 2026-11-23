@@ -118,7 +118,7 @@ def test_config_from_env_and_loopback_guards(
 
     # Non-loopback host/URLs MUST be rejected:
     with pytest.raises(ValueError):
-        WorkbenchConfig(project_root=project_root, bind_host="0.0.0.0")  # noqa: S104
+        WorkbenchConfig(project_root=project_root, bind_host="0.0.0.0")
     with pytest.raises(ValueError):
         WorkbenchConfig(project_root=project_root, llm_base_url="https://api.openai.com")
     with pytest.raises(ValueError):
@@ -505,7 +505,7 @@ def test_outbox_concurrent_flush_produces_zero_duplicate_lines(
         try:
             barrier.wait(timeout=5.0)
             outbox.flush_pending()
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=_worker) for _ in range(4)]

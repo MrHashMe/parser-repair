@@ -269,7 +269,7 @@ def test_rt2_01a_activate_vs_revoke_serialized_by_activation_lock(
                 run_backup=False,
             )
             act_result["ok"] = outcome.ok
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             act_result["exc"] = exc
 
     def _do_revoke() -> None:
@@ -287,7 +287,7 @@ def test_rt2_01a_activate_vs_revoke_serialized_by_activation_lock(
             )
             rev_result["rev_sha"] = rev_sha
             rev_result["triggered_refuse_run"] = triggered
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             rev_result["exc"] = exc
 
     t_act = threading.Thread(target=_do_activate)
@@ -501,7 +501,7 @@ def test_rt2_03_concurrent_backups_and_outbox_writers_produce_verifiable_snapsho
                     outbox.append_in_tx(conn, make_run_record(step=f"w{wid}_r{seq_idx}"))
                 outbox.flush_pending()
                 seq_idx += 1
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             writer_errors.append(exc)
 
     def _backupper() -> None:
@@ -516,7 +516,7 @@ def test_rt2_03_concurrent_backups_and_outbox_writers_produce_verifiable_snapsho
                 assert res.ok is True
                 with snap_lock:
                     snapshot_dirs.append(res.snapshot_dir)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             backup_errors.append(exc)
 
     writers = [threading.Thread(target=_writer, args=(i,)) for i in range(6)]
@@ -618,7 +618,7 @@ def test_rt2_04_concurrent_reconcile_and_activate_zero_false_alarms(
                 )
                 with rec_mu:
                     reconcile_results.append(res)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             with rec_mu:
                 rec_errors.append(exc)
 
@@ -668,7 +668,7 @@ def test_rt2_04_concurrent_reconcile_and_activate_zero_false_alarms(
             )
             with rec_mu:
                 restore_rec_results.append(res)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             with rec_mu:
                 rec_errors.append(exc)
 
@@ -779,7 +779,7 @@ def test_rt2_05_filelock_fast_blocking_multithread_and_subprocess_kill_recovery(
                     time.sleep(0.002)
                     with cs_mu:
                         in_cs -= 1
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             stress_errors.append(exc)
 
     threads = [threading.Thread(target=_contender) for _ in range(12)]
@@ -807,7 +807,7 @@ def test_rt2_05_filelock_fast_blocking_multithread_and_subprocess_kill_recovery(
     src_path = str(Path(__file__).resolve().parents[2] / "src")
     env["PYTHONPATH"] = f"{src_path}{os.pathsep}{env.get('PYTHONPATH', '')}"
 
-    proc = subprocess.Popen(  # noqa: S603
+    proc = subprocess.Popen(
         [sys.executable, "-c", child_code, str(proc_lock)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -865,7 +865,7 @@ def test_rt2_06_cas_16_thread_concurrent_put_and_get_zero_permission_errors(
                 unique_bytes = f"thread-{tid}-item-{j}".encode()
                 d = cas.put_bytes(unique_bytes)
                 assert cas.get_bytes(d) == unique_bytes
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=_worker, args=(i,)) for i in range(16)]
