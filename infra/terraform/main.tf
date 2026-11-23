@@ -1,6 +1,8 @@
 # Declarative local-only Elasticsearch sandbox topology (ADR-011 / ADR-018 / ADR-032).
 # Enforces network_mode = "none", memory = 3072 MiB, tmpfs /run/cm4 (mode 0700 = 448),
 # zero published host ports, and zero persistent volumes on both ES nodes.
+# Note: with xpack.security.enabled=true, readiness probes accept HTTP 200 or 401 over
+# container-local HTTPS/HTTP (never embedding cleartext ES passwords in IaC).
 
 locals {
   es_common_env = [
@@ -107,7 +109,36 @@ resource "docker_container" "mock_llm" {
   command = [
     "python",
     "-c",
-    "import http.server, json; H=type('H',(http.server.BaseHTTPRequestHandler,),{'do_GET':lambda s:(s.send_response(200),s.send_header('Content-Type','application/json'),s.end_headers(),s.wfile.write(b'{\"status\":\"ok\",\"mode\":\"mock\"}'))}); http.server.HTTPServer(('0.0.0.0',8080),H).serve_forever()",
+    <<-PY
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        self._send(200, {"status": "ok", "mode": "mock"})
+    def do_POST(self):
+        n = min(int(self.headers.get("Content-Length", "0") or "0"), 262144)
+        body = self.rfile.read(n) if n > 0 else b"{}"
+        try:
+            req = json.loads(body.decode("utf-8"))
+        except Exception:
+            req = {}
+        path = self.path.rstrip("/")
+        if path == "/tokenize":
+            txt = str(req.get("content", "")) if isinstance(req, dict) else ""
+            self._send(200, {"count": max(1, len(txt.split()))})
+        elif path == "/v1/chat/completions":
+            msg = json.dumps({"proposal_type": "abstain", "reason": "mock_compose_llm"})
+            self._send(200, {"choices": [{"message": {"role": "assistant", "content": msg}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 16, "completion_tokens": 12, "total_tokens": 28}, "timings": {"prompt_ms": 5.0, "predicted_ms": 5.0, "predicted_per_second": 2400.0}})
+        else:
+            self._send(404, {"error": "not_found"})
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+PY
   ]
 
   labels {

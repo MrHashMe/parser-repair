@@ -14,6 +14,7 @@ from __future__ import annotations
 import hmac
 import json
 import math
+import re
 import shutil
 import urllib.parse
 import uuid
@@ -85,6 +86,7 @@ from parser_repair.core.rsigma_runner import RSigmaRunner
 from parser_repair.core.schemas import (
     SchemaRegistry,
     canonical_json_bytes,
+    sha256_hex,
     sha256_prefixed,
     strip_es_pipeline_timestamps,
 )
@@ -92,6 +94,7 @@ from parser_repair.core.worker import RepairWorker
 from parser_repair.errors import ReasonCode, WorkbenchError
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 _ALLOWED_HOST_HEADER_NAMES: frozenset[str] = frozenset(
     {"127.0.0.1", "localhost", "[::1]", "testserver"}
 )
@@ -509,6 +512,240 @@ def _default_llm_adapter(config: WorkbenchConfig) -> LLMAdapter:
     return MockLLMAdapter(scenario="valid_asa_patch")
 
 
+def _materialize_scan_case_bundles(
+    *,
+    scan_result: c1_monitor.ScanResult,
+    stream: str,
+    pipeline_id: str,
+    events: list[dict[str, Any]],
+    oracle: dict[str, Any] | None,
+    old_events: list[dict[str, Any]] | None,
+    index_mapping: dict[str, Any] | None,
+    sigma_rules_path: str | None,
+    base_pipeline_override: dict[str, Any] | None,
+    es_adapter: ESAdapter,
+    es_read: ESReadClient,
+    cas: CASStore,
+    config: WorkbenchConfig,
+) -> None:
+    """Persist a `CaseBundle` on disk for every detected incident so `submit`/`oracle` work immediately."""
+    if scan_result.reason_code is not None or not scan_result.incidents:
+        return
+
+    try:
+        base_pipeline_body = (
+            base_pipeline_override
+            if base_pipeline_override is not None
+            else es_read.get_pipeline("sandbox-es", pipeline_id)
+        )
+    except WorkbenchError:
+        return
+
+    indexed_events: list[tuple[str, dict[str, Any]]] = []
+    for ev in events:
+        raw_msg = str(ev.get("message", ""))
+        raw_eid = str(ev.get("event_id", ""))
+        eid = (
+            raw_eid
+            if _HEX64_RE.fullmatch(raw_eid) is not None
+            else sha256_hex(raw_msg.encode("utf-8"))
+        )
+        indexed_events.append((eid, ev))
+
+    all_failing_ids: set[str] = {
+        str(eid)
+        for inc in scan_result.incidents
+        for eid in inc.get("failing_event_ids", [])
+        if isinstance(eid, str)
+    }
+    batch_passing = [ev for eid, ev in indexed_events if eid not in all_failing_ids]
+
+    resolved_oracle: dict[str, Any] = dict(oracle) if isinstance(oracle, dict) else {}
+    raw_exp_map = resolved_oracle.get("expected_by_event_id")
+    exp_by_id: dict[str, dict[str, Any]] = (
+        {str(k): v for k, v in raw_exp_map.items() if isinstance(v, dict)}
+        if isinstance(raw_exp_map, dict)
+        else {}
+    )
+
+    resolved_old_events: list[dict[str, Any]]
+    if old_events is not None:
+        resolved_old_events = [dict(ev) for ev in old_events]
+    elif batch_passing:
+        resolved_old_events = []
+        need_sim: list[tuple[int, dict[str, Any]]] = []
+        for ev in batch_passing:
+            cloned = dict(ev)
+            raw_msg = str(cloned.get("message", ""))
+            raw_eid = str(cloned.get("event_id", ""))
+            eid = (
+                raw_eid
+                if _HEX64_RE.fullmatch(raw_eid) is not None
+                else sha256_hex(raw_msg.encode("utf-8"))
+            )
+            if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
+                need_sim.append((len(resolved_old_events), cloned))
+            resolved_old_events.append(cloned)
+        if need_sim:
+            try:
+                sim_resp = es_read.simulate(
+                    "sandbox-es",
+                    base_pipeline_body,
+                    [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
+                    verbose=False,
+                )
+                sim_docs = sim_resp.get("docs", [])
+                if isinstance(sim_docs, list):
+                    for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
+                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
+                            src = sim_entry.get("doc", {}).get("_source")
+                            if isinstance(src, dict):
+                                resolved_old_events[pos]["expected"] = src
+            except WorkbenchError:
+                pass
+    else:
+        resolved_old_events = []
+        oracle_legacy_candidates: list[tuple[str, str, str, dict[str, Any]]] = []
+        for eid, exp_doc in exp_by_id.items():
+            if eid in all_failing_ids:
+                continue
+            msg = exp_doc.get("message")
+            if not isinstance(msg, str) or not msg:
+                continue
+            obs = exp_doc.get("observer")
+            device = (
+                str(obs.get("hostname"))
+                if isinstance(obs, dict) and obs.get("hostname")
+                else "legacy-device"
+            )
+            oracle_legacy_candidates.append((eid, device, msg, exp_doc))
+
+        if oracle_legacy_candidates:
+            try:
+                sim_resp = es_read.simulate(
+                    "sandbox-es",
+                    base_pipeline_body,
+                    [{"_source": {"message": msg}} for _, _, msg, _ in oracle_legacy_candidates],
+                    verbose=False,
+                )
+                sim_docs = sim_resp.get("docs", [])
+                if isinstance(sim_docs, list):
+                    for (eid, device, msg, exp_doc), sim_entry in zip(
+                        oracle_legacy_candidates, sim_docs, strict=False
+                    ):
+                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
+                            src = sim_entry.get("doc", {}).get("_source")
+                            if isinstance(src, dict) and canonical_json_bytes(
+                                src
+                            ) == canonical_json_bytes(exp_doc):
+                                resolved_old_events.append(
+                                    {
+                                        "event_id": eid,
+                                        "device": device,
+                                        "message": msg,
+                                        "expected": exp_doc,
+                                    }
+                                )
+            except WorkbenchError:
+                pass
+
+        if not resolved_old_events and pipeline_id == "logs-cisco_asa.log-default":
+            old_fixture = config.configs_dir / "fixtures" / "asa_events_old.jsonl"
+            if old_fixture.is_file():
+                try:
+                    fixture_events = [
+                        json.loads(line)
+                        for line in old_fixture.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ]
+                    sim_resp = es_read.simulate(
+                        "sandbox-es",
+                        base_pipeline_body,
+                        [
+                            {"_source": {"message": str(ev.get("message", ""))}}
+                            for ev in fixture_events
+                            if isinstance(ev, dict)
+                        ],
+                        verbose=False,
+                    )
+                    sim_docs = sim_resp.get("docs", [])
+                    if isinstance(sim_docs, list):
+                        for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
+                            if (
+                                isinstance(ev, dict)
+                                and isinstance(sim_entry, dict)
+                                and "error" not in sim_entry
+                            ):
+                                src = sim_entry.get("doc", {}).get("_source")
+                                if isinstance(src, dict):
+                                    ev_copy = dict(ev)
+                                    ev_copy.setdefault("expected", src)
+                                    resolved_old_events.append(ev_copy)
+                except (OSError, ValueError, WorkbenchError):
+                    pass
+
+    resolved_mapping: dict[str, Any]
+    if index_mapping is not None:
+        resolved_mapping = dict(index_mapping)
+    else:
+        resolved_mapping = {}
+        getter = getattr(es_adapter, "get_index_mapping", None)
+        if callable(getter):
+            try:
+                cand_map = getter(pipeline_id)
+                if isinstance(cand_map, dict) and cand_map:
+                    resolved_mapping = cand_map
+            except Exception:  # noqa: BLE001
+                resolved_mapping = {}
+        if not resolved_mapping and pipeline_id == "logs-cisco_asa.log-default":
+            map_path = config.configs_dir / "fixtures" / "asa_index_mapping.json"
+            if map_path.is_file():
+                try:
+                    loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_map, dict):
+                        resolved_mapping = loaded_map
+                except (OSError, ValueError):
+                    pass
+
+    resolved_sigma: str
+    if sigma_rules_path is not None:
+        resolved_sigma = sigma_rules_path
+    elif (stream == "cisco-asa" or "cisco_asa" in pipeline_id) and (
+        config.configs_dir / "fixtures" / "sigma_rules_asa.yml"
+    ).is_file():
+        resolved_sigma = "configs/fixtures/sigma_rules_asa.yml"
+    else:
+        resolved_sigma = ""
+
+    for incident, inc_digest in zip(
+        scan_result.incidents,
+        scan_result.incident_digests,
+        strict=True,
+    ):
+        inc_case_id = incident.get("case_id")
+        if not isinstance(inc_case_id, str) or not inc_case_id:
+            continue
+        inc_fail_ids = {str(x) for x in incident.get("failing_event_ids", [])}
+        inc_failing = [ev for eid, ev in indexed_events if eid in inc_fail_ids]
+        if not inc_failing:
+            continue
+        c2_store.create_case_bundle(
+            case_id=inc_case_id,
+            stream=stream,
+            base_pipeline=pipeline_id,
+            base_pipeline_body=base_pipeline_body,
+            incident_sha256=inc_digest,
+            failing_events=inc_failing,
+            passing_events=batch_passing,
+            old_events=resolved_old_events,
+            oracle=resolved_oracle,
+            index_mapping=resolved_mapping,
+            sigma_rules_path=resolved_sigma,
+            config=config,
+            cas=cas,
+        )
+
+
 def create_app(
     config: WorkbenchConfig | None = None,
     *,
@@ -526,7 +763,14 @@ def create_app(
 
     schemas = SchemaRegistry(cfg.specs_dir)
     db = Database(cfg.db_path, cfg.schema_sql_path)
-    db.init_schema()
+    db_init_error: str | None = None
+    try:
+        db.init_schema(records_path=cfg.records_path, cas_dir=cfg.cas_dir)
+    except WorkbenchError as exc:
+        if exc.reason_code == ReasonCode.REFUSE_RUN:
+            db_init_error = exc.detail
+        else:
+            raise
     cas = CASStore(cfg.cas_dir)
     outbox = OutboxWriter(
         db=db,
@@ -567,6 +811,7 @@ def create_app(
     app.state.llm_adapter = resolved_llm
     app.state.rsigma = resolved_rsigma
     app.state.worker = worker
+    app.state.db_init_error = db_init_error
 
     @app.exception_handler(WorkbenchError)
     async def _handle_workbench_error(_request: Request, exc: WorkbenchError) -> JSONResponse:
@@ -678,15 +923,16 @@ def create_app(
     # 1. GET /health (Public)
     @app.get("/health", response_model=HealthResponse)
     def get_health(response: Response) -> HealthResponse:
-        sqlite_ok = True
+        sqlite_ok = db_init_error is None
         head_seq = 0
-        refuse_run = False
-        try:
-            head_seq, _ = db.get_chain_head()
-            refuse_run = outbox.get_system_alarm_state().refuse_run
-        except Exception:  # noqa: BLE001
-            sqlite_ok = False
-            refuse_run = True
+        refuse_run = db_init_error is not None
+        if sqlite_ok:
+            try:
+                head_seq, _ = db.get_chain_head()
+                refuse_run = outbox.get_system_alarm_state().refuse_run
+            except Exception:  # noqa: BLE001
+                sqlite_ok = False
+                refuse_run = True
 
         eval_es_ok = bool(es_read.health("eval-es"))
         sandbox_es_ok = bool(es_read.health("sandbox-es"))
@@ -798,6 +1044,21 @@ def create_app(
             schemas=schemas,
             config=cfg,
             base_pipeline_override=req.base_pipeline_override,
+        )
+        _materialize_scan_case_bundles(
+            scan_result=res,
+            stream=req.stream,
+            pipeline_id=req.pipeline_id,
+            events=req.events,
+            oracle=req.oracle,
+            old_events=req.old_events,
+            index_mapping=req.index_mapping,
+            sigma_rules_path=req.sigma_rules_path,
+            base_pipeline_override=req.base_pipeline_override,
+            es_adapter=resolved_es,
+            es_read=es_read,
+            cas=cas,
+            config=cfg,
         )
         if res.reason_code == ReasonCode.ES_ERROR:
             response.status_code = 503

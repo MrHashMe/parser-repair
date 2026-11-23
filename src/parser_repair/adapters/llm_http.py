@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import http.client
 import json
+import math
 import os
 import ssl
 import time
@@ -24,6 +25,38 @@ from parser_repair.errors import ReasonCode, WorkbenchError
 _ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _WINDOWS_STILL_ACTIVE = 259
+
+
+def _safe_nonneg_int(val: Any, default: int = 0) -> int:
+    """Safely coerce optional LLM usage counts without crashing on None/bool/bad strings."""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return max(0, val)
+    if isinstance(val, float) and math.isfinite(val):
+        return max(0, int(val))
+    if isinstance(val, str):
+        try:
+            return max(0, int(val.strip()))
+        except ValueError:
+            return default
+    return default
+
+
+def _safe_nonneg_float(val: Any, default: float) -> float:
+    """Safely coerce optional LLM timing values without crashing on None/bool/NaN/bad strings."""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        return max(0.0, fval) if math.isfinite(fval) else default
+    if isinstance(val, str):
+        try:
+            fval = float(val.strip())
+            return max(0.0, fval) if math.isfinite(fval) else default
+        except ValueError:
+            return default
+    return default
 
 
 def _validate_loopback_url(base_url: str) -> tuple[str, str, int, str]:
@@ -95,7 +128,14 @@ class HttpLLMAdapter:
     def _load_api_key(self) -> str:
         """Verify 0600 permissions (POSIX) / non-symlink regular file and read bearer key."""
         check_secret_file_permissions(self._api_key_file)
-        key = self._api_key_file.read_text(encoding="utf-8").strip()
+        try:
+            key = self._api_key_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                "LLM API key file is invalid or unreadable",
+                http_status=503,
+            ) from exc
         if not key:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -114,26 +154,54 @@ class HttpLLMAdapter:
         max_read_bytes: int,
         require_auth: bool,
     ) -> tuple[int, bytes]:
+        eff_timeout_s = float(timeout_s)
+        if not math.isfinite(eff_timeout_s) or eff_timeout_s <= 0.0:
+            raise ValueError(f"timeout_s must be finite and > 0: {timeout_s!r}")
+
         headers: dict[str, str] = {"Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         if require_auth:
             headers["Authorization"] = f"Bearer {self._load_api_key()}"
 
+        deadline = time.monotonic() + eff_timeout_s
+
+        def _remaining_or_timeout() -> float:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise WorkbenchError(
+                    ReasonCode.C4_TIMEOUT,
+                    f"LLM HTTP request timed out after {eff_timeout_s:.1f}s",
+                    http_status=503,
+                    context={"timeout_s": eff_timeout_s},
+                )
+            return remaining
+
         conn: http.client.HTTPConnection
         if self._scheme == "https":
             conn = http.client.HTTPSConnection(
                 self._host,
                 self._port,
-                timeout=timeout_s,
+                timeout=eff_timeout_s,
                 context=ssl.create_default_context(),
             )
         else:
             conn = http.client.HTTPConnection(
                 self._host,
                 self._port,
-                timeout=timeout_s,
+                timeout=eff_timeout_s,
             )
+
+        def _apply_sock_timeout(
+            remaining: float,
+            response: http.client.HTTPResponse | None = None,
+        ) -> None:
+            sock = conn.sock
+            if sock is None and response is not None and response.fp is not None:
+                raw_fp = getattr(response.fp, "raw", None)
+                sock = getattr(raw_fp, "_sock", None)
+            if sock is not None:
+                sock.settimeout(max(0.01, remaining))
 
         path = f"{self._base_path}{endpoint}"
         try:
@@ -145,17 +213,28 @@ class HttpLLMAdapter:
                     f"LLM HTTP connection error: {exc}",
                     http_status=503,
                 ) from exc
+            _apply_sock_timeout(_remaining_or_timeout())
             conn.request(method, path, body=body, headers=headers)
+            _apply_sock_timeout(_remaining_or_timeout())
             resp = conn.getresponse()
             status = resp.status
             chunks: list[bytes] = []
             total_read = 0
             limit = max(1, int(max_read_bytes))
             while True:
+                rem = _remaining_or_timeout()
+                _apply_sock_timeout(rem, resp)
                 to_read = min(8192, limit + 1 - total_read)
-                chunk = resp.read(to_read)
+                chunk = resp.read1(to_read)
                 if not chunk:
                     break
+                if time.monotonic() > deadline:
+                    raise WorkbenchError(
+                        ReasonCode.C4_TIMEOUT,
+                        f"LLM HTTP request timed out after {eff_timeout_s:.1f}s",
+                        http_status=503,
+                        context={"timeout_s": eff_timeout_s},
+                    )
                 total_read += len(chunk)
                 if total_read > limit:
                     raise WorkbenchError(
@@ -171,9 +250,9 @@ class HttpLLMAdapter:
         except TimeoutError as exc:
             raise WorkbenchError(
                 ReasonCode.C4_TIMEOUT,
-                f"LLM HTTP request timed out after {timeout_s:.1f}s",
+                f"LLM HTTP request timed out after {eff_timeout_s:.1f}s",
                 http_status=503,
-                context={"timeout_s": timeout_s},
+                context={"timeout_s": eff_timeout_s},
             ) from exc
         except (OSError, http.client.HTTPException) as exc:
             raise WorkbenchError(
@@ -241,11 +320,11 @@ class HttpLLMAdapter:
             if isinstance(tokens, list):
                 return len(tokens)
             count = data.get("count")
-            if isinstance(count, int):
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
                 return count
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
-            "LLM /tokenize response missing tokens/count",
+            "LLM /tokenize response missing valid tokens/count",
             http_status=503,
         )
 
@@ -309,20 +388,30 @@ class HttpLLMAdapter:
         choice0: dict[str, Any] = choices[0] if isinstance(choices[0], dict) else {}
         raw_message = choice0.get("message")
         message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else {}
-        content = message.get("content", "")
-        raw_reply_bytes = str(content).encode("utf-8")
+        raw_content = message.get("content")
+        if raw_content is None:
+            content_text = ""
+        elif isinstance(raw_content, str):
+            content_text = raw_content
+        else:
+            content_text = str(raw_content)
+        raw_reply_bytes = content_text.encode("utf-8")
         finish_reason = str(choice0.get("finish_reason") or "stop")
 
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        prompt_tokens = int(usage.get("prompt_tokens", 0))
-        completion_tokens = int(usage.get("completion_tokens", 0))
-        total_tokens = int(usage.get("total_tokens", prompt_tokens + completion_tokens))
+        prompt_tokens = _safe_nonneg_int(usage.get("prompt_tokens"), 0)
+        completion_tokens = _safe_nonneg_int(usage.get("completion_tokens"), 0)
+        total_tokens = _safe_nonneg_int(usage.get("total_tokens"), prompt_tokens + completion_tokens)
 
         timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
-        prefill_ms = float(timings.get("prompt_ms", elapsed_ms * 0.4))
-        decode_ms = float(timings.get("predicted_ms", max(0.0, elapsed_ms - prefill_ms)))
-        if "predicted_per_second" in timings and timings["predicted_per_second"]:
-            tok_s = float(timings["predicted_per_second"])
+        prefill_ms = _safe_nonneg_float(timings.get("prompt_ms"), elapsed_ms * 0.4)
+        decode_ms = _safe_nonneg_float(
+            timings.get("predicted_ms"),
+            max(0.0, elapsed_ms - prefill_ms),
+        )
+        parsed_tps = _safe_nonneg_float(timings.get("predicted_per_second"), -1.0)
+        if parsed_tps > 0.0:
+            tok_s = parsed_tps
         elif decode_ms > 0.0 and completion_tokens > 0:
             tok_s = completion_tokens / (decode_ms / 1000.0)
         else:

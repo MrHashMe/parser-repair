@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -136,6 +136,30 @@ def _map_integrity_error(exc: sqlite3.IntegrityError) -> WorkbenchError:
     )
 
 
+def _map_sqlite_error(exc: sqlite3.Error) -> WorkbenchError:
+    """Map raw SQLite errors into fail-closed WorkbenchError instances."""
+    if isinstance(exc, sqlite3.IntegrityError):
+        return _map_integrity_error(exc)
+    if isinstance(exc, sqlite3.OperationalError):
+        lowered = str(exc).lower()
+        if "locked" in lowered or "busy" in lowered:
+            return WorkbenchError(
+                ReasonCode.SESSION_LOCKED,
+                f"SQLite busy or locked: {exc}",
+                http_status=409,
+            )
+        return WorkbenchError(
+            ReasonCode.REFUSE_RUN,
+            f"SQLite database operational error: {exc}",
+            http_status=503,
+        )
+    return WorkbenchError(
+        ReasonCode.REFUSE_RUN,
+        f"SQLite database corrupt or unreadable: {exc}",
+        http_status=503,
+    )
+
+
 @dataclass(frozen=True)
 class JobRow:
     """Typed projection of a row in `jobs`."""
@@ -209,17 +233,82 @@ class Database:
 
     def connect(self) -> sqlite3.Connection:
         """Open a fresh `isolation_level=None` SQLite connection with all 4 PRAGMAs."""
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), isolation_level=None, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = FULL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-        return conn
+        conn: sqlite3.Connection | None = None
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.db_path), isolation_level=None, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = FULL;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            return conn
+        except sqlite3.Error as exc:
+            if conn is not None:
+                conn.close()
+            raise _map_sqlite_error(exc) from exc
 
-    def init_schema(self) -> None:
-        """Idempotently load `docs/specs/schema.sql` verbatim if `jobs` table is absent."""
+    def _has_existing_runtime_state(
+        self,
+        *,
+        records_path: Path | None = None,
+        cas_dir: Path | None = None,
+    ) -> bool:
+        eff_records = (
+            Path(records_path)
+            if records_path is not None
+            else (self.db_path.parent / "records" / "run_records.jsonl")
+        )
+        eff_cas = Path(cas_dir) if cas_dir is not None else (self.db_path.parent / "cas")
+        records_nonempty = False
+        cas_has_blobs = False
+        try:
+            records_nonempty = eff_records.is_file() and eff_records.stat().st_size > 0
+        except OSError:
+            records_nonempty = True
+        try:
+            cas_has_blobs = eff_cas.is_dir() and any(
+                p.is_file() and not p.name.startswith(".tmp_") for p in eff_cas.rglob("*.bin")
+            )
+        except OSError:
+            cas_has_blobs = True
+        return records_nonempty or cas_has_blobs
+
+    def init_schema(
+        self,
+        *,
+        records_path: Path | None = None,
+        cas_dir: Path | None = None,
+    ) -> None:
+        """Idempotently load `docs/specs/schema.sql` verbatim if `jobs` table is absent.
+
+        Refuses silent re-initialization of a truncated 0-byte or schema-less existing
+        `jobs.sqlite` whenever existing outbox records or CAS blobs are present (`REFUSE_RUN`).
+        """
+        db_existed = False
+        existed_zero_bytes = False
+        try:
+            db_existed = self.db_path.is_file()
+            existed_zero_bytes = db_existed and self.db_path.stat().st_size == 0
+        except OSError as exc:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                f"SQLite database path unreadable: {exc}",
+                http_status=503,
+            ) from exc
+
+        has_prior_state = (
+            self._has_existing_runtime_state(records_path=records_path, cas_dir=cas_dir)
+            if db_existed
+            else False
+        )
+        if existed_zero_bytes and has_prior_state:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                "Refusing silent re-init on 0-byte SQLite database while outbox/CAS state exists",
+                http_status=503,
+            )
+
         conn = self.connect()
         try:
             row = conn.execute(
@@ -227,6 +316,12 @@ class Database:
             ).fetchone()
             if row is not None:
                 return
+            if db_existed and has_prior_state:
+                raise WorkbenchError(
+                    ReasonCode.REFUSE_RUN,
+                    "Refusing silent re-init on empty SQLite database while outbox/CAS state exists",
+                    http_status=503,
+                )
             if not self.schema_sql_path.is_file():
                 raise WorkbenchError(
                     ReasonCode.DEPENDENCY_ERROR,
@@ -235,6 +330,8 @@ class Database:
                 )
             schema_sql = self.schema_sql_path.read_text(encoding="utf-8")
             conn.executescript(schema_sql)
+        except sqlite3.Error as exc:
+            raise _map_sqlite_error(exc) from exc
         finally:
             conn.close()
 
@@ -247,28 +344,15 @@ class Database:
             yield conn
             if conn.in_transaction:
                 conn.execute("COMMIT")
-        except sqlite3.IntegrityError as exc:
+        except sqlite3.Error as exc:
             if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise _map_integrity_error(exc) from exc
-        except sqlite3.OperationalError as exc:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            lowered = str(exc).lower()
-            if "locked" in lowered or "busy" in lowered:
-                raise WorkbenchError(
-                    ReasonCode.SESSION_LOCKED,
-                    f"SQLite busy or locked: {exc}",
-                    http_status=409,
-                ) from exc
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                f"SQLite operational error: {exc}",
-                http_status=503,
-            ) from exc
+                with suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+            raise _map_sqlite_error(exc) from exc
         except BaseException:
             if conn.in_transaction:
-                conn.execute("ROLLBACK")
+                with suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
             raise
         finally:
             conn.close()
@@ -276,9 +360,24 @@ class Database:
     @contextmanager
     def read_conn(self) -> Iterator[sqlite3.Connection]:
         """Provide a fresh read connection closed automatically on exit."""
+        try:
+            if self.db_path.is_file() and self.db_path.stat().st_size == 0:
+                raise WorkbenchError(
+                    ReasonCode.REFUSE_RUN,
+                    "SQLite database file is empty (0 bytes)",
+                    http_status=503,
+                )
+        except OSError as exc:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                f"SQLite database path unreadable: {exc}",
+                http_status=503,
+            ) from exc
         conn = self.connect()
         try:
             yield conn
+        except sqlite3.Error as exc:
+            raise _map_sqlite_error(exc) from exc
         finally:
             conn.close()
 
@@ -287,8 +386,8 @@ class Database:
         if conn is not None:
             try:
                 yield conn
-            except sqlite3.IntegrityError as exc:
-                raise _map_integrity_error(exc) from exc
+            except sqlite3.Error as exc:
+                raise _map_sqlite_error(exc) from exc
             return
         with self.write_tx() as tx_conn:
             yield tx_conn
@@ -296,7 +395,10 @@ class Database:
     @contextmanager
     def _read_scope(self, conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:
         if conn is not None:
-            yield conn
+            try:
+                yield conn
+            except sqlite3.Error as exc:
+                raise _map_sqlite_error(exc) from exc
             return
         with self.read_conn() as r_conn:
             yield r_conn

@@ -1,17 +1,18 @@
 # Multi-stage local-only container for Workbench Control Plane API (Lecture 09 parity).
-# Enforces python:3.11-slim, pinned requirements.lock, --no-cache-dir, non-root USER 1000:1000,
-# /app/var ownership, loopback-by-default API_HOST=127.0.0.1, and /health probe.
+# Enforces python:3.11-slim, pinned pip/wheel + requirements.lock, --no-cache-dir,
+# non-root USER 1000:1000, /app/var ownership, WORKBENCH_PROJECT_ROOT=/app,
+# WORKBENCH_VAR_DIR=/app/var, loopback-by-default API_HOST=127.0.0.1, and /health probe.
 # Tier-2 note: floating python:3.11-slim tag is pending @sha256 digest pin on Tier-2 Mac pull.
 
 FROM python:3.11-slim AS builder
 
 WORKDIR /build
 
-# Copy dependency manifests first for optimal Docker build layer caching
-COPY pyproject.toml requirements.lock ./
+# Copy dependency manifests and README first for metadata build and Docker layer caching
+COPY pyproject.toml requirements.lock README.md ./
 
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/venv/bin/pip install --no-cache-dir "pip==24.3.1" "wheel==0.45.1" \
     && /opt/venv/bin/pip install --no-cache-dir -r requirements.lock
 
 COPY src/ src/
@@ -23,6 +24,8 @@ FROM python:3.11-slim AS runtime
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    WORKBENCH_PROJECT_ROOT=/app \
+    WORKBENCH_VAR_DIR=/app/var \
     WORKBENCH_ADAPTER_MODE=mock \
     API_HOST=127.0.0.1 \
     WORKBENCH_BIND_HOST=127.0.0.1 \
@@ -37,7 +40,7 @@ RUN groupadd --gid 1000 appuser \
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=1000:1000 pyproject.toml requirements.lock ./
+COPY --chown=1000:1000 pyproject.toml requirements.lock README.md ./
 COPY --chown=1000:1000 src/ src/
 COPY --chown=1000:1000 docs/specs/ docs/specs/
 COPY --chown=1000:1000 configs/ configs/

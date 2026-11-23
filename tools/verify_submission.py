@@ -19,11 +19,12 @@ import argparse
 import csv
 import hashlib
 import json
+import stat
 import subprocess
 import sys
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 # Immutable 16-file docs/specs manifest (synchronized with docs/CHANGE_LOG_AND_REDTEAM_REPORT.md)
@@ -144,40 +145,93 @@ def build_and_verify_zip(
     )
 
 
+def _is_safe_archive_relpath(rel: str) -> bool:
+    """Return True iff `rel` is a safe normalized POSIX relative archive path."""
+    if not rel or "\x00" in rel or "\\" in rel or ":" in rel:
+        return False
+    if rel.startswith("/") or PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute():
+        return False
+    parts = rel.split("/")
+    return not any(part in ("", ".", "..") for part in parts)
+
+
+def _is_valid_sha256_hex(digest: str) -> bool:
+    return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+
+
 def verify_archive_manifest(zip_path: Path) -> tuple[bool, list[str]]:
     """Verify every member of a zip archive matches its POSIX `MANIFEST.sha256`."""
     errors: list[str] = []
     if not zip_path.is_file():
         return False, [f"Archive not found: {zip_path.as_posix()}"]
 
-    with zipfile.ZipFile(zip_path, mode="r") as zf:
-        names = set(zf.namelist())
-        if "MANIFEST.sha256" not in names:
-            return False, ["Archive missing MANIFEST.sha256"]
-        manifest_text = zf.read("MANIFEST.sha256").decode("utf-8")
-        listed: set[str] = set()
-        for raw_line in manifest_text.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            parts = line.split("  ", 1)
-            if len(parts) != 2:
-                errors.append(f"Malformed MANIFEST.sha256 line: {line}")
-                continue
-            expected_hex, rel_posix = parts
-            if "\\" in rel_posix:
-                errors.append(f"Non-POSIX path in MANIFEST.sha256: {rel_posix}")
-            listed.add(rel_posix)
-            if rel_posix not in names:
-                errors.append(f"Manifest member missing from zip: {rel_posix}")
-                continue
-            actual_hex = _sha256_hex(zf.read(rel_posix))
-            if actual_hex != expected_hex:
-                errors.append(f"SHA-256 mismatch for {rel_posix}: expected {expected_hex}, got {actual_hex}")
+    try:
+        with zipfile.ZipFile(zip_path, mode="r") as zf:
+            infos = zf.infolist()
+            raw_names = [info.filename for info in infos]
+            if len(raw_names) != len(set(raw_names)):
+                seen_names: set[str] = set()
+                dup_names: list[str] = []
+                for nm in raw_names:
+                    if nm in seen_names and nm not in dup_names:
+                        dup_names.append(nm)
+                    seen_names.add(nm)
+                return False, [
+                    f"Duplicate zip member names detected in archive: {', '.join(dup_names)}"
+                ]
 
-        unlisted = sorted((names - {"MANIFEST.sha256"}) - listed)
-        for extra in unlisted:
-            errors.append(f"Unlisted file inside archive: {extra}")
+            for info in infos:
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    errors.append(f"Symlink zip member rejected: {info.filename}")
+                if info.filename != "MANIFEST.sha256" and not _is_safe_archive_relpath(
+                    info.filename
+                ):
+                    errors.append(f"Unsafe zip member path: {info.filename}")
+
+            names = set(raw_names)
+            if "MANIFEST.sha256" not in names:
+                return False, [*errors, "Archive missing MANIFEST.sha256"]
+
+            manifest_text = zf.read("MANIFEST.sha256").decode("utf-8")
+            listed: set[str] = set()
+            for raw_line in manifest_text.splitlines():
+                line = raw_line.rstrip("\r\n")
+                if not line.strip():
+                    continue
+                parts = line.split("  ", 1)
+                if len(parts) != 2:
+                    errors.append(f"Malformed MANIFEST.sha256 line: {line}")
+                    continue
+                expected_hex, rel_posix = parts
+                if not _is_valid_sha256_hex(expected_hex):
+                    errors.append(
+                        f"Invalid SHA-256 hex digest in MANIFEST.sha256 for {rel_posix}: {expected_hex!r}"
+                    )
+                    continue
+                if rel_posix == "MANIFEST.sha256":
+                    errors.append("MANIFEST.sha256 must not list itself")
+                    continue
+                if not _is_safe_archive_relpath(rel_posix):
+                    errors.append(f"Unsafe or non-POSIX path in MANIFEST.sha256: {rel_posix}")
+                    continue
+                if rel_posix in listed:
+                    errors.append(f"Duplicate MANIFEST.sha256 entry: {rel_posix}")
+                    continue
+                listed.add(rel_posix)
+                if rel_posix not in names:
+                    errors.append(f"Manifest member missing from zip: {rel_posix}")
+                    continue
+                actual_hex = _sha256_hex(zf.read(rel_posix))
+                if actual_hex != expected_hex:
+                    errors.append(
+                        f"SHA-256 mismatch for {rel_posix}: expected {expected_hex}, got {actual_hex}"
+                    )
+
+            unlisted = sorted((names - {"MANIFEST.sha256"}) - listed)
+            for extra in unlisted:
+                errors.append(f"Unlisted file inside archive: {extra}")
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+        return False, [f"Archive read error: {exc}"]
 
     return len(errors) == 0, errors
 

@@ -11,6 +11,7 @@ Strict ADR-020 compliance:
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass
 
 from parser_repair import ZERO_SHA256_PREFIXED
@@ -145,36 +146,84 @@ def run_startup_check(
     errors.extend(_verify_lock_files(config))
 
     # 2. Outbox crash recovery & flushed tamper verification (T7).
-    outbox_res = outbox.recover_and_verify()
-    if not outbox_res.ok:
+    db_healthy = True
+    try:
+        outbox_res = outbox.recover_and_verify()
+    except (WorkbenchError, sqlite3.Error, OSError) as exc:
+        db_healthy = False
+        detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+        err_tag = f"db_error:{detail}"
+        errors.append(err_tag)
+        outbox_res = OutboxVerifyResult(
+            ok=False,
+            head_seq=0,
+            flushed_count=0,
+            truncated_bytes=0,
+            errors=[err_tag],
+        )
+    if db_healthy and not outbox_res.ok:
         errors.extend(f"outbox:{e}" for e in outbox_res.errors)
 
-    # 3. Load verified DeletionRecord v1 tombstones & verify CAS blobs.
+    # 3. Load verified DeletionRecord v1 tombstones, validate var/cases/*.json & verify CAS blobs.
     tomb_digests: set[str] = set()
-    try:
-        tomb_digests, _ = outbox.get_tombstone_digests(cas)
-    except WorkbenchError as exc:
-        errors.append(f"tombstone_verify_error:{exc.detail}")
+    if db_healthy:
+        try:
+            tomb_digests, _ = outbox.get_tombstone_digests(cas)
+        except (WorkbenchError, sqlite3.Error, OSError) as exc:
+            detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+            errors.append(f"tombstone_verify_error:{detail}")
 
-    required_digests = (
-        reconcile.collect_required_cas_digests(db, outbox, cases_dir=config.cases_dir)
-        if outbox_res.ok
-        else set()
-    )
-    cas_res = cas.verify_all(
-        tombstoned_digests=tomb_digests,
-        required_digests=required_digests,
-    )
+    required_digests: set[str] = set()
+    case_errors: list[str] = []
+    if db_healthy and outbox_res.ok:
+        try:
+            required_digests = reconcile.collect_required_cas_digests(
+                db,
+                outbox,
+                cases_dir=config.cases_dir,
+                case_errors=case_errors,
+            )
+        except (WorkbenchError, sqlite3.Error, OSError) as exc:
+            db_healthy = False
+            detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+            errors.append(f"db_error:{detail}")
+            _, fallback_case_errors = reconcile.collect_case_cas_digests(config.cases_dir)
+            case_errors.extend(fallback_case_errors)
+    else:
+        _, fallback_case_errors = reconcile.collect_case_cas_digests(config.cases_dir)
+        case_errors.extend(fallback_case_errors)
+
+    if case_errors:
+        errors.extend(f"cases:{e}" for e in case_errors)
+
+    try:
+        cas_res = cas.verify_all(
+            tombstoned_digests=tomb_digests,
+            required_digests=required_digests,
+        )
+    except (WorkbenchError, OSError) as exc:
+        detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+        cas_res = CASVerifyResult(
+            ok=False,
+            verified_count=0,
+            tombstoned_absent_count=0,
+            errors=[f"cas_verify_error:{detail}"],
+        )
     if not cas_res.ok:
         errors.extend(f"cas:{e}" for e in cas_res.errors)
-        if outbox_res.ok:
-            _append_startup_alarm(
-                reason_code=ReasonCode.REFUSE_RUN,
-                db=db,
-                outbox=outbox,
-                config=config,
-                adapter_is_mock=es_read.meta.is_mock,
-            )
+        if db_healthy and outbox_res.ok:
+            try:
+                _append_startup_alarm(
+                    reason_code=ReasonCode.REFUSE_RUN,
+                    db=db,
+                    outbox=outbox,
+                    config=config,
+                    adapter_is_mock=es_read.meta.is_mock,
+                )
+            except (WorkbenchError, sqlite3.Error, OSError) as exc:
+                db_healthy = False
+                detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+                errors.append(f"startup_alarm_error:{detail}")
 
     # 4. Template / mapping hash sanity check if requested.
     if index_templates_to_check:
@@ -190,7 +239,7 @@ def run_startup_check(
     #    Each recovery step acquires its corresponding lock non-blockingly so live
     #    workers or in-flight activations are NEVER clobbered.
     activation_lock_active = False
-    if recover_orphans and outbox_res.ok:
+    if recover_orphans and db_healthy and outbox_res.ok:
         env_sha = _load_env_sha256(config)
         commit_sha = config.resolve_commit_sha()
 
@@ -233,126 +282,135 @@ def run_startup_check(
             if exc.reason_code == ReasonCode.SESSION_LOCKED:
                 errors.append("worker_lock_active")
             else:
-                raise
+                db_healthy = False
+                errors.append(f"orphan_job_recovery_error:{exc.detail}")
+        except (sqlite3.Error, OSError) as exc:
+            db_healthy = False
+            errors.append(f"orphan_job_recovery_error:{exc}")
 
-        try:
-            with FileLock(config.activation_lock_path, blocking=False):
-                inflight_acts = db.get_inflight_activations()
-                for act in inflight_acts:
-                    pipeline_id = stream_map.get(act.stream)
-                    live_sha: str | None = None
-                    es_up = False
-                    if pipeline_id is not None:
-                        try:
-                            live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
-                            live_sha = sha256_prefixed(
-                                canonical_json_bytes(strip_es_pipeline_timestamps(live_body))
-                            )
-                            es_up = True
-                        except WorkbenchError:
-                            es_up = False
+        if db_healthy:
+            try:
+                with FileLock(config.activation_lock_path, blocking=False):
+                    inflight_acts = db.get_inflight_activations()
+                    for act in inflight_acts:
+                        pipeline_id = stream_map.get(act.stream)
+                        live_sha: str | None = None
+                        es_up = False
+                        if pipeline_id is not None:
+                            try:
+                                live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
+                                live_sha = sha256_prefixed(
+                                    canonical_json_bytes(strip_es_pipeline_timestamps(live_body))
+                                )
+                                es_up = True
+                            except WorkbenchError:
+                                es_up = False
 
-                    prev = db.get_latest_active_activation(act.stream, require_unrevoked=False)
-                    with db.write_tx() as conn:
-                        if es_up and live_sha == act.parser_sha256:
-                            db.resolve_activation(
-                                stream=act.stream,
-                                seq=act.seq,
-                                ok=1,
-                                reason_code=None,
-                                conn=conn,
-                            )
-                            if act.job_id is not None:
-                                j = db.get_job(act.job_id, conn=conn)
-                                if j is not None and j.state == "approved":
-                                    db.transition_job(
-                                        act.job_id, "approved", "activated", None, conn=conn
-                                    )
-                            outbox.append_in_tx(
-                                conn,
-                                {
-                                    "job_id": act.job_id,
-                                    "producer": "Startup check",
-                                    "step": "orphan_activation_recovered",
-                                    "commit_sha": commit_sha,
-                                    "bundle_sha256": ZERO_SHA256_PREFIXED,
-                                    "environment_sha256": env_sha,
-                                    "method": None,
-                                    "mode": "system",
-                                    "seed": config.global_seed,
-                                    "outcome": "ok",
-                                    "reason_code": None,
-                                    "cas_digests": [act.parser_sha256],
-                                    "timings_ms": empty_timings_ms(),
-                                    "metrics": {"adapter_is_mock": es_read.meta.is_mock},
-                                },
-                            )
-                        else:
-                            db.resolve_activation(
-                                stream=act.stream,
-                                seq=act.seq,
-                                ok=0,
-                                reason_code=ReasonCode.INTERRUPTED.value,
-                                conn=conn,
-                            )
-                            if act.job_id is not None:
-                                j = db.get_job(act.job_id, conn=conn)
-                                if j is not None and j.state == "approved":
-                                    db.transition_job(
-                                        act.job_id,
-                                        "approved",
-                                        "activation_failed",
-                                        None,
-                                        conn=conn,
-                                    )
-                            unknown_live = (not es_up) or (
-                                prev is None or live_sha != prev.parser_sha256
-                            )
-                            alarm_rc = (
-                                ReasonCode.UNAPPROVED_WRITE
-                                if (es_up and unknown_live)
-                                else ReasonCode.INTERRUPTED
-                            )
-                            outbox.append_in_tx(
-                                conn,
-                                {
-                                    "job_id": act.job_id,
-                                    "producer": "Startup check",
-                                    "step": (
-                                        "alarm_raised"
-                                        if unknown_live
-                                        else "orphan_activation_recovered"
-                                    ),
-                                    "commit_sha": commit_sha,
-                                    "bundle_sha256": ZERO_SHA256_PREFIXED,
-                                    "environment_sha256": env_sha,
-                                    "method": None,
-                                    "mode": "system",
-                                    "seed": config.global_seed,
-                                    "outcome": "alarm" if unknown_live else "interrupted",
-                                    "raised_by": "startup_check",
-                                    "reason_code": alarm_rc.value,
-                                    "cas_digests": [],
-                                    "timings_ms": empty_timings_ms(),
-                                    "metrics": {
-                                        "adapter_is_mock": es_read.meta.is_mock,
-                                        "refuse_run": unknown_live,
+                        prev = db.get_latest_active_activation(act.stream, require_unrevoked=False)
+                        with db.write_tx() as conn:
+                            if es_up and live_sha == act.parser_sha256:
+                                db.resolve_activation(
+                                    stream=act.stream,
+                                    seq=act.seq,
+                                    ok=1,
+                                    reason_code=None,
+                                    conn=conn,
+                                )
+                                if act.job_id is not None:
+                                    j = db.get_job(act.job_id, conn=conn)
+                                    if j is not None and j.state == "approved":
+                                        db.transition_job(
+                                            act.job_id, "approved", "activated", None, conn=conn
+                                        )
+                                outbox.append_in_tx(
+                                    conn,
+                                    {
+                                        "job_id": act.job_id,
+                                        "producer": "Startup check",
+                                        "step": "orphan_activation_recovered",
+                                        "commit_sha": commit_sha,
+                                        "bundle_sha256": ZERO_SHA256_PREFIXED,
+                                        "environment_sha256": env_sha,
+                                        "method": None,
+                                        "mode": "system",
+                                        "seed": config.global_seed,
+                                        "outcome": "ok",
+                                        "reason_code": None,
+                                        "cas_digests": [act.parser_sha256],
+                                        "timings_ms": empty_timings_ms(),
+                                        "metrics": {"adapter_is_mock": es_read.meta.is_mock},
                                     },
-                                },
-                            )
-                    recovered_activations += 1
+                                )
+                            else:
+                                db.resolve_activation(
+                                    stream=act.stream,
+                                    seq=act.seq,
+                                    ok=0,
+                                    reason_code=ReasonCode.INTERRUPTED.value,
+                                    conn=conn,
+                                )
+                                if act.job_id is not None:
+                                    j = db.get_job(act.job_id, conn=conn)
+                                    if j is not None and j.state == "approved":
+                                        db.transition_job(
+                                            act.job_id,
+                                            "approved",
+                                            "activation_failed",
+                                            None,
+                                            conn=conn,
+                                        )
+                                unknown_live = (not es_up) or (
+                                    prev is None or live_sha != prev.parser_sha256
+                                )
+                                alarm_rc = (
+                                    ReasonCode.UNAPPROVED_WRITE
+                                    if (es_up and unknown_live)
+                                    else ReasonCode.INTERRUPTED
+                                )
+                                outbox.append_in_tx(
+                                    conn,
+                                    {
+                                        "job_id": act.job_id,
+                                        "producer": "Startup check",
+                                        "step": (
+                                            "alarm_raised"
+                                            if unknown_live
+                                            else "orphan_activation_recovered"
+                                        ),
+                                        "commit_sha": commit_sha,
+                                        "bundle_sha256": ZERO_SHA256_PREFIXED,
+                                        "environment_sha256": env_sha,
+                                        "method": None,
+                                        "mode": "system",
+                                        "seed": config.global_seed,
+                                        "outcome": "alarm" if unknown_live else "interrupted",
+                                        "raised_by": "startup_check",
+                                        "reason_code": alarm_rc.value,
+                                        "cas_digests": [],
+                                        "timings_ms": empty_timings_ms(),
+                                        "metrics": {
+                                            "adapter_is_mock": es_read.meta.is_mock,
+                                            "refuse_run": unknown_live,
+                                        },
+                                    },
+                                )
+                        recovered_activations += 1
 
-                if recovered_activations:
-                    outbox.flush_pending()
-        except WorkbenchError as exc:
-            if exc.reason_code == ReasonCode.SESSION_LOCKED:
-                activation_lock_active = True
-                errors.append("activation_lock_active")
-            else:
-                raise
+                    if recovered_activations:
+                        outbox.flush_pending()
+            except WorkbenchError as exc:
+                if exc.reason_code == ReasonCode.SESSION_LOCKED:
+                    activation_lock_active = True
+                    errors.append("activation_lock_active")
+                else:
+                    db_healthy = False
+                    errors.append(f"orphan_activation_recovery_error:{exc.detail}")
+            except (sqlite3.Error, OSError) as exc:
+                db_healthy = False
+                errors.append(f"orphan_activation_recovery_error:{exc}")
 
     # 6. Reconcile active streams against sandbox-es (skip if activation.lock is held).
-    if outbox_res.ok and stream_map and not activation_lock_active:
+    if db_healthy and outbox_res.ok and stream_map and not activation_lock_active:
         for stream_name, pipeline_id in sorted(stream_map.items()):
             try:
                 res = reconcile.check_stream(
@@ -367,12 +425,36 @@ def run_startup_check(
                 reconcile_results.append(res)
                 if not res.ok:
                     errors.append(f"reconcile:{stream_name}:{res.reason_code}")
-            except WorkbenchError as exc:
-                errors.append(f"reconcile_error:{stream_name}:{exc.reason_code.value}")
+            except (WorkbenchError, sqlite3.Error) as exc:
+                tag = exc.reason_code.value if isinstance(exc, WorkbenchError) else str(exc)
+                errors.append(f"reconcile_error:{stream_name}:{tag}")
 
-    alarm_state = outbox.get_system_alarm_state()
+    if db_healthy:
+        try:
+            alarm_state = outbox.get_system_alarm_state()
+        except (WorkbenchError, sqlite3.Error, OSError) as exc:
+            db_healthy = False
+            detail = exc.detail if isinstance(exc, WorkbenchError) else str(exc)
+            errors.append(f"alarm_state_error:{detail}")
+            alarm_state = AlarmState(
+                refuse_run=True,
+                open_alarms=[],
+                last_ack_seq=0,
+                backup_failed_open=False,
+                active_approval_revoked_streams=[],
+            )
+    else:
+        alarm_state = AlarmState(
+            refuse_run=True,
+            open_alarms=[],
+            last_ack_seq=0,
+            backup_failed_open=False,
+            active_approval_revoked_streams=[],
+        )
+
     refuse_run = (
         alarm_state.refuse_run
+        or (not db_healthy)
         or (not outbox_res.ok)
         or (not cas_res.ok)
         or bool(errors)

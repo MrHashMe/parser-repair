@@ -210,10 +210,45 @@ def check_stream(
         )
 
 
+def collect_case_cas_digests(cases_dir: Path | None) -> tuple[set[str], list[str]]:
+    """Collect CAS SHA-256 digests from `var/cases/*.json` and report corrupt/unreadable case files."""
+    digests: set[str] = set()
+    errors: list[str] = []
+    if cases_dir is None or not cases_dir.is_dir():
+        return (digests, errors)
+
+    for case_file in sorted(cases_dir.glob("*.json")):
+        if (
+            case_file.name.startswith(".tmp_")
+            or case_file.name == "manifest.json"
+            or case_file.name.endswith(".manual.json")
+        ):
+            continue
+        if case_file.is_symlink():
+            errors.append(f"case_symlink:{case_file.name}")
+            continue
+        try:
+            doc = json.loads(case_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            errors.append(f"corrupt_case_json:{case_file.name}")
+            continue
+        if not isinstance(doc, dict):
+            errors.append(f"invalid_case_schema:{case_file.name}")
+            continue
+        for key in ("base_sha256", "oracle_sha256", "incident_sha256"):
+            val = doc.get(key)
+            if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                digests.add(val)
+
+    return (digests, errors)
+
+
 def collect_required_cas_digests(
     db: Database,
     outbox: OutboxWriter,
     cases_dir: Path | None = None,
+    *,
+    case_errors: list[str] | None = None,
 ) -> set[str]:
     """Collect all CAS SHA-256 digests referenced by SQLite tables, outbox records, and cases."""
     required: set[str] = set()
@@ -235,26 +270,17 @@ def collect_required_cas_digests(
             if isinstance(digest, str) and digest.startswith("sha256:") and len(digest) == 71:
                 required.add(digest)
 
-    if cases_dir is not None and cases_dir.is_dir():
-        for case_file in sorted(cases_dir.glob("*.json")):
-            if (
-                case_file.name.startswith(".tmp_")
-                or case_file.name == "manifest.json"
-                or case_file.name.endswith(".manual.json")
-            ):
-                continue
-            try:
-                doc = json.loads(case_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(doc, dict):
-                continue
-            for key in ("base_sha256", "oracle_sha256", "incident_sha256"):
-                val = doc.get(key)
-                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
-                    required.add(val)
+    case_digests, found_case_errors = collect_case_cas_digests(cases_dir)
+    required.update(case_digests)
+    if case_errors is not None:
+        case_errors.extend(found_case_errors)
 
     return required
 
 
-__all__ = ["ReconcileResult", "check_stream", "collect_required_cas_digests"]
+__all__ = [
+    "ReconcileResult",
+    "check_stream",
+    "collect_case_cas_digests",
+    "collect_required_cas_digests",
+]

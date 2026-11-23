@@ -181,6 +181,7 @@ def target_all() -> int:
         target_chaos,
         target_figures,
         target_sbom,
+        target_demo,
         target_verify,
     ):
         rc = fn()

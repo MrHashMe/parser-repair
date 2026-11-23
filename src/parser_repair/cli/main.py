@@ -18,13 +18,14 @@ import argparse
 import http.client
 import json
 import math
+import re
 import shutil
 import ssl
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from parser_repair import PACKAGE_VERSION
 from parser_repair.adapters.base import ESAdapter, LLMAdapter
@@ -45,7 +46,7 @@ from parser_repair.core import (
     startup_check,
 )
 from parser_repair.core.cas import CASStore
-from parser_repair.core.db import Database
+from parser_repair.core.db import Database, JobRow
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.platform_io import check_secret_file_permissions
@@ -53,6 +54,7 @@ from parser_repair.core.rsigma_runner import RSigmaRunner
 from parser_repair.core.schemas import (
     SchemaRegistry,
     canonical_json_bytes,
+    sha256_hex,
     sha256_prefixed,
     strip_es_pipeline_timestamps,
 )
@@ -62,6 +64,9 @@ from parser_repair.errors import ReasonCode, WorkbenchError
 _EXIT_OK = 0
 _EXIT_RUNTIME = 1
 _EXIT_REFUSAL = 2
+MAX_API_RESP_BYTES: int = 4 * 1024 * 1024  # 4 MiB cap on loopback API responses
+MAX_MANUAL_PATCH_BYTES: int = 65_536
+_HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 
 _CONFLICT_OR_REFUSAL_CODES: frozenset[ReasonCode] = frozenset(
     {
@@ -103,6 +108,56 @@ def _emit(payload: dict[str, Any], *, as_json: bool, stream: Any = None) -> None
             out.write(f"{key}: {rendered}\n")
 
 
+def _validate_path_id(value: str, label: str) -> str:
+    """Reject empty, whitespace, path-separator, or control-character identifiers before HTTP/DB use."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or value in (".", "..")
+        or any(ch in value for ch in ("/", "\\", "\x00", "?", "#"))
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    ):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Invalid {label}: must be a non-empty identifier without whitespace or path separators",
+            http_status=422,
+        )
+    return value
+
+
+def _extract_delete_manifest_items(manifest: Any) -> list[dict[str, str]]:
+    """Validate and normalize delete-expired manifest JSON (`list` or `{\"target_items\": [...]}`)."""
+    raw_items: Any
+    if isinstance(manifest, list):
+        raw_items = manifest
+    elif isinstance(manifest, dict):
+        raw_items = manifest.get("target_items")
+        if not isinstance(raw_items, list):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Delete manifest object must contain a 'target_items' list",
+                http_status=422,
+            )
+    else:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Delete manifest must be a JSON list or object with 'target_items'",
+            http_status=422,
+        )
+
+    items: list[dict[str, str]] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Each delete manifest item must be a JSON object",
+                http_status=422,
+            )
+        items.append({str(k): str(v) for k, v in entry.items() if v is not None})
+    return items
+
+
 def _load_jsonl_file(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         raise WorkbenchError(
@@ -110,8 +165,16 @@ def _load_jsonl_file(path: Path) -> list[dict[str, Any]]:
             f"Events file not found: {path.name}",
             http_status=422,
         )
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise WorkbenchError(
+            ReasonCode.NOT_JSON,
+            f"Invalid UTF-8 or unreadable events file: {path.name}",
+            http_status=422,
+        ) from exc
     events: list[dict[str, Any]] = []
-    for line_no, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
@@ -137,12 +200,12 @@ def _load_json_file(path: Path, label: str) -> Any:
     if not path.is_file():
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
-            f"{label} file not found: {path}",
+            f"{label} file not found: {path.name}",
             http_status=422,
         )
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise WorkbenchError(
             ReasonCode.NOT_JSON,
             f"Invalid JSON in {label}: {path.name}",
@@ -172,7 +235,14 @@ def _api_request(
             http_status=503,
         )
     check_secret_file_permissions(config.api_token_file)
-    token = config.api_token_file.read_text(encoding="utf-8").strip()
+    try:
+        token = config.api_token_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "API bearer token file is invalid or unreadable",
+            http_status=503,
+        ) from exc
     if not token:
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
@@ -214,9 +284,9 @@ def _api_request(
     try:
         conn.request(method, full_path, body=raw_body, headers=headers)
         resp = conn.getresponse()
-        raw_resp = resp.read()
         status = resp.status
-    except (TimeoutError, OSError) as exc:
+        raw_resp = resp.read(MAX_API_RESP_BYTES + 1)
+    except (TimeoutError, OSError, http.client.HTTPException) as exc:
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
             f"Loopback Workbench API unreachable: {exc}",
@@ -225,14 +295,30 @@ def _api_request(
     finally:
         conn.close()
 
+    if len(raw_resp) > MAX_API_RESP_BYTES:
+        raise WorkbenchError(
+            ReasonCode.OVERSIZE,
+            f"Loopback Workbench API response exceeded {MAX_API_RESP_BYTES} byte cap",
+            http_status=503,
+        )
+
     try:
-        data = json.loads(raw_resp.decode("utf-8"))
+        decoded_text = raw_resp.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            "Loopback Workbench API returned non-UTF-8 response",
+            http_status=503,
+        ) from exc
+
+    try:
+        data = json.loads(decoded_text)
         if not isinstance(data, dict):
             data = {"result": data}
     except ValueError:
-        data = {"raw": raw_resp.decode("utf-8", errors="replace")}
+        data = {"raw": decoded_text}
 
-    if status >= 400:
+    if not (200 <= status < 300):
         raw_rc = data.get("reason_code")
         try:
             rc = ReasonCode(str(raw_rc)) if raw_rc else ReasonCode.DEPENDENCY_ERROR
@@ -330,6 +416,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--pipeline", required=True)
     p_scan.add_argument("--events", required=True, help="Path to events JSONL file.")
     p_scan.add_argument("--oracle", default=None, help="Optional path to oracle JSON file.")
+    p_scan.add_argument(
+        "--old-events",
+        default=None,
+        dest="old_events",
+        help="Optional path to legacy old-events JSONL file.",
+    )
+    p_scan.add_argument(
+        "--index-mapping",
+        default=None,
+        dest="index_mapping",
+        help="Optional path to ES index mapping JSON file.",
+    )
+    p_scan.add_argument(
+        "--sigma-rules",
+        default=None,
+        dest="sigma_rules_path",
+        help="Optional path to Sigma rules YAML file.",
+    )
 
     # 3. submit
     p_submit = sub.add_parser("submit", parents=[common], help="Submit a repair job.")
@@ -354,6 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_jobs.add_argument("--case", dest="case_id", default=None)
     p_jobs.add_argument("--method", default=None)
     p_jobs.add_argument("--limit", type=int, default=100)
+    p_jobs.add_argument("--offset", type=int, default=0)
 
     # 5. job
     p_job = sub.add_parser("job", parents=[common], help="Inspect a single job.")
@@ -518,16 +623,34 @@ def _dispatch_via_api(
     if cmd == "scan":
         events = _load_jsonl_file(Path(args.events))
         oracle = _load_json_file(Path(args.oracle), "oracle") if args.oracle else None
+        old_events = _load_jsonl_file(Path(args.old_events)) if args.old_events else None
+        index_mapping: dict[str, Any] | None = None
+        if args.index_mapping:
+            loaded_map = _load_json_file(Path(args.index_mapping), "index mapping")
+            if not isinstance(loaded_map, dict):
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "index mapping file must contain a JSON object",
+                    http_status=422,
+                )
+            index_mapping = loaded_map
+        scan_body: dict[str, Any] = {
+            "stream": args.stream,
+            "pipeline_id": args.pipeline,
+            "events": events,
+            "oracle": oracle,
+        }
+        if old_events is not None:
+            scan_body["old_events"] = old_events
+        if index_mapping is not None:
+            scan_body["index_mapping"] = index_mapping
+        if args.sigma_rules_path is not None:
+            scan_body["sigma_rules_path"] = args.sigma_rules_path
         _, data = _api_request(
             config,
             "POST",
             "/v1/scan",
-            body={
-                "stream": args.stream,
-                "pipeline_id": args.pipeline,
-                "events": events,
-                "oracle": oracle,
-            },
+            body=scan_body,
         )
         _emit(data, as_json=as_json)
         if data.get("reason_code") == ReasonCode.NO_INPUT.value:
@@ -535,6 +658,7 @@ def _dispatch_via_api(
         return _EXIT_OK
 
     if cmd == "submit":
+        case_id = _validate_path_id(args.case_id, "case_id")
         method = "manual" if args.manual_file else args.method
         manual_payload: str | None = None
         if args.manual_file:
@@ -545,13 +669,20 @@ def _dispatch_via_api(
                     f"Manual patch file not found: {manual_path.name}",
                     http_status=422,
                 )
-            manual_payload = manual_path.read_bytes().decode("utf-8", errors="replace")
+            try:
+                manual_payload = manual_path.read_bytes().decode("utf-8", errors="replace")
+            except OSError as exc:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"Manual patch file unreadable: {manual_path.name}",
+                    http_status=422,
+                ) from exc
         _, data = _api_request(
             config,
             "POST",
             "/v1/jobs",
             body={
-                "case_id": args.case_id,
+                "case_id": case_id,
                 "stream": args.stream,
                 "method": method,
                 "mode": args.mode,
@@ -572,26 +703,35 @@ def _dispatch_via_api(
                 "case_id": args.case_id,
                 "method": args.method,
                 "limit": args.limit,
+                "offset": args.offset,
             },
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "job":
-        _, data = _api_request(config, "GET", f"/v1/jobs/{args.job_id}")
+        jid = _validate_path_id(args.job_id, "job_id")
+        _, data = _api_request(config, "GET", f"/v1/jobs/{quote(jid, safe='')}")
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "re-attempt":
-        _, data = _api_request(config, "POST", f"/v1/jobs/{args.job_id}/re-attempt", body={})
+        jid = _validate_path_id(args.job_id, "job_id")
+        _, data = _api_request(
+            config,
+            "POST",
+            f"/v1/jobs/{quote(jid, safe='')}/re-attempt",
+            body={},
+        )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "approve":
+        jid = _validate_path_id(args.job_id, "job_id")
         _, data = _api_request(
             config,
             "POST",
-            f"/v1/jobs/{args.job_id}/approve",
+            f"/v1/jobs/{quote(jid, safe='')}/approve",
             body={"receipt_sha256": args.receipt_sha256, "approver": args.approver},
         )
         _emit(data, as_json=as_json)
@@ -615,20 +755,22 @@ def _dispatch_via_api(
         return _EXIT_OK
 
     if cmd == "reject":
+        jid = _validate_path_id(args.job_id, "job_id")
         _, data = _api_request(
             config,
             "POST",
-            f"/v1/jobs/{args.job_id}/reject",
+            f"/v1/jobs/{quote(jid, safe='')}/reject",
             body={"operator": args.operator, "reason": args.reason},
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
 
     if cmd == "activate":
+        jid = _validate_path_id(args.job_id, "job_id")
         _, data = _api_request(
             config,
             "POST",
-            f"/v1/jobs/{args.job_id}/activate",
+            f"/v1/jobs/{quote(jid, safe='')}/activate",
             body={"pipeline_id": args.pipeline_id},
         )
         _emit(data, as_json=as_json)
@@ -679,12 +821,13 @@ def _dispatch_via_api(
         return _EXIT_OK
 
     if cmd == "oracle":
+        case_id = _validate_path_id(args.case_id, "case_id")
         oracle_data = _load_json_file(Path(args.oracle_file), "oracle")
         _, data = _api_request(
             config,
             "POST",
             "/v1/oracle",
-            body={"case_id": args.case_id, "oracle": oracle_data},
+            body={"case_id": case_id, "oracle": oracle_data},
         )
         _emit(data, as_json=as_json)
         return _EXIT_OK
@@ -714,7 +857,7 @@ def _dispatch_via_api(
 
     if cmd == "delete-expired":
         manifest = _load_json_file(Path(args.manifest_file), "delete manifest")
-        items = manifest if isinstance(manifest, list) else manifest.get("target_items", [])
+        items = _extract_delete_manifest_items(manifest)
         _, data = _api_request(
             config,
             "POST",
@@ -730,11 +873,12 @@ def _dispatch_via_api(
         return _EXIT_OK
 
     if cmd == "export-evidence":
+        jid = _validate_path_id(args.job_id, "job_id")
         query = {"out_dir": str(args.out_dir)} if args.out_dir else None
         _, data = _api_request(
             config,
             "POST",
-            f"/v1/jobs/{args.job_id}/export-evidence",
+            f"/v1/jobs/{quote(jid, safe='')}/export-evidence",
             body={},
             query=query,
         )
@@ -746,6 +890,270 @@ def _dispatch_via_api(
         f"Unsupported API subcommand: {cmd}",
         http_status=400,
     )
+
+
+def _build_direct_job_detail(
+    job: JobRow,
+    db: Database,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+) -> dict[str, Any]:
+    """Build a dict matching FastAPI `JobDetailResponse` key-for-key for Direct/API parity."""
+    attempts_used = db.count_job_attempts(job.job_id)
+    latest_receipt = db.get_latest_receipt_for_job(job.job_id)
+    approval = db.get_approval_for_job(job.job_id)
+    report_available = (config.reports_dir / f"{job.job_id}.html").is_file()
+    timings: dict[str, float | None] | None = None
+    for rec in reversed(outbox.iter_records()):
+        if rec.get("job_id") == job.job_id and isinstance(rec.get("timings_ms"), dict):
+            timings = dict(rec["timings_ms"])
+            break
+    return {
+        "job_id": job.job_id,
+        "stream": job.stream,
+        "case_id": job.case_id,
+        "method": job.method,
+        "mode": job.mode,
+        "state": job.state,
+        "reason_code": job.reason_code,
+        "queued_at": job.queued_at,
+        "attempts_used": attempts_used,
+        "latest_receipt_sha256": (
+            str(latest_receipt["receipt_sha256"]) if latest_receipt is not None else None
+        ),
+        "approval_sha256": (str(approval["approval_sha256"]) if approval is not None else None),
+        "report_available": report_available,
+        "timings_ms": timings,
+    }
+
+
+def _materialize_scan_case_bundles(
+    *,
+    scan_result: c1_monitor.ScanResult,
+    stream: str,
+    pipeline_id: str,
+    events: list[dict[str, Any]],
+    oracle: dict[str, Any] | None,
+    old_events: list[dict[str, Any]] | None,
+    index_mapping: dict[str, Any] | None,
+    sigma_rules_path: str | None,
+    es_adapter: ESAdapter,
+    es_read: ESReadClient,
+    cas: CASStore,
+    config: WorkbenchConfig,
+) -> None:
+    """Persist a `CaseBundle` for each detected drift incident so `submit`/`oracle` work immediately."""
+    if scan_result.reason_code is not None or not scan_result.incidents:
+        return
+
+    try:
+        base_pipeline_body = es_read.get_pipeline("sandbox-es", pipeline_id)
+    except WorkbenchError:
+        return
+
+    indexed_events: list[tuple[str, dict[str, Any]]] = []
+    for ev in events:
+        raw_msg = str(ev.get("message", ""))
+        raw_eid = str(ev.get("event_id", ""))
+        eid = (
+            raw_eid
+            if _HEX64_RE.fullmatch(raw_eid) is not None
+            else sha256_hex(raw_msg.encode("utf-8"))
+        )
+        indexed_events.append((eid, ev))
+
+    all_failing_ids: set[str] = {
+        str(eid)
+        for inc in scan_result.incidents
+        for eid in inc.get("failing_event_ids", [])
+        if isinstance(eid, str)
+    }
+    batch_passing = [ev for eid, ev in indexed_events if eid not in all_failing_ids]
+
+    resolved_oracle: dict[str, Any] = dict(oracle) if isinstance(oracle, dict) else {}
+    raw_exp_map = resolved_oracle.get("expected_by_event_id")
+    exp_by_id: dict[str, dict[str, Any]] = (
+        {str(k): v for k, v in raw_exp_map.items() if isinstance(v, dict)}
+        if isinstance(raw_exp_map, dict)
+        else {}
+    )
+
+    resolved_old_events: list[dict[str, Any]]
+    if old_events is not None:
+        resolved_old_events = [dict(ev) for ev in old_events]
+    elif batch_passing:
+        resolved_old_events = []
+        need_sim: list[tuple[int, dict[str, Any]]] = []
+        for ev in batch_passing:
+            cloned = dict(ev)
+            raw_msg = str(cloned.get("message", ""))
+            raw_eid = str(cloned.get("event_id", ""))
+            eid = (
+                raw_eid
+                if _HEX64_RE.fullmatch(raw_eid) is not None
+                else sha256_hex(raw_msg.encode("utf-8"))
+            )
+            if not isinstance(cloned.get("expected"), dict) and eid not in exp_by_id:
+                need_sim.append((len(resolved_old_events), cloned))
+            resolved_old_events.append(cloned)
+        if need_sim:
+            try:
+                sim_resp = es_read.simulate(
+                    "sandbox-es",
+                    base_pipeline_body,
+                    [{"_source": {"message": str(ev.get("message", ""))}} for _, ev in need_sim],
+                    verbose=False,
+                )
+                sim_docs = sim_resp.get("docs", [])
+                if isinstance(sim_docs, list):
+                    for (pos, _), sim_entry in zip(need_sim, sim_docs, strict=False):
+                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
+                            src = sim_entry.get("doc", {}).get("_source")
+                            if isinstance(src, dict):
+                                resolved_old_events[pos]["expected"] = src
+            except WorkbenchError:
+                pass
+    else:
+        resolved_old_events = []
+        oracle_legacy_candidates: list[tuple[str, str, str, dict[str, Any]]] = []
+        for eid, exp_doc in exp_by_id.items():
+            if eid in all_failing_ids:
+                continue
+            msg = exp_doc.get("message")
+            if not isinstance(msg, str) or not msg:
+                continue
+            obs = exp_doc.get("observer")
+            device = (
+                str(obs.get("hostname"))
+                if isinstance(obs, dict) and obs.get("hostname")
+                else "legacy-device"
+            )
+            oracle_legacy_candidates.append((eid, device, msg, exp_doc))
+
+        if oracle_legacy_candidates:
+            try:
+                sim_resp = es_read.simulate(
+                    "sandbox-es",
+                    base_pipeline_body,
+                    [{"_source": {"message": msg}} for _, _, msg, _ in oracle_legacy_candidates],
+                    verbose=False,
+                )
+                sim_docs = sim_resp.get("docs", [])
+                if isinstance(sim_docs, list):
+                    for (eid, device, msg, exp_doc), sim_entry in zip(
+                        oracle_legacy_candidates, sim_docs, strict=False
+                    ):
+                        if isinstance(sim_entry, dict) and "error" not in sim_entry:
+                            src = sim_entry.get("doc", {}).get("_source")
+                            if isinstance(src, dict) and canonical_json_bytes(
+                                src
+                            ) == canonical_json_bytes(exp_doc):
+                                resolved_old_events.append(
+                                    {
+                                        "event_id": eid,
+                                        "device": device,
+                                        "message": msg,
+                                        "expected": exp_doc,
+                                    }
+                                )
+            except WorkbenchError:
+                pass
+
+        if not resolved_old_events and pipeline_id == "logs-cisco_asa.log-default":
+            old_fixture = config.configs_dir / "fixtures" / "asa_events_old.jsonl"
+            if old_fixture.is_file():
+                try:
+                    fixture_events = [
+                        json.loads(line)
+                        for line in old_fixture.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ]
+                    sim_resp = es_read.simulate(
+                        "sandbox-es",
+                        base_pipeline_body,
+                        [
+                            {"_source": {"message": str(ev.get("message", ""))}}
+                            for ev in fixture_events
+                            if isinstance(ev, dict)
+                        ],
+                        verbose=False,
+                    )
+                    sim_docs = sim_resp.get("docs", [])
+                    if isinstance(sim_docs, list):
+                        for ev, sim_entry in zip(fixture_events, sim_docs, strict=False):
+                            if (
+                                isinstance(ev, dict)
+                                and isinstance(sim_entry, dict)
+                                and "error" not in sim_entry
+                            ):
+                                src = sim_entry.get("doc", {}).get("_source")
+                                if isinstance(src, dict):
+                                    ev_copy = dict(ev)
+                                    ev_copy.setdefault("expected", src)
+                                    resolved_old_events.append(ev_copy)
+                except (OSError, ValueError, WorkbenchError):
+                    pass
+
+    resolved_mapping: dict[str, Any]
+    if index_mapping is not None:
+        resolved_mapping = dict(index_mapping)
+    else:
+        resolved_mapping = {}
+        getter = getattr(es_adapter, "get_index_mapping", None)
+        if callable(getter):
+            try:
+                cand_map = getter(pipeline_id)
+                if isinstance(cand_map, dict) and cand_map:
+                    resolved_mapping = cand_map
+            except Exception:  # noqa: BLE001
+                resolved_mapping = {}
+        if not resolved_mapping and pipeline_id == "logs-cisco_asa.log-default":
+            map_path = config.configs_dir / "fixtures" / "asa_index_mapping.json"
+            if map_path.is_file():
+                try:
+                    loaded_map = json.loads(map_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_map, dict):
+                        resolved_mapping = loaded_map
+                except (OSError, ValueError):
+                    pass
+
+    resolved_sigma: str
+    if sigma_rules_path is not None:
+        resolved_sigma = sigma_rules_path
+    elif (stream == "cisco-asa" or "cisco_asa" in pipeline_id) and (
+        config.configs_dir / "fixtures" / "sigma_rules_asa.yml"
+    ).is_file():
+        resolved_sigma = "configs/fixtures/sigma_rules_asa.yml"
+    else:
+        resolved_sigma = ""
+
+    for incident, inc_digest in zip(
+        scan_result.incidents,
+        scan_result.incident_digests,
+        strict=True,
+    ):
+        inc_case_id = incident.get("case_id")
+        if not isinstance(inc_case_id, str) or not inc_case_id:
+            continue
+        inc_fail_ids = {str(x) for x in incident.get("failing_event_ids", [])}
+        inc_failing = [ev for eid, ev in indexed_events if eid in inc_fail_ids]
+        if not inc_failing:
+            continue
+        c2_store.create_case_bundle(
+            case_id=inc_case_id,
+            stream=stream,
+            base_pipeline=pipeline_id,
+            base_pipeline_body=base_pipeline_body,
+            incident_sha256=inc_digest,
+            failing_events=inc_failing,
+            passing_events=batch_passing,
+            old_events=resolved_old_events,
+            oracle=resolved_oracle,
+            index_mapping=resolved_mapping,
+            sigma_rules_path=resolved_sigma,
+            config=config,
+            cas=cas,
+        )
 
 
 def _dispatch_direct(
@@ -780,6 +1188,7 @@ def _dispatch_direct(
             global_seed=config.global_seed,
             rsigma_bin=config.rsigma_bin,
         )
+        os.environ["WORKBENCH_PROJECT_ROOT"] = str(serve_cfg.project_root)
         os.environ["WORKBENCH_VAR_DIR"] = str(serve_cfg.var_dir)
         os.environ["WORKBENCH_BIND_HOST"] = serve_cfg.bind_host
         os.environ["WORKBENCH_BIND_PORT"] = str(serve_cfg.bind_port)
@@ -794,7 +1203,8 @@ def _dispatch_direct(
     config.ensure_var_dirs()
     schemas = SchemaRegistry(config.specs_dir)
     db = Database(config.db_path, config.schema_sql_path)
-    db.init_schema()
+    if not (cmd == "startup-recover" and config.db_path.exists()):
+        db.init_schema(records_path=config.records_path, cas_dir=config.cas_dir)
     cas = CASStore(config.cas_dir)
     outbox = OutboxWriter(
         db=db,
@@ -844,20 +1254,24 @@ def _dispatch_direct(
             by_state: dict[str, int] = {}
             for j in jobs:
                 by_state[j.state] = by_state.get(j.state, 0) + 1
-            ttfts = [
-                float(r["metrics"]["ttft_ms"])
-                for r in records
-                if isinstance(r.get("metrics"), dict)
-                and isinstance(r["metrics"].get("ttft_ms"), (int, float))
-                and not isinstance(r["metrics"].get("ttft_ms"), bool)
-            ]
-            itls = [
-                float(r["metrics"]["itl_ms"])
-                for r in records
-                if isinstance(r.get("metrics"), dict)
-                and isinstance(r["metrics"].get("itl_ms"), (int, float))
-                and not isinstance(r["metrics"].get("itl_ms"), bool)
-            ]
+            ttfts: list[float] = []
+            itls: list[float] = []
+            gate_total = 0
+            gate_passed = 0
+            for r in records:
+                rmetrics = r.get("metrics")
+                if isinstance(rmetrics, dict):
+                    t_val = rmetrics.get("ttft_ms")
+                    if isinstance(t_val, (int, float)) and not isinstance(t_val, bool):
+                        ttfts.append(float(t_val))
+                    i_val = rmetrics.get("itl_ms")
+                    if isinstance(i_val, (int, float)) and not isinstance(i_val, bool):
+                        itls.append(float(i_val))
+                    op_val = rmetrics.get("overall_pass")
+                    if isinstance(op_val, bool):
+                        gate_total += 1
+                        if op_val:
+                            gate_passed += 1
             payload["metrics"] = {
                 "total_records": len(records),
                 "jobs_by_state": by_state,
@@ -865,6 +1279,7 @@ def _dispatch_direct(
                 "ttft_ms_p95": _percentile(ttfts, 95.0),
                 "itl_ms_p50": _percentile(itls, 50.0),
                 "itl_ms_p95": _percentile(itls, 95.0),
+                "gate_pass_rate": round(gate_passed / gate_total, 4) if gate_total > 0 else None,
             }
         _emit(payload, as_json=as_json)
         return _EXIT_OK
@@ -872,6 +1287,17 @@ def _dispatch_direct(
     if cmd == "scan":
         events = _load_jsonl_file(Path(args.events))
         oracle = _load_json_file(Path(args.oracle), "oracle") if args.oracle else None
+        old_events = _load_jsonl_file(Path(args.old_events)) if args.old_events else None
+        index_mapping: dict[str, Any] | None = None
+        if args.index_mapping:
+            loaded_map = _load_json_file(Path(args.index_mapping), "index mapping")
+            if not isinstance(loaded_map, dict):
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    "index mapping file must contain a JSON object",
+                    http_status=422,
+                )
+            index_mapping = loaded_map
         res = c1_monitor.scan_batch(
             stream=args.stream,
             pipeline_id=args.pipeline,
@@ -882,6 +1308,20 @@ def _dispatch_direct(
             cas=cas,
             outbox=outbox,
             schemas=schemas,
+            config=config,
+        )
+        _materialize_scan_case_bundles(
+            scan_result=res,
+            stream=args.stream,
+            pipeline_id=args.pipeline,
+            events=events,
+            oracle=oracle,
+            old_events=old_events,
+            index_mapping=index_mapping,
+            sigma_rules_path=args.sigma_rules_path,
+            es_adapter=resolved_es,
+            es_read=es_read,
+            cas=cas,
             config=config,
         )
         _emit(
@@ -900,13 +1340,14 @@ def _dispatch_direct(
         return _EXIT_OK
 
     if cmd == "submit":
+        case_id = _validate_path_id(args.case_id, "case_id")
         if outbox.get_system_alarm_state().refuse_run:
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
                 "Submit refused while refuse_run alarm is active",
                 http_status=503,
             )
-        c2_store.load_case_bundle(args.case_id, config.cases_dir)
+        c2_store.load_case_bundle(case_id, config.cases_dir)
         method = "manual" if args.manual_file else str(args.method)
         manual_bytes: bytes | None = None
         if method == "manual":
@@ -916,13 +1357,33 @@ def _dispatch_direct(
                     "Manual submission requires --manual <patch.json>",
                     http_status=422,
                 )
-            manual_bytes = Path(args.manual_file).read_bytes()
+            manual_path = Path(args.manual_file)
+            if not manual_path.is_file():
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"Manual patch file not found: {manual_path.name}",
+                    http_status=422,
+                )
+            try:
+                manual_bytes = manual_path.read_bytes()
+            except OSError as exc:
+                raise WorkbenchError(
+                    ReasonCode.SCHEMA_VIOLATION,
+                    f"Manual patch file unreadable: {manual_path.name}",
+                    http_status=422,
+                ) from exc
+            if len(manual_bytes) > MAX_MANUAL_PATCH_BYTES:
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
+                    http_status=422,
+                )
 
         job_id = f"job-{uuid.uuid4().hex[:12]}"
         job = db.enqueue_job(
             job_id=job_id,
             stream=args.stream,
-            case_id=args.case_id,
+            case_id=case_id,
             method=method,
             mode=args.mode,
         )
@@ -930,27 +1391,29 @@ def _dispatch_direct(
             (config.cases_dir / f"{job_id}.manual.json").write_bytes(manual_bytes)
         if args.run:
             job = worker.run_job_by_id(job_id, manual_patch_bytes=manual_bytes)
-        _emit(
-            {
-                "job_id": job.job_id,
-                "stream": job.stream,
-                "case_id": job.case_id,
-                "method": job.method,
-                "mode": job.mode,
-                "state": job.state,
-                "reason_code": job.reason_code,
-            },
-            as_json=as_json,
-        )
+        _emit(_build_direct_job_detail(job, db, outbox, config), as_json=as_json)
         return _EXIT_OK
 
     if cmd == "jobs":
+        if args.limit < 1 or args.limit > 1000:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "limit must be between 1 and 1000",
+                http_status=422,
+            )
+        if args.offset < 0:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "offset must be >= 0",
+                http_status=422,
+            )
         with db.read_conn() as rconn:
             rows = db.list_jobs(
                 state=args.state,
                 case_id=args.case_id,
                 method=args.method,
                 limit=args.limit,
+                offset=args.offset,
                 conn=rconn,
             )
             total = db.count_jobs(
@@ -981,52 +1444,30 @@ def _dispatch_direct(
         return _EXIT_OK
 
     if cmd == "job":
-        job_row = db.get_job(args.job_id)
+        jid = _validate_path_id(args.job_id, "job_id")
+        job_row = db.get_job(jid)
         if job_row is None:
             raise WorkbenchError(
                 ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {args.job_id}",
+                f"Job not found: {jid}",
                 http_status=404,
             )
-        latest = db.get_latest_receipt_for_job(job_row.job_id)
-        approval = db.get_approval_for_job(job_row.job_id)
-        _emit(
-            {
-                "job_id": job_row.job_id,
-                "stream": job_row.stream,
-                "case_id": job_row.case_id,
-                "method": job_row.method,
-                "mode": job_row.mode,
-                "state": job_row.state,
-                "reason_code": job_row.reason_code,
-                "attempts_used": db.count_job_attempts(job_row.job_id),
-                "latest_receipt_sha256": latest["receipt_sha256"] if latest else None,
-                "approval_sha256": approval["approval_sha256"] if approval else None,
-                "report_available": (config.reports_dir / f"{job_row.job_id}.html").is_file(),
-            },
-            as_json=as_json,
-        )
+        _emit(_build_direct_job_detail(job_row, db, outbox, config), as_json=as_json)
         return _EXIT_OK
 
     if cmd == "re-attempt":
-        updated = worker.re_attempt(args.job_id)
-        _emit(
-            {
-                "job_id": updated.job_id,
-                "state": updated.state,
-                "reason_code": updated.reason_code,
-                "attempts_used": db.count_job_attempts(updated.job_id),
-            },
-            as_json=as_json,
-        )
+        jid = _validate_path_id(args.job_id, "job_id")
+        updated = worker.re_attempt(jid)
+        _emit(_build_direct_job_detail(updated, db, outbox, config), as_json=as_json)
         return _EXIT_OK
 
     if cmd == "approve":
-        app_job = db.get_job(args.job_id)
+        jid = _validate_path_id(args.job_id, "job_id")
+        app_job = db.get_job(jid)
         if app_job is None:
             raise WorkbenchError(
                 ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {args.job_id}",
+                f"Job not found: {jid}",
                 http_status=404,
             )
         bundle = c2_store.load_case_bundle(app_job.case_id, config.cases_dir)
@@ -1037,7 +1478,7 @@ def _dispatch_direct(
             canonical_json_bytes(strip_es_pipeline_timestamps(live_pipe))
         )
         doc, app_sha = c8_report.approve_receipt(
-            job_id=args.job_id,
+            job_id=jid,
             receipt_sha256=args.receipt_sha256,
             approver=args.approver,
             db=db,
@@ -1050,12 +1491,14 @@ def _dispatch_direct(
             current_bundle_sha256=bun_sha,
             live_base_sha256=live_base,
         )
+        updated_app_job = db.get_job(jid)
         _emit(
             {
                 "approval_sha256": app_sha,
-                "job_id": args.job_id,
-                "report_sha256": doc["report_sha256"],
-                "state": "approved",
+                "job_id": jid,
+                "approval_kind": str(doc["approval_kind"]),
+                "report_sha256": str(doc["report_sha256"]),
+                "state": updated_app_job.state if updated_app_job is not None else "approved",
             },
             as_json=as_json,
         )
@@ -1075,41 +1518,52 @@ def _dispatch_direct(
             schemas=schemas,
             config=config,
         )
+        latest_act = db.get_latest_active_activation(args.stream, require_unrevoked=False)
         _emit(
             {
                 "approval_sha256": app_sha,
                 "parser_sha256": parser_sha,
-                "report_sha256": doc["report_sha256"],
+                "report_sha256": str(doc["report_sha256"]),
+                "seeded_activation_seq": latest_act.seq if latest_act is not None else None,
             },
             as_json=as_json,
         )
         return _EXIT_OK
 
     if cmd == "reject":
+        jid = _validate_path_id(args.job_id, "job_id")
         c8_report.reject_job(
-            job_id=args.job_id,
+            job_id=jid,
             operator=args.operator,
             reason=args.reason,
             db=db,
             outbox=outbox,
             config=config,
         )
-        _emit({"job_id": args.job_id, "state": "rejected"}, as_json=as_json)
+        rejected_job = db.get_job(jid)
+        if rejected_job is None:
+            raise WorkbenchError(
+                ReasonCode.ILLEGAL_TRANSITION,
+                f"Job not found after rejection: {jid}",
+                http_status=404,
+            )
+        _emit(_build_direct_job_detail(rejected_job, db, outbox, config), as_json=as_json)
         return _EXIT_OK
 
     if cmd == "activate":
-        act_job = db.get_job(args.job_id)
+        jid = _validate_path_id(args.job_id, "job_id")
+        act_job = db.get_job(jid)
         if act_job is None:
             raise WorkbenchError(
                 ReasonCode.ILLEGAL_TRANSITION,
-                f"Job not found: {args.job_id}",
+                f"Job not found: {jid}",
                 http_status=404,
             )
         bundle = c2_store.load_case_bundle(act_job.case_id, config.cases_dir)
         env_sha = c6_c7_gates.resolve_environment_sha256(config)
         bun_sha = c6_c7_gates.compute_bundle_sha256(config, schemas)
         outcome = c9_release.activate_job(
-            job_id=args.job_id,
+            job_id=jid,
             pipeline_id=args.pipeline_id,
             es_adapter=resolved_es,
             es_read=es_read,
@@ -1123,6 +1577,7 @@ def _dispatch_direct(
             current_bundle_sha256=bun_sha,
             expected_old_events=bundle.old_events,
         )
+        updated_act = db.get_job(jid)
         _emit(
             {
                 "ok": outcome.ok,
@@ -1130,7 +1585,9 @@ def _dispatch_direct(
                 "seq": outcome.seq,
                 "parser_sha256": outcome.parser_sha256,
                 "manifest_sha256": outcome.manifest_sha256,
-                "state": "activated",
+                "state": updated_act.state if updated_act is not None else "activated",
+                "reason_code": outcome.reason_code.value if outcome.reason_code else None,
+                "reinstalled_prior_sha256": outcome.reinstalled_prior_sha256,
             },
             as_json=as_json,
         )
@@ -1157,7 +1614,9 @@ def _dispatch_direct(
                 "seq": outcome.seq,
                 "parser_sha256": outcome.parser_sha256,
                 "manifest_sha256": outcome.manifest_sha256,
+                "state": "restored",
                 "reason_code": outcome.reason_code.value if outcome.reason_code else None,
+                "reinstalled_prior_sha256": outcome.reinstalled_prior_sha256,
             },
             as_json=as_json,
         )
@@ -1200,9 +1659,10 @@ def _dispatch_direct(
         return _EXIT_OK
 
     if cmd == "oracle":
+        case_id = _validate_path_id(args.case_id, "case_id")
         oracle_data = _load_json_file(Path(args.oracle_file), "oracle")
         bundle, oracle_sha = c2_store.update_case_oracle(
-            case_id=args.case_id,
+            case_id=case_id,
             oracle=oracle_data,
             cases_dir=config.cases_dir,
             cas=cas,
@@ -1255,7 +1715,7 @@ def _dispatch_direct(
 
     if cmd == "delete-expired":
         manifest = _load_json_file(Path(args.manifest_file), "delete manifest")
-        items = manifest if isinstance(manifest, list) else manifest.get("target_items", [])
+        items = _extract_delete_manifest_items(manifest)
         doc, tomb_sha = evidence_export.delete_expired_artifacts(
             operator=args.operator,
             retention_policy=args.retention_policy,
@@ -1277,8 +1737,9 @@ def _dispatch_direct(
         return _EXIT_OK
 
     if cmd == "export-evidence":
+        jid = _validate_path_id(args.job_id, "job_id")
         exp = evidence_export.export_job_evidence(
-            job_id=args.job_id,
+            job_id=jid,
             db=db,
             cas=cas,
             outbox=outbox,
@@ -1287,7 +1748,7 @@ def _dispatch_direct(
         )
         _emit(
             {
-                "job_id": args.job_id,
+                "job_id": jid,
                 "zip_path": exp.zip_path.as_posix(),
                 "manifest_sha256": exp.manifest_sha256,
                 "file_count": exp.file_count,

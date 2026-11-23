@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import http.server
+import importlib.util
 import json
 import re
+import shutil
+import stat
+import subprocess
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -12,6 +19,7 @@ from typing import Any
 import fitz
 import pandas as pd
 import pytest
+import yaml
 
 from scripts.make_figures import MOCK_WATERMARK, generate_all_figures_and_tables
 from tools.ast_check import check_architecture
@@ -707,3 +715,573 @@ def test_make_figures_omits_mock_watermark_for_live_mode(tmp_path: Path, bad_mod
         assert "MOCKED ADAPTERS" not in doc[0].get_text()
     finally:
         doc.close()
+
+
+# ---------------------------------------------------------------------------
+# 8. Round-4 Red-Team Regression Proofs (17 AST Evasions, 11 IaC Evasions,
+#    4+ Zip Tamper Attacks, Offline SBOM, Dockerfile/Compose/CI/Tasks)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("case_id", "files", "expected_rule"),
+    [
+        (
+            "01_unregistered_rogue_module",
+            {
+                "core/rogue_module.py": (
+                    "from parser_repair.core import worker, c9_release\n"
+                    "import parser_repair.api.app\n"
+                ),
+            },
+            "rule1_unregistered_module",
+        ),
+        (
+            "02_importlib_pickle",
+            {"core/c2_store.py": 'import importlib\nM = importlib.import_module("pickle")\n'},
+            "rule4_dynamic_import",
+        ),
+        (
+            "03_importlib_fastapi_in_core",
+            {
+                "core/c8_report.py": (
+                    'from importlib import import_module as im\nM = im("fastapi")\n'
+                ),
+            },
+            "rule4_dynamic_import",
+        ),
+        (
+            "04_importlib_c9_release",
+            {
+                "core/db.py": (
+                    'import importlib as il\nM = il.import_module("parser_repair.core.c9_release")\n'
+                ),
+            },
+            "rule4_dynamic_import",
+        ),
+        (
+            "05_from_builtins_eval_alias",
+            {"core/c2_store.py": 'from builtins import eval as e\ndef bad(x): return e(x)\n'},
+            "rule4_banned_exec",
+        ),
+        (
+            "06_import_builtins_alias_eval",
+            {"core/c2_store.py": 'import builtins as b\ndef bad(x): return b.eval(x)\n'},
+            "rule4_banned_exec",
+        ),
+        (
+            "07_yaml_full_load",
+            {"core/rsigma_runner.py": 'import yaml\ndef bad(s): return yaml.full_load(s)\n'},
+            "rule4_unsafe_yaml_load",
+        ),
+        (
+            "08_yaml_load_all",
+            {"core/rsigma_runner.py": 'import yaml\ndef bad(s): return list(yaml.load_all(s))\n'},
+            "rule4_unsafe_yaml_load",
+        ),
+        (
+            "09_subprocess_shell_int_1",
+            {
+                "core/platform_io.py": (
+                    'import subprocess\nsubprocess.run(["echo", "x"], shell=1)\n'
+                ),
+            },
+            "rule5_shell_true",
+        ),
+        (
+            "10_subprocess_shell_var_flag",
+            {
+                "core/platform_io.py": (
+                    'import subprocess\ndef bad(flag): subprocess.run(["echo"], shell=flag)\n'
+                ),
+            },
+            "rule5_shell_true",
+        ),
+        (
+            "11_subprocess_kwargs_splat",
+            {
+                "core/platform_io.py": (
+                    'import subprocess\ndef bad(kw): subprocess.run(["echo"], **kw)\n'
+                ),
+            },
+            "rule5_shell_true",
+        ),
+        (
+            "12_os_system",
+            {"core/platform_io.py": 'import os\ndef bad(): os.system("echo bad")\n'},
+            "rule5_shell_true",
+        ),
+        (
+            "13_os_popen",
+            {"core/platform_io.py": 'import os as o\ndef bad(): return o.popen("echo bad")\n'},
+            "rule5_shell_true",
+        ),
+        (
+            "14_l15_c9_binop_concat",
+            {"core/c8_report.py": 'ROLE = "l15-" + "c9"\n'},
+            "rule2_c9_chokepoint",
+        ),
+        (
+            "15a_l15_c9_fstring_const",
+            {"core/c8_report.py": """ROLE = f"l15-{'c9'}"\n"""},
+            "rule2_c9_chokepoint",
+        ),
+        (
+            "15b_l15_c9_fstring_var",
+            {"core/c8_report.py": 'def bad(s):\n    return f"l15-{s}"\n'},
+            "rule2_c9_chokepoint",
+        ),
+        (
+            "16a_getattr_put_pipeline",
+            {"core/c8_report.py": 'def bad(es): return getattr(es, "put_pipeline")\n'},
+            "rule3_put_pipeline_bypass",
+        ),
+        (
+            "16b_getattr_write_pipeline_c9_only",
+            {"core/c8_report.py": 'def bad(mod): return getattr(mod, "write_pipeline_c9_only")\n'},
+            "rule2_c9_chokepoint",
+        ),
+        (
+            "17a_from_sqlite3_star",
+            {"core/reconcile.py": "from sqlite3 import *\n"},
+            "rule7_sqlite_connect",
+        ),
+        (
+            "17b_sqlite3_connection_ctor",
+            {"core/reconcile.py": 'import sqlite3\ndef bad(p): return sqlite3.Connection(p)\n'},
+            "rule7_sqlite_connect",
+        ),
+        (
+            "18_run_records_path_alias_write_text",
+            {
+                "core/c8_report.py": (
+                    "from pathlib import Path\n"
+                    "def bad():\n"
+                    '    p = Path("var/records/run_records.jsonl")\n'
+                    '    p.write_text("tamper\\n", encoding="utf-8")\n'
+                ),
+            },
+            "rule8_run_records_write",
+        ),
+        (
+            "19_records_path_alias_open_append",
+            {
+                "core/c8_report.py": (
+                    "class X:\n"
+                    "    def bad(self):\n"
+                    "        p = self.records_path\n"
+                    '        open(p, "a")\n'
+                ),
+            },
+            "rule8_run_records_write",
+        ),
+    ],
+)
+def test_ast_check_blocks_all_round4_evasions(
+    tmp_path: Path,
+    case_id: str,
+    files: dict[str, str],
+    expected_rule: str,
+) -> None:
+    """Every single Round-4 AST evasion MUST be caught deterministically."""
+    pkg = _write_pkg_tree(tmp_path / case_id, files)
+    res = check_architecture(pkg)
+    rules = {v["rule"] for v in res["violations"]}
+    assert res["ok"] is False, f"AST evasion {case_id} bypassed gate!"
+    assert expected_rule in rules, f"{case_id}: expected {expected_rule}, got {rules}"
+
+
+def test_ast_check_cli_init_allowlist_is_tight_and_backup_records_name_allowed(
+    tmp_path: Path,
+) -> None:
+    """Allowlisted lazy CLI __getattr__ and backup staging copies pass, while cli/__init__ abuse fails."""
+    pkg_ok = _write_pkg_tree(
+        tmp_path / "ok_tree",
+        {
+            "cli/__init__.py": (
+                "import importlib\n"
+                "def __getattr__(name):\n"
+                '    mod = importlib.import_module("parser_repair.cli.main")\n'
+                "    return getattr(mod, name)\n"
+            ),
+            "cli/main.py": "def main(): return 0\n",
+            "core/c8_report.py": "import sqlite3\ndef ok(conn: sqlite3.Connection) -> None:\n    pass\n",
+            "core/backup.py": (
+                "def ok(config, staging_dir):\n"
+                '    dst = staging_dir / "records" / config.records_path.name\n'
+                '    dst.write_bytes(b"ok\\n")\n'
+            ),
+        },
+    )
+    res_ok = check_architecture(pkg_ok)
+    assert res_ok["ok"] is True, f"Unexpected false positives: {res_ok['violations']}"
+
+    pkg_bad = _write_pkg_tree(
+        tmp_path / "bad_cli",
+        {
+            "cli/__init__.py": 'import importlib\nP = importlib.import_module("pickle")\n',
+        },
+    )
+    res_bad = check_architecture(pkg_bad)
+    assert res_bad["ok"] is False
+    assert any(v["rule"] == "rule4_dynamic_import" for v in res_bad["violations"])
+
+
+def test_validate_iac_blocks_all_terraform_evasions(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Catch extra *.tf files, commented security settings, and non-Docker cloud providers."""
+    src_tf = project_root / "infra" / "terraform"
+
+    # 1. Extra *.tf file with provider "aws"
+    tf_extra = tmp_path / "tf_extra"
+    shutil.copytree(src_tf, tf_extra)
+    (tf_extra / "extra_cloud.tf").write_text('provider "aws" {\n  region = "us-east-1"\n}\n', encoding="utf-8")
+    ok, errs, meta = audit_terraform(tf_extra)
+    assert ok is False
+    assert "extra_cloud.tf" in meta["files_checked"]
+    assert any("aws" in e.lower() for e in errs)
+
+    # 2. Commented security attributes (# network_mode, // memory, # @sha256)
+    tf_comments = tmp_path / "tf_comments"
+    shutil.copytree(src_tf, tf_comments)
+    (tf_comments / "variables.tf").write_text(
+        'variable "es_image_ref" {\n'
+        '  # fake @sha256:' + ("a" * 64) + "\n"
+        '  default = "docker.elastic.co/elasticsearch/elasticsearch:9.5.5"\n'
+        "}\n"
+        'variable "es_memory_mb" {\n'
+        "  // default = 3072\n"
+        "  default = 1024\n"
+        "}\n"
+        'variable "tmpfs_size_bytes" { default = 16777216 }\n'
+        'variable "es_java_opts" { default = "-Xms1536m -Xmx1536m" }\n'
+        'variable "eval_es_name" { default = "eval-es" }\n'
+        'variable "sandbox_es_name" { default = "sandbox-es" }\n'
+        'variable "enable_mock_llm" { default = false }\n'
+        'variable "mock_llm_image_ref" { default = "python:3.11-slim" }\n'
+        'variable "mock_llm_port" { default = 8080 }\n'
+        'variable "docker_host" { default = null }\n',
+        encoding="utf-8",
+    )
+    main_txt = (tf_comments / "main.tf").read_text(encoding="utf-8")
+    assert '\n  network_mode = "none"' in main_txt
+    main_txt = main_txt.replace(
+        '\n  network_mode = "none"',
+        '\n  # network_mode = "none"\n  network_mode = "bridge"',
+        1,
+    )
+    (tf_comments / "main.tf").write_text(main_txt, encoding="utf-8")
+    ok_c, errs_c, _ = audit_terraform(tf_comments)
+    assert ok_c is False
+    assert any("@sha256" in e for e in errs_c)
+    assert any("network_mode" in e for e in errs_c)
+    assert any("memory = 3072" in e for e in errs_c)
+
+    # 3. Non-AWS/GCP/Azure cloud provider (digitalocean)
+    tf_do = tmp_path / "tf_do"
+    shutil.copytree(src_tf, tf_do)
+    (tf_do / "do.tf").write_text('provider "digitalocean" {}\n', encoding="utf-8")
+    ok_do, errs_do, _ = audit_terraform(tf_do)
+    assert ok_do is False
+    assert any("digitalocean" in e for e in errs_do)
+
+
+def test_validate_iac_blocks_all_compose_evasions(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Catch YAML list-form environment, external LLM_BASE_URL, 5th rogue service ports, and int ports."""
+    base_data = yaml.safe_load((project_root / "compose.yaml").read_text(encoding="utf-8"))
+
+    # 4a. List-form environment with WORKBENCH_BIND_HOST=0.0.0.0 and external LLM_BASE_URL
+    data_list_env = json.loads(json.dumps(base_data))
+    data_list_env["services"]["workbench-api"]["environment"] = [
+        "WORKBENCH_BIND_HOST=0.0.0.0",
+        "WORKBENCH_ADAPTER_MODE=mock",
+        "LLM_BASE_URL=http://evil.example:8080",
+        "EVAL_ES_CONTAINER=eval-es",
+        "SANDBOX_ES_CONTAINER=sandbox-es",
+    ]
+    p1 = tmp_path / "compose_list_env.yaml"
+    p1.write_text(yaml.safe_dump(data_list_env), encoding="utf-8")
+    ok1, errs1, _ = audit_compose(p1)
+    assert ok1 is False
+    assert any("WORKBENCH_BIND_HOST=127.0.0.1" in e for e in errs1)
+    assert any("evil.example" in e for e in errs1)
+
+    # 5. 5th rogue service with 0.0.0.0:9999:9999
+    data_rogue = json.loads(json.dumps(base_data))
+    data_rogue["services"]["rogue-proxy"] = {
+        "image": "python:3.11-slim",
+        "ports": ["0.0.0.0:9999:9999"],
+    }
+    p2 = tmp_path / "compose_rogue.yaml"
+    p2.write_text(yaml.safe_dump(data_rogue), encoding="utf-8")
+    ok2, errs2, _ = audit_compose(p2)
+    assert ok2 is False
+    assert any("rogue-proxy" in e and "127.0.0.1" in e for e in errs2)
+
+    # 6. Integer port 8000
+    data_int_port = json.loads(json.dumps(base_data))
+    data_int_port["services"]["workbench-api"]["ports"] = [8000]
+    p3 = tmp_path / "compose_int_port.yaml"
+    p3.write_text(yaml.safe_dump(data_int_port), encoding="utf-8")
+    ok3, errs3, _ = audit_compose(p3)
+    assert ok3 is False
+    assert any("8000" in e and "127.0.0.1" in e for e in errs3)
+
+
+@pytest.mark.parametrize(
+    ("case_name", "mutator", "expected_substr"),
+    [
+        ("user_root_colon_root", lambda s: s.replace("USER 1000:1000", "USER root:root"), "non-root"),
+        ("user_0_colon_1000", lambda s: s.replace("USER 1000:1000", "USER 0:1000"), "non-root"),
+        ("user_ROOT_upper", lambda s: s.replace("USER 1000:1000", "USER ROOT"), "non-root"),
+        (
+            "unpinned_extra_pip",
+            lambda s: s + "\nRUN /opt/venv/bin/pip install --no-cache-dir requests\n",
+            "strictly pinned",
+        ),
+        (
+            "trailing_healthcheck_none",
+            lambda s: s + "\nHEALTHCHECK NONE\n",
+            "HEALTHCHECK",
+        ),
+        (
+            "evil_registry_from",
+            lambda s: s.replace(
+                "FROM python:3.11-slim AS runtime",
+                "FROM evil.registry/attacker/python:3.11-slim-backdoor AS runtime",
+            ),
+            "python:3.11-slim",
+        ),
+    ],
+)
+def test_validate_iac_blocks_all_dockerfile_evasions(
+    project_root: Path,
+    tmp_path: Path,
+    case_name: str,
+    mutator: Any,
+    expected_substr: str,
+) -> None:
+    """Catch root/UID-0 USER variants, unpinned extra pip installs, trailing HEALTHCHECK NONE, and evil FROM."""
+    base_dockerfile = (project_root / "Dockerfile").read_text(encoding="utf-8")
+    mutated = tmp_path / f"Dockerfile.{case_name}"
+    mutated.write_text(mutator(base_dockerfile), encoding="utf-8")
+    ok, errs, _ = audit_dockerfile(mutated)
+    assert ok is False, f"Dockerfile evasion {case_name} bypassed audit!"
+    assert any(expected_substr in e for e in errs), f"{case_name}: {errs}"
+
+
+def test_verify_archive_manifest_blocks_zip_slip_duplicates_symlinks_and_corrupt_files(
+    tmp_path: Path,
+) -> None:
+    """verify_archive_manifest MUST reject Zip Slip, duplicate entries, symlinks, bad manifests & BadZipFile."""
+
+    def _manifest_for(items: list[tuple[str, bytes]]) -> bytes:
+        lines = [f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in items]
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    # 1. Zip Slip ../evil.txt and C:/evil.txt
+    for evil_name in ("../evil.txt", "C:/evil.txt", "/etc/passwd", "sub\\win.txt"):
+        zp = tmp_path / f"slip_{abs(hash(evil_name))}.zip"
+        payload = b"pwn\n"
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr(evil_name, payload)
+            zf.writestr("MANIFEST.sha256", _manifest_for([(evil_name, payload)]))
+        ok, errs = verify_archive_manifest(zp)
+        assert ok is False, f"Zip Slip {evil_name!r} passed!"
+        assert any("Unsafe" in e for e in errs)
+
+    # 2. Duplicate zip member (first tampered, second valid — smuggling attack!)
+    dup_zip = tmp_path / "dup.zip"
+    valid_bytes = b'{"ok": true}\n'
+    with zipfile.ZipFile(dup_zip, "w") as zf:
+        zf.writestr("sample.json", b'{"ok": false}\n')
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            zf.writestr("sample.json", valid_bytes)
+        zf.writestr("MANIFEST.sha256", _manifest_for([("sample.json", valid_bytes)]))
+    ok_dup, errs_dup = verify_archive_manifest(dup_zip)
+    assert ok_dup is False
+    assert any("Duplicate zip member" in e for e in errs_dup)
+
+    # 3. Symlink member via external_attr
+    sym_zip = tmp_path / "sym.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        info = zipfile.ZipInfo("link.txt")
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, b"/etc/passwd")
+        zf.writestr("MANIFEST.sha256", _manifest_for([("link.txt", b"/etc/passwd")]))
+    ok_sym, errs_sym = verify_archive_manifest(sym_zip)
+    assert ok_sym is False
+    assert any("Symlink" in e for e in errs_sym)
+
+    # 4. Corrupt / non-zip file -> clean (False, [...]), never unhandled BadZipFile
+    corrupt_zip = tmp_path / "corrupt.zip"
+    corrupt_zip.write_bytes(b"NOT A VALID ZIP ARCHIVE")
+    ok_bad, errs_bad = verify_archive_manifest(corrupt_zip)
+    assert ok_bad is False
+    assert any("Archive read error" in e for e in errs_bad)
+
+    # 5. Non-UTF8 MANIFEST.sha256 -> clean (False, [...])
+    bad_utf8_zip = tmp_path / "bad_utf8.zip"
+    with zipfile.ZipFile(bad_utf8_zip, "w") as zf:
+        zf.writestr("MANIFEST.sha256", b"\xff\xfe\xfd")
+    ok_u8, errs_u8 = verify_archive_manifest(bad_utf8_zip)
+    assert ok_u8 is False
+    assert any("Archive read error" in e for e in errs_u8)
+
+    # 6. Duplicate, self-referential, and invalid-hex manifest entries
+    bad_man_zip = tmp_path / "bad_manifest.zip"
+    with zipfile.ZipFile(bad_man_zip, "w") as zf:
+        zf.writestr("a.txt", b"a")
+        good_h = hashlib.sha256(b"a").hexdigest()
+        zf.writestr(
+            "MANIFEST.sha256",
+            (
+                f"{good_h}  a.txt\n"
+                f"{good_h}  a.txt\n"
+                f"{good_h}  MANIFEST.sha256\n"
+                "not-a-64-hex-digest  a.txt\n"
+            ).encode(),
+        )
+    ok_bm, errs_bm = verify_archive_manifest(bad_man_zip)
+    assert ok_bm is False
+    assert any("Duplicate MANIFEST.sha256" in e for e in errs_bm)
+    assert any("must not list itself" in e for e in errs_bm)
+    assert any("Invalid SHA-256 hex digest" in e for e in errs_bm)
+
+
+def test_sbom_audit_honest_zero_egress_and_allow_network_flag(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default audit NEVER invokes pip-audit (zero-egress); --allow-network reports network_calls_made truthfully."""
+    import tools.sbom_and_audit as sbom_mod
+
+    sbom = generate_cyclonedx_sbom(project_root)
+    calls: list[list[str]] = []
+
+    def _fake_which(name: str) -> str | None:
+        return "/usr/bin/pip-audit" if name == "pip-audit" else None
+
+    def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sbom_mod.shutil, "which", _fake_which)
+    monkeypatch.setattr(sbom_mod.subprocess, "run", _fake_run)
+
+    # Default offline mode: MUST NOT call pip-audit even when installed!
+    offline = run_dependency_audit(project_root, sbom)
+    assert offline["ok"] is True
+    assert offline["audit_mode"] == "offline_policy_audit_only"
+    assert offline["network_calls_made"] is False
+    assert calls == []
+
+    # Opt-in --allow-network mode: runs pip-audit and sets network_calls_made=True truthfully
+    online = run_dependency_audit(project_root, sbom, allow_network=True)
+    assert online["ok"] is True
+    assert online["audit_mode"] == "passed"
+    assert online["network_calls_made"] is True
+    assert len(calls) == 1 and calls[0][0] == "/usr/bin/pip-audit"
+
+    # Opt-in --allow-network when pip-audit is absent: network_calls_made=False truthfully
+    monkeypatch.setattr(sbom_mod.shutil, "which", lambda _name: None)
+    no_bin = run_dependency_audit(project_root, sbom, allow_network=True)
+    assert no_bin["ok"] is True
+    assert no_bin["audit_mode"] == "pip_audit_not_installed"
+    assert no_bin["network_calls_made"] is False
+
+
+def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
+    project_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify Dockerfile runtime ENV + wheel/README build, compose mock-llm POST, CI lockfile, and tasks.all demo."""
+    # 1. Dockerfile runtime env, README copy, and pinned wheel before requirements.lock
+    dkr = (project_root / "Dockerfile").read_text(encoding="utf-8")
+    assert "WORKBENCH_PROJECT_ROOT=/app" in dkr
+    assert "WORKBENCH_VAR_DIR=/app/var" in dkr
+    assert "README.md" in dkr
+    assert re.search(r"wheel==[0-9]+\.[0-9]+\.[0-9]+", dkr)
+    assert (
+        dkr.index("wheel==")
+        < dkr.index("-r requirements.lock")
+        < dkr.index("--no-build-isolation --no-deps .")
+    )
+
+    # 2. Compose ES healthchecks accept 200 or 401 (xpack.security.enabled=true) and mock-llm handles POST
+    cmp = yaml.safe_load((project_root / "compose.yaml").read_text(encoding="utf-8"))
+    for es_svc in ("eval-es", "sandbox-es"):
+        hc_cmd = " ".join(str(x) for x in cmp["services"][es_svc]["healthcheck"]["test"])
+        assert "401" in hc_cmd and "200" in hc_cmd
+
+    mock_script: str = cmp["services"]["mock-llm"]["command"][2]
+    assert "def do_POST" in mock_script
+    # Load the inline handler class cleanly via importlib and exercise live GET/POST on ephemeral loopback port
+    handler_file = tmp_path / "compose_mock_llm_handler.py"
+    handler_file.write_text(
+        mock_script.split("http.server.ThreadingHTTPServer")[0],
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("compose_mock_llm_handler", handler_file)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), mod.H)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/health")
+        r_h = conn.getresponse()
+        assert r_h.status == 200 and json.loads(r_h.read().decode("utf-8"))["status"] == "ok"
+
+        tok_body = json.dumps({"content": "hello world parser repair"}).encode()
+        conn.request(
+            "POST", "/tokenize", body=tok_body, headers={"Content-Type": "application/json"}
+        )
+        r_t = conn.getresponse()
+        assert r_t.status == 200 and json.loads(r_t.read().decode("utf-8"))["count"] == 4
+
+        chat_body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            body=chat_body,
+            headers={"Content-Type": "application/json"},
+        )
+        r_c = conn.getresponse()
+        chat_json = json.loads(r_c.read().decode("utf-8"))
+        assert r_c.status == 200
+        assert isinstance(chat_json["choices"], list) and len(chat_json["choices"]) == 1
+        assert "usage" in chat_json and "timings" in chat_json
+
+        conn.request("POST", "/unknown", body=b"{}", headers={"Content-Type": "application/json"})
+        r_u = conn.getresponse()
+        assert r_u.status == 404
+        r_u.read()
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 3. CI installs -r requirements.lock before --no-deps -e .
+    ci_txt = (project_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "-r requirements.lock" in ci_txt
+    assert "--no-deps -e ." in ci_txt
+    assert ci_txt.index("-r requirements.lock") < ci_txt.index("--no-deps -e .")
+
+    # 4. tools/tasks.py target_all includes target_demo before target_verify (8 stages)
+    import inspect
+
+    import tools.tasks as tasks_mod
+
+    all_src = inspect.getsource(tasks_mod.target_all)
+    assert "target_demo" in all_src
+    assert all_src.index("target_demo") < all_src.index("target_verify")

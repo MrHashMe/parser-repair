@@ -35,7 +35,13 @@ def clear_commit_sha_cache() -> None:
 
 
 def _default_project_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "docs" / "specs").is_dir():
+        return candidate
+    cwd_candidate = Path.cwd().resolve()
+    if (cwd_candidate / "docs" / "specs").is_dir():
+        return cwd_candidate
+    return candidate
 
 
 def _validate_loopback_url(
@@ -208,7 +214,11 @@ class WorkbenchConfig:
         var_dir: Path | None = None,
     ) -> WorkbenchConfig:
         """Build a validated WorkbenchConfig from process environment variables."""
-        root = _default_project_root() if project_root is None else Path(project_root)
+        if project_root is not None:
+            root = Path(project_root)
+        else:
+            raw_project_root = os.getenv("WORKBENCH_PROJECT_ROOT", "").strip()
+            root = Path(raw_project_root).resolve() if raw_project_root else _default_project_root()
         if var_dir is not None:
             resolved_var = Path(var_dir)
         else:

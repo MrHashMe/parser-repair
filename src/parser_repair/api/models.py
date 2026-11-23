@@ -65,6 +65,9 @@ class ScanRequest(BaseModel):
     events: list[dict[str, Any]]
     oracle: dict[str, Any] | None = None
     base_pipeline_override: dict[str, Any] | None = None
+    old_events: list[dict[str, Any]] | None = None
+    index_mapping: dict[str, Any] | None = None
+    sigma_rules_path: str | None = None
 
 
 class ScanResponse(BaseModel):

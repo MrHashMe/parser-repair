@@ -23,11 +23,13 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: "requirements.lock"
 
       - name: Install package and verification dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[api,viz,dev]"
+          python -m pip install "pip==24.3.1" "wheel==0.45.1"
+          pip install -r requirements.lock
+          pip install --no-build-isolation --no-deps -e .
 
       - name: Static lint, strict typing, ADR-020 AST gate, spec parity & mutation kill (>=85%)
         run: python tools/tasks.py check-arch

@@ -109,13 +109,22 @@ def _parse_manifest(text: str) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def verify_directory(root: Path) -> tuple[bool, list[str]]:
-    root_resolved = root.resolve()
+    if not root.is_dir():
+        return (False, [f"Directory not found: {root}"])
+    try:
+        root_resolved = root.resolve()
+    except OSError as exc:
+        return (False, [f"Directory resolve error: {exc}"])
     manifest_path = root / "MANIFEST.sha256"
     if _is_link_or_junction(manifest_path):
         return (False, ["MANIFEST.sha256 must not be a symlink"])
     if not manifest_path.is_file():
         return (False, ["Missing MANIFEST.sha256"])
-    entries, errors = _parse_manifest(manifest_path.read_text(encoding="utf-8"))
+    try:
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return (False, [f"Manifest read error: {exc}"])
+    entries, errors = _parse_manifest(manifest_text)
     listed: set[str] = set()
     for rel, expected in entries:
         if not _is_safe_relpath(rel):
@@ -144,7 +153,11 @@ def verify_directory(root: Path) -> tuple[bool, list[str]]:
         if not target.is_file():
             errors.append(f"Missing file: {rel}")
             continue
-        actual = hashlib.sha256(target.read_bytes()).hexdigest()
+        try:
+            actual = hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError as exc:
+            errors.append(f"Read error for {rel}: {exc}")
+            continue
         if actual != expected:
             errors.append(f"SHA-256 mismatch: {rel}")
     for entry_path in sorted(root.rglob("*")):

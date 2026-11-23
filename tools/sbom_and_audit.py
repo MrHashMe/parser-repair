@@ -320,8 +320,17 @@ def _parse_requirements_lock(lock_path: Path) -> dict[str, str]:
     return pins
 
 
-def run_dependency_audit(project_root: Path, sbom: dict[str, Any]) -> dict[str, Any]:
-    """Perform offline dependency, pin-alignment, and banned-package security audit."""
+def run_dependency_audit(
+    project_root: Path,
+    sbom: dict[str, Any],
+    *,
+    allow_network: bool = False,
+) -> dict[str, Any]:
+    """Perform offline dependency, pin-alignment, and banned-package security audit.
+
+    Zero-egress by default: `pip-audit --local` is ONLY invoked when `allow_network=True`,
+    and `network_calls_made` truthfully reflects whether online `pip-audit` actually executed.
+    """
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -375,28 +384,37 @@ def run_dependency_audit(project_root: Path, sbom: dict[str, Any]) -> dict[str, 
                 f"locked {locked_ver}, installed {actual_ver}"
             )
 
-    # Optional pip-audit invocation if present
+    # Optional online pip-audit invocation gated strictly behind explicit --allow-network opt-in
     pip_audit_status = "offline_policy_audit_only"
-    pip_audit_bin = shutil.which("pip-audit")
-    if pip_audit_bin is not None:
-        try:
-            proc = subprocess.run(
-                [pip_audit_bin, "--local", "--format", "json"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=30,
-                check=False,
-            )
-            pip_audit_status = "passed" if proc.returncode == 0 else "findings_or_offline"
-        except (OSError, subprocess.SubprocessError):
-            pip_audit_status = "offline_policy_audit_only"
+    network_calls_made = False
+    if allow_network:
+        pip_audit_bin = shutil.which("pip-audit")
+        if pip_audit_bin is not None:
+            try:
+                proc = subprocess.run(
+                    [pip_audit_bin, "--local", "--format", "json"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                network_calls_made = True
+                pip_audit_status = "passed" if proc.returncode == 0 else "findings_or_offline"
+            except subprocess.TimeoutExpired:
+                network_calls_made = True
+                pip_audit_status = "findings_or_offline"
+            except (OSError, subprocess.SubprocessError):
+                network_calls_made = False
+                pip_audit_status = "offline_policy_audit_only"
+        else:
+            pip_audit_status = "pip_audit_not_installed"
 
     return {
         "ok": len(errors) == 0,
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "audit_mode": pip_audit_status,
-        "network_calls_made": False,
+        "network_calls_made": network_calls_made,
         "sbom_scope": "transitive_closure",
         "total_sbom_components": len(sbom.get("components", [])),
         "declared_project_dependencies": sorted(declared_pkgs),
@@ -408,7 +426,9 @@ def run_dependency_audit(project_root: Path, sbom: dict[str, Any]) -> dict[str, 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate CycloneDX 1.5 SBOM and offline dependency audit.")
+    parser = argparse.ArgumentParser(
+        description="Generate CycloneDX 1.5 SBOM and offline dependency audit."
+    )
     parser.add_argument(
         "--root",
         type=Path,
@@ -427,6 +447,12 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("artifacts/dep_audit.json"),
         help="Output path for dependency audit JSON.",
     )
+    parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        default=False,
+        help="Opt in to online `pip-audit --local` vulnerability lookup (default: zero-egress offline).",
+    )
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -434,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     audit_path = args.audit if args.audit.is_absolute() else (root / args.audit)
 
     sbom = generate_cyclonedx_sbom(root)
-    audit = run_dependency_audit(root, sbom)
+    audit = run_dependency_audit(root, sbom, allow_network=args.allow_network)
 
     sbom_path.parent.mkdir(parents=True, exist_ok=True)
     audit_path.parent.mkdir(parents=True, exist_ok=True)

@@ -8,6 +8,7 @@ files on `0700` tmpfs `/run/cm4` — zero secrets ever appear in process argv.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -20,8 +21,9 @@ _ROLE_READ = "l15-read"
 _ROLE_G5_SIM = "l15-g5-sim"
 _ROLE_C9 = "l15-c9"
 _VALID_ROLES = frozenset({_ROLE_READ, _ROLE_G5_SIM, _ROLE_C9})
-_PIPELINE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
-_INDEX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+_CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+_PIPELINE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}\Z")
+_INDEX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}\Z")
 
 
 class DockerESAdapter:
@@ -36,12 +38,22 @@ class DockerESAdapter:
         curl_config_dir: str = "/run/cm4",
         ca_cert_path: str | None = None,
     ) -> None:
+        for label, cname in (
+            ("eval_container", eval_container),
+            ("sandbox_container", sandbox_container),
+        ):
+            if not isinstance(cname, str) or _CONTAINER_NAME_RE.fullmatch(cname) is None:
+                raise ValueError(f"Invalid Docker container name for {label}: {cname!r}")
+        parsed_timeout = float(timeout_s)
+        if not math.isfinite(parsed_timeout) or parsed_timeout <= 0.0:
+            raise ValueError(f"DockerESAdapter timeout_s must be finite and > 0: {timeout_s!r}")
+
         self.meta: AdapterMeta = AdapterMeta(mode="live", is_mock=False, label="docker-es")
         self._containers: dict[str, str] = {
             "eval-es": eval_container,
             "sandbox-es": sandbox_container,
         }
-        self._timeout_s = float(timeout_s)
+        self._timeout_s = parsed_timeout
         self._curl_config_dir = curl_config_dir.rstrip("/")
         self._ca_cert_path: str | None = (
             ca_cert_path.strip() if isinstance(ca_cert_path, str) and ca_cert_path.strip() else None
@@ -75,6 +87,7 @@ class DockerESAdapter:
         container = self._containers[node]
         curlrc = f"{self._curl_config_dir}/{role}.curlrc"
         tls_args = ["--cacert", self._ca_cert_path] if self._ca_cert_path else ["-k"]
+        max_time_s = str(max(1, int(self._timeout_s)))
         cmd = [
             docker_bin,
             "exec",
@@ -82,6 +95,11 @@ class DockerESAdapter:
             container,
             "curl",
             "-sS",
+            "--noproxy",
+            "*",
+            "--globoff",
+            "--max-time",
+            max_time_s,
             *tls_args,
             "-K",
             curlrc,
@@ -161,19 +179,31 @@ class DockerESAdapter:
                 f"ES returned HTTP {http_status} on {node}",
                 http_status=503,
             )
+        if not (200 <= http_status < 300):
+            raise WorkbenchError(
+                ReasonCode.ES_ERROR,
+                f"ES returned HTTP {http_status} on {node}",
+                http_status=503,
+                context={"node": node, "http_status": http_status},
+            )
 
         parsed: dict[str, Any] = {}
         if body_text.strip():
             try:
                 loaded = json.loads(body_text)
-                if isinstance(loaded, dict):
-                    parsed = loaded
             except json.JSONDecodeError as exc:
                 raise WorkbenchError(
                     ReasonCode.ES_ERROR,
                     f"ES returned non-JSON body on {node}",
                     http_status=503,
                 ) from exc
+            if not isinstance(loaded, dict):
+                raise WorkbenchError(
+                    ReasonCode.ES_ERROR,
+                    f"ES returned non-object JSON body on {node}",
+                    http_status=503,
+                )
+            parsed = loaded
         return http_status, parsed
 
     def health(self, node: Literal["eval-es", "sandbox-es"]) -> bool:
@@ -192,6 +222,13 @@ class DockerESAdapter:
         *,
         verbose: bool = False,
     ) -> dict[str, Any]:
+        if role not in (_ROLE_READ, _ROLE_G5_SIM):
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                f"ES 403 Forbidden: role {role} cannot simulate pipeline on {node}",
+                http_status=403,
+                context={"node": node, "role": role},
+            )
         query = "?verbose=true" if verbose else ""
         _, body = self._exec_curl(
             node,
@@ -250,7 +287,14 @@ class DockerESAdapter:
                 http_status=400,
             )
         _, body = self._exec_curl(node, role, "GET", f"/{index}/_count")
-        return int(body.get("count", 0))
+        raw_count = body.get("count")
+        if isinstance(raw_count, bool) or not isinstance(raw_count, int) or raw_count < 0:
+            raise WorkbenchError(
+                ReasonCode.ES_ERROR,
+                f"ES _count response missing valid non-negative integer count on {node}",
+                http_status=503,
+            )
+        return raw_count
 
     def get_pipeline(
         self,
