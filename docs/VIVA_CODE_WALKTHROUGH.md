@@ -1,7 +1,7 @@
 # M6 Oral Viva Code Walkthrough & Defense Cheat-Sheet (`parser-repair`)
 
-> **Pinned Commit:** `HEAD` = `3592a94` (`MAAI-7102-002` — AI-Assisted Security-Log Parser Repair Workbench)  
-> **Scope & Honesty Framing:** Every file path, symbol name, and line anchor below was verified directly against `HEAD` (`3592a94`). Tier-1 local Windows 11 executions are explicitly labeled **`[MOCKED]`** (`adapter_is_mock=True`, `rsigma_is_mock=True`); live Apple Silicon (`MacBook Pro M5 Max, 64 GB, arm64`) benchmarks (`T2`, `T1-Mac`, `T4`, `T9`) remain **`[PENDING MAC EXECUTION]`** with zero fabricated metrics.
+> **Pinned Commit:** `HEAD` = `b4b6a3b` (`MAAI-7102-002` — AI-Assisted Security-Log Parser Repair Workbench, `40` modules, `564` tests, `90.10%` cov, `50/50` true mutation kills)  
+> **Scope & Honesty Framing:** Every file path, symbol name, and line anchor below was verified directly against `HEAD` (`b4b6a3b`). Tier-1 local Windows 11 sandbox runs are explicitly labeled **`[MOCKED]`** (`adapter_is_mock=True`, `rsigma_is_mock=True`); Tier-2A local live-GPU runs on **`NVIDIA GeForce RTX 5090 (32 GB VRAM)`** (`qwen2.5-coder-7b-instruct Q4_K_M`, `llm_is_mock=False`, `es_is_mock=True`, `rsigma_is_mock=True`, clean tree `a7ca2ba`) are **VERIFIED ON DISK** (Subsystem 8); target-host Apple Silicon (`MacBook Pro M5 Max, 64 GB, arm64`) benchmarks (`Qwen3.8-27B`/`gpt-oss-20b` `T2`, `T1-Mac`, `T4`, `T9`) remain strictly **`[PENDING MAC EXECUTION]`** with zero fabricated metrics.
 
 ---
 
@@ -16,6 +16,7 @@
 | **5** | C9 Release Authority & C8 Review Barrier | `src/parser_repair/core/es_access.py`, `src/parser_repair/core/c9_release.py`, `src/parser_repair/core/c8_report.py` | Sole `l15-c9` chokepoint, canonical `PUT -> GET` parity, `T12b` resolve-before-reinstall, TX-2 revocation abort, multi-stream `ack_alarms`, CAS pre-load, `T11` rationale stripping & `M014` stale-voided receipt guard |
 | **6** | Pure ASGI API Security & Control Plane | `src/parser_repair/api/app.py`, `src/parser_repair/core/control_plane.py`, `src/parser_repair/core/worker.py` | Pre-body constant-time byte Bearer auth, streaming `1 MiB` `413` cap, loopback `Host` jail, disconnect-safe `_replay_receive`, `lifespan` `startup_check()`, `configs_dir` Sigma jail, async `202` `re-attempt`, `api_token_ok` |
 | **7** | Statistical Evaluator, Live Docker ES & `rsigma` | `src/parser_repair/core/evaluator.py`, `src/parser_repair/adapters/es_docker.py`, `src/parser_repair/core/rsigma_runner.py` | Strict `ADR-033` `n >= 30` + check-set veto, exact McNemar & cluster sign-test, 10k bootstrap across all 4 arms, `mde_80_reachable`, ES 9.x `pipeline_substitutions` & fail-closed TLS, `rsigma 0.23.0` nested NDJSON, 3-tier honesty defense |
+| **8** | **Live-GPU Hardware Defense Card (`RTX 5090`)** | `src/parser_repair/adapters/llm_http.py`, `scripts/run_t2_live_gpu.py`, `artifacts/*_live_gpu*`, `artifacts/nfr11_bundle_gate.json` | 2 real-wire LM Studio/GBNF fixes (`normalize_gbnf_schema()`, HTTP-200 error fallback), `T2` 5-step sweep (`TTFT <= 1.24 s`), `NFR-11` 96-call gate veto (`81.25%` -> `gate_pass: false`), `n=32` `ADR-033 Negative` (`21.9%` vs `B1 v1 50.0%`, `0` escapes) |
 
 ### Architectural Layer & Lock Ordering Mental Model (30-Second Blackboard Sketch)
 
@@ -304,7 +305,7 @@ pytest tests/adversarial/test_rt1_security_fuzz.py::test_rt1_06_07_09_13_14_api_
 | Tier | Execution Stack & Labeling | What It Proves Rigorously | What It Does **NOT** Claim (Explicit Boundary) |
 |---|---|---|---|
 | **Tier-1: Local Windows 11 Sandbox (Verified Now)** | `adapter_mode="mock"`, `rsigma_mode="mock"` (`es_mock.py`, `llm_mock.py`, 15-rule Python Sigma engine); stamped `adapter_is_mock=True` / `rsigma_is_mock=True` in `RunRecord v1`, `runs.csv`, `C8` `[MOCKED]` banner, `/health`, and charts | End-to-end control-plane correctness, SQLite WAL + 23 triggers, CAS immutability, `T7`/`T12b` crash & recovery, C5/C6 ReDoS & security fuzzing, zero held-out leakage, and `ADR-033` statistical pipeline mechanics (`verdict="Inconclusive"`, `below_min_cases_n30` on the 16-case Tier-1 smoke corpus) | Does **not** measure real LLM semantic repair capability, real `Qwen3.8-27B` / `gpt-oss-20b` token throughput (`TTFT`/`ITL`), or real ES 9.x / `rsigma` runtime latency |
-| **Tier-2A: Optional Live-GPU Host (`RTX 5090` / CUDA + Docker ES 9.x + live `rsigma`)** | `WORKBENCH_ADAPTER_MODE=live`, `DockerESAdapter` (CA-verified TLS), `HttpLLMAdapter` -> local `llama-server` on CUDA, live `rsigma 0.23.0` binary (`adapter_is_mock=False`, `rsigma_is_mock=False`) | Real open-weight LLM repair accuracy vs. `B1 v1` on `n >= 30` cases, live Elasticsearch 9.5.x `pipeline_substitutions` G5 parity, live `rsigma 0.23.0` NDJSON parity, and live CUDA `TTFT`/`ITL` telemetry | CUDA/x86_64 GPU latencies and Windows/Linux networking are **host-specific**; they do **not** substitute for Apple Silicon Metal memory/latency (`T2`) or macOS `pf` Docker-VM egress isolation (`T4`) |
+| **Tier-2A: Local Live-GPU Host (`RTX 5090 32 GB` — VERIFIED NOW at `a7ca2ba` -> `b4b6a3b`)** | Real local `qwen2.5-coder-7b-instruct Q4_K_M` via LM Studio (`http://127.0.0.1:8080`, `llm_is_mock=False`) driving `HttpLLMAdapter` while ES/Sigma stay simulated (`es_is_mock=True`, `rsigma_is_mock=True`); stamped `[TIER 2 LIVE-GPU — REAL LOCAL LLM ON RTX 5090; ES/SIGMA SIMULATED]` | Caught 2 real LM Studio/GBNF wire bugs live; real CUDA `T2` sweep (`TTFT <= 1.24 s` at `12,349` tok, peak VRAM `10,670 MiB`); real `NFR-11` 96-call veto (`81.25%` -> `gate_pass: false`); real `n=32` 4-arm paired study (`B1 v1 50.0%` vs `C4 7B 21.9%`, `p=0.049`, `ADR-033 Negative`, `0` unsafe escapes) | CUDA/x86_64 7B latencies & simulated ES/Sigma are **explicitly bounded**; they do **not** substitute for Apple Silicon Metal `Qwen3.8-27B` memory/latency (`T2`), live ES 9.5.5 `arm64`, or macOS `pf` egress isolation (`T4`) |
 | **Tier-2B: Proposal Target Host (`MacBook Pro M5 Max, 64 GB, arm64`)** | Exact same `WORKBENCH_ADAPTER_MODE=live` codebase + `configs/model.lock.json` (`tier2_mac_pending: true`), `configs/ops/pf.conf`, APFS `F_FULLFSYNC` (`platform_io.py:171-175`) | Final `T2` local Metal latency/RAM fit (`Qwen3.8-27B-Q4_K_M`, `gpt-oss-20b-Q4_K_M`), `T1-Mac`, `T3-Mac`, `T4` macOS `pf` egress firewall proof, `T9` APFS power-loss durability, and formal `ADR-033` `n >= 30` verdict | Explicitly tagged **`[PENDING MAC EXECUTION]`** across all deliverables — zero fabricated Mac numbers |
 
 ### Hardest Professor Follow-Up Question + Model Answer
@@ -328,9 +329,56 @@ pytest tests/unit/test_b1_evaluator.py::test_statistical_helpers_bootstrap_wilso
 
 ---
 
+## Subsystem 8: Live-GPU Hardware Defense Card (RTX 5090 Empirical Results & Real-Wire Bugs)
+
+**Primary files:** `src/parser_repair/adapters/llm_http.py` (Layer 1), `scripts/run_t2_live_gpu.py`, `artifacts/t2_live_gpu_profile.json`, `artifacts/nfr11_bundle_gate.json`, `artifacts/eval_summary_live_gpu.json`
+
+### Exact File & Line Anchors
+
+| Symbol / Mechanism | Exact Location | What It Proves / Fixes |
+|---|---|---|
+| `_GBNF_STRIP_KEYS` & `normalize_gbnf_schema()` | `src/parser_repair/adapters/llm_http.py:198-245` (applied in `_prepare_payload()` at `L605-610`) | Real-wire bug fix #1 (`a7ca2ba`): inlines `$defs` and drops `minLength`/`maxLength`/`minItems`/`maxItems` on the wire so LM Studio's `llama.cpp` GBNF compiler stops silently falling back to unconstrained prose — lifting live raw `json_valid` from **`0% -> 100%` (`96/96`)** while keeping immutable `docs/specs/schemas/c4_raw_reply.v1.schema.json` untouched and letting `C5 Linter` deterministically enforce all exact bounds on raw bytes |
+| `HttpLLMAdapter.health()` & `tokenize()` HTTP-200 error fallback | `src/parser_repair/adapters/llm_http.py:438-445`, `576-589` | Real-wire bug fix #2 (`a7ca2ba`): detects LM Studio's non-standard HTTP `200 OK` JSON error (`{"error": "Unexpected endpoint or method..."}`) on `/health` (falls back to authenticated `GET /v1/models`) and `/tokenize` (falls back to zero-network local `hf_tokenizers` `tokenizer.json` or byte estimator) |
+| `HttpLLMAdapter.profile_streaming_call()` (`StreamingProfile`) | `src/parser_repair/adapters/llm_http.py:169-184`, `848-1015` | Direct `http.client` SSE streaming profiler measuring exact `TTFT`, `ITL` (`mean`/`p50`/`p95`), and `decode_tok_s` under the same monotonic Slowloris deadline and bounded read caps |
+| `T2` 5-Step Streaming Sweep (`all_within_nfr1=True`) | `artifacts/t2_live_gpu_profile.json` (`a7ca2ba`, `git_dirty_tracked=false`) | Real RTX 5090 `qwen2.5-coder-7b-instruct Q4_K_M`: `168 -> 12,349` exact `hf_tokenizers` tok, `TTFT 197.2 -> 1,239.8 ms` (`<= 1.24 s` vs `200 s` `NFR-1`), `ITL 5.43–7.02 ms/tok`, `143.6–185.7 tok/s`, peak VRAM `10,340 -> 10,670 MiB / 32,607 MiB` |
+| `NFR-11` 96-Call (`32 x 3`) Bundle Gate (`gate_pass=False`) | `artifacts/nfr11_bundle_gate.json` (`a7ca2ba`) | **`96/96 (100.0%)`** `json_valid`, **`78/96 (81.25%)`** `schema_valid` (Wilson `[72.3%, 87.8%]`), **`69/96 (71.9%)`** `c5_valid` (`27` `schema_violation`), `24/32 (75.0%)` 3x agreement, p50 `3.12 s` / p95 `6.48 s` -> **`gate_pass: false`** honestly vetoing 7B |
+| `n = 32 >= 30` 4-Arm Paired Study (`ADR-033 Verdict: Negative`) | `artifacts/eval_summary_live_gpu.json`, `artifacts/runs_live_gpu.csv`, `artifacts/tables/eval_summary_live_gpu.md` | `14` clusters across 5 vendors (`153` live LLM SSE calls): `B1 v1 16/32 (50.0% [25.0%, 72.5%])` vs `C4 7B 7/32 (21.9% [7.4%, 39.4%])`, `No-C3 0/32 (0.0%)`, `No-Retry 6/32 (18.8%)`; exact McNemar `p = 0.049042` (`b_c4_only=4`, `c_b1_only=13`); `0/128` unsafe escapes (`g6_rejected=0`) |
+
+### Real RTX 5090 `T2` 5-Step Sweep Cheat-Table (`qwen2.5-coder-7b-instruct Q4_K_M`, `a7ca2ba`)
+
+| Prompt Tok (`hf_tokenizers`) | `TTFT` (ms) | `ITL` (ms/tok) | Decode (tok/s) | Peak VRAM (MiB) | `NFR-1 <= 200s` |
+|---:|---:|---:|---:|---:|---|
+| `168` | `197.2` (`0.20 s`) | `5.80` | `174.66` | `10,340` | **PASS** |
+| `933` | `384.9` (`0.38 s`) | `5.43` | `185.71` | `10,402` | **PASS** |
+| `4,065` | `597.5` (`0.60 s`) | `6.06` | `166.54` | `10,491` | **PASS** |
+| `8,165` | `1,239.8` (`1.24 s`) | `6.71` | `150.43` | `10,558` | **PASS** |
+| `12,349` | `909.1` (`0.91 s`) | `7.02` | `143.64` | **`10,670`** | **PASS** |
+
+### 30-Second Executive Explanation
+
+Running our unmodified loopback `HttpLLMAdapter` against a real local **RTX 5090 (`32 GB VRAM`)** serving `qwen2.5-coder-7b-instruct Q4_K_M` immediately paid off in two ways: (1) it exposed **two genuine wire-protocol bugs** that no mock could ever catch (LM Studio returning HTTP `200` error bodies on `/health`/`/tokenize`, and `llama.cpp`'s GBNF compiler silently dropping constraints when Draft 2020-12 `maxLength` bounds are present — fixed cleanly via `normalize_gbnf_schema()` lifting `json_valid` from `0% -> 100%`), and (2) it delivered a textbook **honest `Negative` scientific result** on `n = 32 >= 30` (`14` clusters across 5 vendors): while latency passed `NFR-1` by `>160x` (`TTFT <= 1.24 s`), the 7B model failed the `NFR-11` Bundle Gate (`81.25% < 95%` -> `gate_pass: false`) and trailed deterministic `B1 v1` (`21.9%` vs `50.0%`, exact McNemar `p = 0.049`, `b=4`, `c=13`) with **`0` unsafe escapes** — empirically validating both our safety architecture and `ADR-003`'s requirement for a 20B–27B model on the target 64 GB Mac M5 Max.
+
+### Hardest Professor Follow-Up Question + Model Answer
+
+> **Professor:** *"Your live RTX 5090 benchmark returned an `ADR-033` Verdict of `Negative` (`C4 7B = 21.9%` vs. `B1 v1 = 50.0%`, `p = 0.049`), and `NFR-11` failed (`81.25%`). Doesn't a `Negative` result mean your AI system failed — and why didn't you relax `C5` or weaken `B1 v1` to make `C4` win?"*
+
+**Model Answer (Lecture 01/04 & `ADR-033` Scientific Rigor Defense):**
+1. **A `Negative` 7B verdict is a *success* of our evaluation harness and safety contract, not a failure of the engineering:** Lecture 01 & 04 warn explicitly against strawman baselines and p-hacked demos. Our `ADR-033` symmetric rule was frozen *before* running live inference precisely so an under-capacity model would be honestly rejected instead of hand-waved. Reporting `gate_pass: false` (`81.25%` `schema_valid`) and `verdict: "Negative"` (`21.9%` vs `50.0%`) on a clean Git commit (`git_dirty_tracked: false`, `a7ca2ba`) proves zero cherry-picking and zero metric manipulation.
+2. **Proves `B1 v1` is a real operational comparator and `C5 + G1–G6` are airtight:** On mechanical syntax/prefix/delimiter/kv drifts across 5 vendors, deterministic `B1 v1` solves **`16/32 (50.0%)`** in `0.184 s` median latency. Conversely, whenever the 7B LLM produced broken JSON bounds, bad field mappings (`8 g5_mapping`), held-out failures (`4 g2_heldout`), `C5` violations (`4 c5_rejected`), legacy regressions (`1 g1_regression`), or Sigma alert drops (`1 g4_sigma`), **100% of flawed candidates were caught before human review (`0/128` unsafe escapes, `g6_rejected = 0`)**.
+3. **Proves genuine complementary AI value AND structural `C3` necessity:** Even at 7B scale, `C4` uniquely solved **`b = 4` semantic/structural cases** where `B1 v1` cleanly abstained (`case_08` silent IP/port value swap, `case_09` syslog -> ISO-8601 date format, `case_12` JSON payload wrap, `case_24` nested JSON NAT target — lifting combined union coverage to `20/32 = 62.5%`). Meanwhile, ablating `C3` collapsed real 7B accuracy from `21.9% -> 0.0%` (`28/32` abstained), proving our deterministic localizer is genuinely load-bearing on real models.
+4. **Empirically justifies `ADR-003` model sizing (`Qwen3.8-27B` / `gpt-oss-20b` on 64 GB Mac M5 Max):** Instead of guessing that 7B is too small for multi-processor Elasticsearch ingest JSON patches, we now have hard `n = 32` + 96-call `NFR-11` empirical proof showing *why* 7B falls below the `40%` viability floor and `>= 95%` schema gate, motivating the target-host 20B–27B evaluation (`[PENDING MAC EXECUTION]`).
+
+### Live Terminal Demo Command
+
+```powershell
+pytest tests/unit/test_tier2_live_tools.py::test_http_llm_adapter_lmstudio_200_error_fallback_and_gbnf_normalize -v
+```
+
+---
+
 ## One-Command Whole-Repo Architectural Proof (Live Finale)
 
-If the panel asks for a single live proof that the AST security boundaries, layer DAG, type safety, and lint hygiene all hold simultaneously on `HEAD` (`3592a94`):
+If the panel asks for a single live proof that the AST security boundaries, layer DAG, type safety, and lint hygiene all hold simultaneously on `HEAD` (`b4b6a3b`):
 
 ```powershell
 python tools/ast_check.py; ruff check src/parser_repair tests/; mypy src/parser_repair
