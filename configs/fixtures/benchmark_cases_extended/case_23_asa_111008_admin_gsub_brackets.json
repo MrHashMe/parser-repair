@@ -1,0 +1,971 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-ff7bb4f3c922969d",
+  "slug": "case_23_asa_111008_admin_gsub_brackets",
+  "family": "cisco_asa_admin",
+  "drift_kind": "Square brackets around user.name (`[netops2]` vs `'netops2'`) need gsub character-class update",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 111008 admin command-execution pipeline normalizing quoted usernames",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: User %{NOTSPACE:user.name} executed the '%{DATA:cisco.asa.command}' command\\."
+          ],
+          "if": "ctx.message.contains('111008')",
+          "tag": "asa_111008_grok"
+        }
+      },
+      {
+        "gsub": {
+          "field": "user.name",
+          "pattern": "'",
+          "replacement": "",
+          "if": "ctx.event?.code == '111008'",
+          "tag": "asa_111008_strip_user_quotes"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.event?.code == '111008'",
+          "tag": "asa_111008_date"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:689b891c0d71e16f3cb15662a6d88e0d1719670988e0122196bba14a4724bb06",
+  "incident_sha256": "sha256:e581014dc69da9c07c3158d0c8d59ece8362e40a61f2c67fd5d44a05ac664787",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "command": {
+                "type": "keyword"
+              },
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "connection_id": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:bb617f61e77eb88a34a19d4f0b575536f0b9c1365dc631fc699b1e6f337b3719",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "user.name"
+    ],
+    "expected_by_event_id": {
+      "4b105ffa79794e5279d682e3e25fa007da70bec2834ee91a4745b84397f16bcf": {
+        "message": "Nov 21 2026 21:01:01 asa-core-01 %ASA-5-111008: User [netops2] executed the 'write memory' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:01",
+            "severity": "5",
+            "command": "write memory"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "netops2"
+        },
+        "@timestamp": "2026-11-21T21:01:01Z"
+      },
+      "a640b72b9766e0b837f5d32d98029191fa760a93da89e6fbdd20e838d9e36783": {
+        "message": "Nov 21 2026 21:01:02 asa-core-02 %ASA-5-111008: User [secadmin] executed the 'configure terminal' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:02",
+            "severity": "5",
+            "command": "configure terminal"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "secadmin"
+        },
+        "@timestamp": "2026-11-21T21:01:02Z"
+      },
+      "cd3a07657d42837abacf8b7a77df3ed087098192ede3a7979d5f899cbbb578a9": {
+        "message": "Nov 21 2026 21:01:03 asa-core-01 %ASA-5-111008: User [netops7] executed the 'clear xlate' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:03",
+            "severity": "5",
+            "command": "clear xlate"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "netops7"
+        },
+        "@timestamp": "2026-11-21T21:01:03Z"
+      },
+      "ce9955c15d1aca3052b79e2d654613d2ff3ab07e33182fc2f80bdd2e820b646d": {
+        "message": "Nov 21 2026 21:01:04 asa-core-02 %ASA-5-111008: User [backup_svc] executed the 'copy running-config tftp' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:04",
+            "severity": "5",
+            "command": "copy running-config tftp"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "backup_svc"
+        },
+        "@timestamp": "2026-11-21T21:01:04Z"
+      },
+      "2d9009b4f5f71db341a56b8dc45af9b8f8e66c0aa40b64e16232b9417714c768": {
+        "message": "Nov 21 2026 21:01:05 asa-core-01 %ASA-5-111008: User [auditor9] executed the 'show running-config' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:05",
+            "severity": "5",
+            "command": "show running-config"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "auditor9"
+        },
+        "@timestamp": "2026-11-21T21:01:05Z"
+      },
+      "c8b3e96bc170de64510605ff3a435a904e4e5f45bb435b457d62656492581067": {
+        "message": "Nov 21 2026 22:45:01 asa-core-02 %ASA-5-111008: User [fw_oper3] executed the 'reload' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 22:45:01",
+            "severity": "5",
+            "command": "reload"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "fw_oper3"
+        },
+        "@timestamp": "2026-11-21T22:45:01Z"
+      },
+      "516aaf68e3f276b4c28d8ab999b0af8f07e9fa7ae7a8e990a49bec82de336b29": {
+        "message": "Nov 21 2026 22:45:02 asa-core-01 %ASA-5-111008: User [change_bot] executed the 'access-list outside_in extended deny ip any any' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 22:45:02",
+            "severity": "5",
+            "command": "access-list outside_in extended deny ip any any"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "change_bot"
+        },
+        "@timestamp": "2026-11-21T22:45:02Z"
+      },
+      "2b670d6f42b61da29f4404d1d2d611547c4babd54b20c70532ef411ca4d73172": {
+        "message": "Nov 21 2026 22:45:03 asa-core-02 %ASA-5-111008: User [netops12] executed the 'no logging enable' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 22:45:03",
+            "severity": "5",
+            "command": "no logging enable"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "netops12"
+        },
+        "@timestamp": "2026-11-21T22:45:03Z"
+      },
+      "48ce911cdb265aa2c074e974c8edc758d9606aae26d11acb4956cc22436dd9a5": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      },
+      "17267e9002550832c6968a17440f2681c4d569c4acc7597995b5710ee036cbae": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      },
+      "111502e6119466889e0942da11f2634e7b04d7c7c8983bd643bfc35a085f657d": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "1cefa6a0654cbcbcc5372fba9db3739e18368059fcc6ad6a45822ef52eb99ab1": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      },
+      "a35134396ce68f16e493beb1ecd5ecc72538be17515ffa588c4437b177a567f6": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "4b105ffa79794e5279d682e3e25fa007da70bec2834ee91a4745b84397f16bcf",
+      "device": "asa-core-01",
+      "message": "Nov 21 2026 21:01:01 asa-core-01 %ASA-5-111008: User [netops2] executed the 'write memory' command.",
+      "expected": {
+        "message": "Nov 21 2026 21:01:01 asa-core-01 %ASA-5-111008: User [netops2] executed the 'write memory' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:01",
+            "severity": "5",
+            "command": "write memory"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "netops2"
+        },
+        "@timestamp": "2026-11-21T21:01:01Z"
+      }
+    },
+    {
+      "event_id": "a640b72b9766e0b837f5d32d98029191fa760a93da89e6fbdd20e838d9e36783",
+      "device": "asa-core-02",
+      "message": "Nov 21 2026 21:01:02 asa-core-02 %ASA-5-111008: User [secadmin] executed the 'configure terminal' command.",
+      "expected": {
+        "message": "Nov 21 2026 21:01:02 asa-core-02 %ASA-5-111008: User [secadmin] executed the 'configure terminal' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:02",
+            "severity": "5",
+            "command": "configure terminal"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "secadmin"
+        },
+        "@timestamp": "2026-11-21T21:01:02Z"
+      }
+    },
+    {
+      "event_id": "cd3a07657d42837abacf8b7a77df3ed087098192ede3a7979d5f899cbbb578a9",
+      "device": "asa-core-01",
+      "message": "Nov 21 2026 21:01:03 asa-core-01 %ASA-5-111008: User [netops7] executed the 'clear xlate' command.",
+      "expected": {
+        "message": "Nov 21 2026 21:01:03 asa-core-01 %ASA-5-111008: User [netops7] executed the 'clear xlate' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:03",
+            "severity": "5",
+            "command": "clear xlate"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "netops7"
+        },
+        "@timestamp": "2026-11-21T21:01:03Z"
+      }
+    },
+    {
+      "event_id": "ce9955c15d1aca3052b79e2d654613d2ff3ab07e33182fc2f80bdd2e820b646d",
+      "device": "asa-core-02",
+      "message": "Nov 21 2026 21:01:04 asa-core-02 %ASA-5-111008: User [backup_svc] executed the 'copy running-config tftp' command.",
+      "expected": {
+        "message": "Nov 21 2026 21:01:04 asa-core-02 %ASA-5-111008: User [backup_svc] executed the 'copy running-config tftp' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:04",
+            "severity": "5",
+            "command": "copy running-config tftp"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "backup_svc"
+        },
+        "@timestamp": "2026-11-21T21:01:04Z"
+      }
+    },
+    {
+      "event_id": "2d9009b4f5f71db341a56b8dc45af9b8f8e66c0aa40b64e16232b9417714c768",
+      "device": "asa-core-01",
+      "message": "Nov 21 2026 21:01:05 asa-core-01 %ASA-5-111008: User [auditor9] executed the 'show running-config' command.",
+      "expected": {
+        "message": "Nov 21 2026 21:01:05 asa-core-01 %ASA-5-111008: User [auditor9] executed the 'show running-config' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 21:01:05",
+            "severity": "5",
+            "command": "show running-config"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "auditor9"
+        },
+        "@timestamp": "2026-11-21T21:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "48ce911cdb265aa2c074e974c8edc758d9606aae26d11acb4956cc22436dd9a5",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+      "expected": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      }
+    },
+    {
+      "event_id": "17267e9002550832c6968a17440f2681c4d569c4acc7597995b5710ee036cbae",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+      "expected": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "c8b3e96bc170de64510605ff3a435a904e4e5f45bb435b457d62656492581067",
+      "device": "asa-core-02",
+      "message": "Nov 21 2026 22:45:01 asa-core-02 %ASA-5-111008: User [fw_oper3] executed the 'reload' command.",
+      "expected": {
+        "message": "Nov 21 2026 22:45:01 asa-core-02 %ASA-5-111008: User [fw_oper3] executed the 'reload' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 22:45:01",
+            "severity": "5",
+            "command": "reload"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "fw_oper3"
+        },
+        "@timestamp": "2026-11-21T22:45:01Z"
+      }
+    },
+    {
+      "event_id": "516aaf68e3f276b4c28d8ab999b0af8f07e9fa7ae7a8e990a49bec82de336b29",
+      "device": "asa-core-01",
+      "message": "Nov 21 2026 22:45:02 asa-core-01 %ASA-5-111008: User [change_bot] executed the 'access-list outside_in extended deny ip any any' command.",
+      "expected": {
+        "message": "Nov 21 2026 22:45:02 asa-core-01 %ASA-5-111008: User [change_bot] executed the 'access-list outside_in extended deny ip any any' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 22:45:02",
+            "severity": "5",
+            "command": "access-list outside_in extended deny ip any any"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-01"
+        },
+        "user": {
+          "name": "change_bot"
+        },
+        "@timestamp": "2026-11-21T22:45:02Z"
+      }
+    },
+    {
+      "event_id": "2b670d6f42b61da29f4404d1d2d611547c4babd54b20c70532ef411ca4d73172",
+      "device": "asa-core-02",
+      "message": "Nov 21 2026 22:45:03 asa-core-02 %ASA-5-111008: User [netops12] executed the 'no logging enable' command.",
+      "expected": {
+        "message": "Nov 21 2026 22:45:03 asa-core-02 %ASA-5-111008: User [netops12] executed the 'no logging enable' command.",
+        "event": {
+          "module": "cisco_asa",
+          "code": "111008"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 22:45:03",
+            "severity": "5",
+            "command": "no logging enable"
+          }
+        },
+        "observer": {
+          "hostname": "asa-core-02"
+        },
+        "user": {
+          "name": "netops12"
+        },
+        "@timestamp": "2026-11-21T22:45:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "111502e6119466889e0942da11f2634e7b04d7c7c8983bd643bfc35a085f657d",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "1cefa6a0654cbcbcc5372fba9db3739e18368059fcc6ad6a45822ef52eb99ab1",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      }
+    },
+    {
+      "event_id": "a35134396ce68f16e493beb1ecd5ecc72538be17515ffa588c4437b177a567f6",
+      "device": "asa-fw-03",
+      "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-011-admin-config-change"
+  ],
+  "seeded_variants_used": false
+}

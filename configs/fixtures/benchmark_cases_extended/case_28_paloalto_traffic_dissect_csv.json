@@ -1,0 +1,1147 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-a4b113128866fb51",
+  "slug": "case_28_paloalto_traffic_dissect_csv",
+  "family": "paloalto",
+  "drift_kind": "PAN-OS 11.1 TRAFFIC CSV inserts source_user column after rule; positional dissect shifts every later column",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "panw-panos",
+  "base_pipeline": "logs-panw.panos-default",
+  "base_pipeline_body": {
+    "description": "Palo Alto Networks PAN-OS syslog CSV pipeline (SYSTEM + TRAFFIC dissect, date, convert)",
+    "processors": [
+      {
+        "dissect": {
+          "field": "message",
+          "pattern": "%{?future_use},%{paloalto.receive_time},%{observer.serial_number},%{paloalto.type},%{paloalto.subtype},%{?config_version},%{paloalto.generated_time},%{log.level},%{paloalto.event_id}",
+          "if": "ctx.message.contains(',SYSTEM,')",
+          "tag": "panos_system_dissect"
+        }
+      },
+      {
+        "dissect": {
+          "field": "message",
+          "pattern": "%{?future_use},%{paloalto.receive_time},%{observer.serial_number},%{paloalto.type},%{paloalto.subtype},%{?config_version},%{paloalto.generated_time},%{source.ip},%{destination.ip},%{paloalto.rule},%{observer.ingress.zone},%{observer.egress.zone},%{source.port},%{destination.port},%{network.transport},%{event.action},%{network.bytes}",
+          "if": "ctx.message.contains(',TRAFFIC,')",
+          "tag": "panos_traffic_dissect"
+        }
+      },
+      {
+        "date": {
+          "field": "paloalto.generated_time",
+          "formats": [
+            "yyyy/MM/dd HH:mm:ss"
+          ],
+          "tag": "panos_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "panos_convert_srcport"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "panos_convert_dstport"
+        }
+      },
+      {
+        "convert": {
+          "field": "network.bytes",
+          "type": "long",
+          "ignore_missing": true,
+          "tag": "panos_convert_bytes"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "panw",
+          "tag": "panos_set_module"
+        }
+      },
+      {
+        "set": {
+          "field": "observer.vendor",
+          "value": "Palo Alto Networks",
+          "tag": "panos_set_vendor"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:7979b703224521e35ee1a0d3bb34a8d8b6b810c35027f21d4e71d94d7294b28d",
+  "incident_sha256": "sha256:794519a0d359e12cade348837bd72286f1d2c7bb8ea22e7c0c192c1b5a319fcf",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-panw.panos-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "action": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "log": {
+        "dynamic": "strict",
+        "properties": {
+          "level": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "bytes": {
+            "type": "long"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "egress": {
+            "dynamic": "strict",
+            "properties": {
+              "zone": {
+                "type": "keyword"
+              }
+            }
+          },
+          "ingress": {
+            "dynamic": "strict",
+            "properties": {
+              "zone": {
+                "type": "keyword"
+              }
+            }
+          },
+          "serial_number": {
+            "type": "keyword"
+          },
+          "vendor": {
+            "type": "keyword"
+          }
+        }
+      },
+      "paloalto": {
+        "dynamic": "strict",
+        "properties": {
+          "event_id": {
+            "type": "keyword"
+          },
+          "generated_time": {
+            "type": "keyword"
+          },
+          "receive_time": {
+            "type": "keyword"
+          },
+          "rule": {
+            "type": "keyword"
+          },
+          "subtype": {
+            "type": "keyword"
+          },
+          "type": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:119a392cfe8003ab5bbc2ce61dc720637fb8fd4450f316974ab587bbac5fc256",
+  "oracle": {
+    "critical_fields": [
+      "source.ip",
+      "destination.ip",
+      "source.port",
+      "destination.port",
+      "network.transport",
+      "event.action",
+      "user.name"
+    ],
+    "expected_by_event_id": {
+      "70bd3b0d885f89a1464fbb5d79b31d39003b43b4bcfc2eaf021b6c47cb89e67c": {
+        "message": "1,2026/11/21 10:15:01,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:01,192.168.10.21,8.8.8.8,allow-dns,alice@corp.example,trust,untrust,53001,53,udp,allow,512",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:01",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:01",
+          "rule": "allow-dns"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.21",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "8.8.8.8",
+          "port": 53
+        },
+        "user": {
+          "name": "alice@corp.example"
+        },
+        "network": {
+          "transport": "udp",
+          "bytes": 512
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:01Z"
+      },
+      "4c91b4ba6f5154ed70159d8878a67878dec870727d84a8b794eeb7dd662a4d7e": {
+        "message": "1,2026/11/21 10:15:02,012801000002,TRAFFIC,end,2561,2026/11/21 10:15:02,192.168.10.22,203.0.113.30,allow-ssh-admins,bob@corp.example,trust,untrust,53002,22,tcp,allow,4096",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:02",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:02",
+          "rule": "allow-ssh-admins"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.22",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "203.0.113.30",
+          "port": 22
+        },
+        "user": {
+          "name": "bob@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 4096
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:02Z"
+      },
+      "4462f6512fb02091a4dc5bd7c0502b7ce08178df10ab0a75ee4b105e655b4da0": {
+        "message": "1,2026/11/21 10:15:03,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:03,192.168.10.23,198.51.100.31,deny-rdp,carol@corp.example,trust,untrust,53003,3389,tcp,deny,0",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:03",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:03",
+          "rule": "deny-rdp"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.23",
+          "port": 53003
+        },
+        "destination": {
+          "ip": "198.51.100.31",
+          "port": 3389
+        },
+        "user": {
+          "name": "carol@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 0
+        },
+        "event": {
+          "action": "deny",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:03Z"
+      },
+      "aa7865db79ba9e864ee85f62ad5115e56de399b16d7172720f91913d5d234a7e": {
+        "message": "1,2026/11/21 10:15:04,012801000002,TRAFFIC,end,2561,2026/11/21 10:15:04,192.168.10.24,1.1.1.1,allow-dns,dave@corp.example,trust,untrust,53004,53,udp,allow,610",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:04",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:04",
+          "rule": "allow-dns"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.24",
+          "port": 53004
+        },
+        "destination": {
+          "ip": "1.1.1.1",
+          "port": 53
+        },
+        "user": {
+          "name": "dave@corp.example"
+        },
+        "network": {
+          "transport": "udp",
+          "bytes": 610
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:04Z"
+      },
+      "f8ef5d3f2eb6e5161f86e71ce421338768d41273a53c4bb3a4ad694c66eae66d": {
+        "message": "1,2026/11/21 10:15:05,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:05,192.168.10.25,198.51.100.35,allow-web,erin@corp.example,trust,untrust,53005,443,tcp,allow,18872",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:05",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:05",
+          "rule": "allow-web"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.25",
+          "port": 53005
+        },
+        "destination": {
+          "ip": "198.51.100.35",
+          "port": 443
+        },
+        "user": {
+          "name": "erin@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 18872
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:05Z"
+      },
+      "b1cd5dbeabd96c00ebb85bce19a601fed77910929e23188cc41199c687af5749": {
+        "message": "1,2026/11/21 11:30:01,012801000002,TRAFFIC,end,2561,2026/11/21 11:30:01,192.168.20.41,9.9.9.9,allow-dns,frank@corp.example,trust,untrust,54001,53,udp,allow,488",
+        "paloalto": {
+          "receive_time": "2026/11/21 11:30:01",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 11:30:01",
+          "rule": "allow-dns"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.20.41",
+          "port": 54001
+        },
+        "destination": {
+          "ip": "9.9.9.9",
+          "port": 53
+        },
+        "user": {
+          "name": "frank@corp.example"
+        },
+        "network": {
+          "transport": "udp",
+          "bytes": 488
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T11:30:01Z"
+      },
+      "37cfcc14853b6d00ed9b8f3c4e167a4b7f54099f91c04a62ae1dfe067325fe8f": {
+        "message": "1,2026/11/21 11:30:02,012801000001,TRAFFIC,end,2561,2026/11/21 11:30:02,192.168.20.42,203.0.113.42,allow-ssh-admins,gina@corp.example,trust,untrust,54002,22,tcp,allow,7310",
+        "paloalto": {
+          "receive_time": "2026/11/21 11:30:02",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 11:30:02",
+          "rule": "allow-ssh-admins"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.20.42",
+          "port": 54002
+        },
+        "destination": {
+          "ip": "203.0.113.42",
+          "port": 22
+        },
+        "user": {
+          "name": "gina@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 7310
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T11:30:02Z"
+      },
+      "2507670fc35ff0d02d6995220b262861c0fa20f79862b010f05c8cc1240972a2": {
+        "message": "1,2026/11/21 11:30:03,012801000002,TRAFFIC,end,2561,2026/11/21 11:30:03,192.168.20.43,198.51.100.43,deny-smb,hank@corp.example,trust,untrust,54003,445,tcp,deny,0",
+        "paloalto": {
+          "receive_time": "2026/11/21 11:30:03",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 11:30:03",
+          "rule": "deny-smb"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.20.43",
+          "port": 54003
+        },
+        "destination": {
+          "ip": "198.51.100.43",
+          "port": 445
+        },
+        "user": {
+          "name": "hank@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 0
+        },
+        "event": {
+          "action": "deny",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T11:30:03Z"
+      },
+      "a2af352f80a6cf1fc84106aafae398f991596c7e6fc51dce41df0bcc27c0abb1": {
+        "message": "1,2026/11/19 08:15:04,012801000002,SYSTEM,auth,2561,2026/11/19 08:15:04,informational,auth-success",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:15:04",
+          "type": "SYSTEM",
+          "subtype": "auth",
+          "generated_time": "2026/11/19 08:15:04",
+          "event_id": "auth-success"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "informational"
+        },
+        "@timestamp": "2026-11-19T08:15:04Z",
+        "event": {
+          "module": "panw"
+        }
+      },
+      "d3f291d22768e3aaf737bd32350bedecd49d984d443260c741a50cb46122a084": {
+        "message": "1,2026/11/19 08:20:05,012801000001,SYSTEM,ha,2561,2026/11/19 08:20:05,high,ha-link-change",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:20:05",
+          "type": "SYSTEM",
+          "subtype": "ha",
+          "generated_time": "2026/11/19 08:20:05",
+          "event_id": "ha-link-change"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "high"
+        },
+        "@timestamp": "2026-11-19T08:20:05Z",
+        "event": {
+          "module": "panw"
+        }
+      },
+      "5ca7b09c8e21fcd08b0b29faac115e5b7fb97d949b6bc89ac5b9e8e38614845e": {
+        "message": "1,2026/11/19 08:00:01,012801000001,SYSTEM,auth,2561,2026/11/19 08:00:01,informational,auth-success",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:00:01",
+          "type": "SYSTEM",
+          "subtype": "auth",
+          "generated_time": "2026/11/19 08:00:01",
+          "event_id": "auth-success"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "informational"
+        },
+        "@timestamp": "2026-11-19T08:00:01Z",
+        "event": {
+          "module": "panw"
+        }
+      },
+      "4db3fdbd73556b54c3ed144c094f3b3ec22d102e97c11e74d5aa23493490f764": {
+        "message": "1,2026/11/19 08:05:02,012801000002,SYSTEM,general,2561,2026/11/19 08:05:02,informational,general",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:05:02",
+          "type": "SYSTEM",
+          "subtype": "general",
+          "generated_time": "2026/11/19 08:05:02",
+          "event_id": "general"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "informational"
+        },
+        "@timestamp": "2026-11-19T08:05:02Z",
+        "event": {
+          "module": "panw"
+        }
+      },
+      "e979129a43c283d7266537097fac81dd3d977a70703cdc21bf2c0918cdc45fba": {
+        "message": "1,2026/11/19 08:10:03,012801000001,SYSTEM,globalprotect,2561,2026/11/19 08:10:03,medium,globalprotectportal-auth-fail",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:10:03",
+          "type": "SYSTEM",
+          "subtype": "globalprotect",
+          "generated_time": "2026/11/19 08:10:03",
+          "event_id": "globalprotectportal-auth-fail"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "medium"
+        },
+        "@timestamp": "2026-11-19T08:10:03Z",
+        "event": {
+          "module": "panw"
+        }
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "70bd3b0d885f89a1464fbb5d79b31d39003b43b4bcfc2eaf021b6c47cb89e67c",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 10:15:01,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:01,192.168.10.21,8.8.8.8,allow-dns,alice@corp.example,trust,untrust,53001,53,udp,allow,512",
+      "expected": {
+        "message": "1,2026/11/21 10:15:01,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:01,192.168.10.21,8.8.8.8,allow-dns,alice@corp.example,trust,untrust,53001,53,udp,allow,512",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:01",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:01",
+          "rule": "allow-dns"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.21",
+          "port": 53001
+        },
+        "destination": {
+          "ip": "8.8.8.8",
+          "port": 53
+        },
+        "user": {
+          "name": "alice@corp.example"
+        },
+        "network": {
+          "transport": "udp",
+          "bytes": 512
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:01Z"
+      }
+    },
+    {
+      "event_id": "4c91b4ba6f5154ed70159d8878a67878dec870727d84a8b794eeb7dd662a4d7e",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 10:15:02,012801000002,TRAFFIC,end,2561,2026/11/21 10:15:02,192.168.10.22,203.0.113.30,allow-ssh-admins,bob@corp.example,trust,untrust,53002,22,tcp,allow,4096",
+      "expected": {
+        "message": "1,2026/11/21 10:15:02,012801000002,TRAFFIC,end,2561,2026/11/21 10:15:02,192.168.10.22,203.0.113.30,allow-ssh-admins,bob@corp.example,trust,untrust,53002,22,tcp,allow,4096",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:02",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:02",
+          "rule": "allow-ssh-admins"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.22",
+          "port": 53002
+        },
+        "destination": {
+          "ip": "203.0.113.30",
+          "port": 22
+        },
+        "user": {
+          "name": "bob@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 4096
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:02Z"
+      }
+    },
+    {
+      "event_id": "4462f6512fb02091a4dc5bd7c0502b7ce08178df10ab0a75ee4b105e655b4da0",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 10:15:03,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:03,192.168.10.23,198.51.100.31,deny-rdp,carol@corp.example,trust,untrust,53003,3389,tcp,deny,0",
+      "expected": {
+        "message": "1,2026/11/21 10:15:03,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:03,192.168.10.23,198.51.100.31,deny-rdp,carol@corp.example,trust,untrust,53003,3389,tcp,deny,0",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:03",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:03",
+          "rule": "deny-rdp"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.23",
+          "port": 53003
+        },
+        "destination": {
+          "ip": "198.51.100.31",
+          "port": 3389
+        },
+        "user": {
+          "name": "carol@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 0
+        },
+        "event": {
+          "action": "deny",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:03Z"
+      }
+    },
+    {
+      "event_id": "aa7865db79ba9e864ee85f62ad5115e56de399b16d7172720f91913d5d234a7e",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 10:15:04,012801000002,TRAFFIC,end,2561,2026/11/21 10:15:04,192.168.10.24,1.1.1.1,allow-dns,dave@corp.example,trust,untrust,53004,53,udp,allow,610",
+      "expected": {
+        "message": "1,2026/11/21 10:15:04,012801000002,TRAFFIC,end,2561,2026/11/21 10:15:04,192.168.10.24,1.1.1.1,allow-dns,dave@corp.example,trust,untrust,53004,53,udp,allow,610",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:04",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:04",
+          "rule": "allow-dns"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.24",
+          "port": 53004
+        },
+        "destination": {
+          "ip": "1.1.1.1",
+          "port": 53
+        },
+        "user": {
+          "name": "dave@corp.example"
+        },
+        "network": {
+          "transport": "udp",
+          "bytes": 610
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:04Z"
+      }
+    },
+    {
+      "event_id": "f8ef5d3f2eb6e5161f86e71ce421338768d41273a53c4bb3a4ad694c66eae66d",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 10:15:05,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:05,192.168.10.25,198.51.100.35,allow-web,erin@corp.example,trust,untrust,53005,443,tcp,allow,18872",
+      "expected": {
+        "message": "1,2026/11/21 10:15:05,012801000001,TRAFFIC,end,2561,2026/11/21 10:15:05,192.168.10.25,198.51.100.35,allow-web,erin@corp.example,trust,untrust,53005,443,tcp,allow,18872",
+        "paloalto": {
+          "receive_time": "2026/11/21 10:15:05",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 10:15:05",
+          "rule": "allow-web"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.10.25",
+          "port": 53005
+        },
+        "destination": {
+          "ip": "198.51.100.35",
+          "port": 443
+        },
+        "user": {
+          "name": "erin@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 18872
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T10:15:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "a2af352f80a6cf1fc84106aafae398f991596c7e6fc51dce41df0bcc27c0abb1",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/19 08:15:04,012801000002,SYSTEM,auth,2561,2026/11/19 08:15:04,informational,auth-success",
+      "expected": {
+        "message": "1,2026/11/19 08:15:04,012801000002,SYSTEM,auth,2561,2026/11/19 08:15:04,informational,auth-success",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:15:04",
+          "type": "SYSTEM",
+          "subtype": "auth",
+          "generated_time": "2026/11/19 08:15:04",
+          "event_id": "auth-success"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "informational"
+        },
+        "@timestamp": "2026-11-19T08:15:04Z",
+        "event": {
+          "module": "panw"
+        }
+      }
+    },
+    {
+      "event_id": "d3f291d22768e3aaf737bd32350bedecd49d984d443260c741a50cb46122a084",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/19 08:20:05,012801000001,SYSTEM,ha,2561,2026/11/19 08:20:05,high,ha-link-change",
+      "expected": {
+        "message": "1,2026/11/19 08:20:05,012801000001,SYSTEM,ha,2561,2026/11/19 08:20:05,high,ha-link-change",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:20:05",
+          "type": "SYSTEM",
+          "subtype": "ha",
+          "generated_time": "2026/11/19 08:20:05",
+          "event_id": "ha-link-change"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "high"
+        },
+        "@timestamp": "2026-11-19T08:20:05Z",
+        "event": {
+          "module": "panw"
+        }
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "b1cd5dbeabd96c00ebb85bce19a601fed77910929e23188cc41199c687af5749",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 11:30:01,012801000002,TRAFFIC,end,2561,2026/11/21 11:30:01,192.168.20.41,9.9.9.9,allow-dns,frank@corp.example,trust,untrust,54001,53,udp,allow,488",
+      "expected": {
+        "message": "1,2026/11/21 11:30:01,012801000002,TRAFFIC,end,2561,2026/11/21 11:30:01,192.168.20.41,9.9.9.9,allow-dns,frank@corp.example,trust,untrust,54001,53,udp,allow,488",
+        "paloalto": {
+          "receive_time": "2026/11/21 11:30:01",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 11:30:01",
+          "rule": "allow-dns"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.20.41",
+          "port": 54001
+        },
+        "destination": {
+          "ip": "9.9.9.9",
+          "port": 53
+        },
+        "user": {
+          "name": "frank@corp.example"
+        },
+        "network": {
+          "transport": "udp",
+          "bytes": 488
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T11:30:01Z"
+      }
+    },
+    {
+      "event_id": "37cfcc14853b6d00ed9b8f3c4e167a4b7f54099f91c04a62ae1dfe067325fe8f",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 11:30:02,012801000001,TRAFFIC,end,2561,2026/11/21 11:30:02,192.168.20.42,203.0.113.42,allow-ssh-admins,gina@corp.example,trust,untrust,54002,22,tcp,allow,7310",
+      "expected": {
+        "message": "1,2026/11/21 11:30:02,012801000001,TRAFFIC,end,2561,2026/11/21 11:30:02,192.168.20.42,203.0.113.42,allow-ssh-admins,gina@corp.example,trust,untrust,54002,22,tcp,allow,7310",
+        "paloalto": {
+          "receive_time": "2026/11/21 11:30:02",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 11:30:02",
+          "rule": "allow-ssh-admins"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.20.42",
+          "port": 54002
+        },
+        "destination": {
+          "ip": "203.0.113.42",
+          "port": 22
+        },
+        "user": {
+          "name": "gina@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 7310
+        },
+        "event": {
+          "action": "allow",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T11:30:02Z"
+      }
+    },
+    {
+      "event_id": "2507670fc35ff0d02d6995220b262861c0fa20f79862b010f05c8cc1240972a2",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 11:30:03,012801000002,TRAFFIC,end,2561,2026/11/21 11:30:03,192.168.20.43,198.51.100.43,deny-smb,hank@corp.example,trust,untrust,54003,445,tcp,deny,0",
+      "expected": {
+        "message": "1,2026/11/21 11:30:03,012801000002,TRAFFIC,end,2561,2026/11/21 11:30:03,192.168.20.43,198.51.100.43,deny-smb,hank@corp.example,trust,untrust,54003,445,tcp,deny,0",
+        "paloalto": {
+          "receive_time": "2026/11/21 11:30:03",
+          "type": "TRAFFIC",
+          "subtype": "end",
+          "generated_time": "2026/11/21 11:30:03",
+          "rule": "deny-smb"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          },
+          "vendor": "Palo Alto Networks"
+        },
+        "source": {
+          "ip": "192.168.20.43",
+          "port": 54003
+        },
+        "destination": {
+          "ip": "198.51.100.43",
+          "port": 445
+        },
+        "user": {
+          "name": "hank@corp.example"
+        },
+        "network": {
+          "transport": "tcp",
+          "bytes": 0
+        },
+        "event": {
+          "action": "deny",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T11:30:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "5ca7b09c8e21fcd08b0b29faac115e5b7fb97d949b6bc89ac5b9e8e38614845e",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/19 08:00:01,012801000001,SYSTEM,auth,2561,2026/11/19 08:00:01,informational,auth-success",
+      "expected": {
+        "message": "1,2026/11/19 08:00:01,012801000001,SYSTEM,auth,2561,2026/11/19 08:00:01,informational,auth-success",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:00:01",
+          "type": "SYSTEM",
+          "subtype": "auth",
+          "generated_time": "2026/11/19 08:00:01",
+          "event_id": "auth-success"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "informational"
+        },
+        "@timestamp": "2026-11-19T08:00:01Z",
+        "event": {
+          "module": "panw"
+        }
+      }
+    },
+    {
+      "event_id": "4db3fdbd73556b54c3ed144c094f3b3ec22d102e97c11e74d5aa23493490f764",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/19 08:05:02,012801000002,SYSTEM,general,2561,2026/11/19 08:05:02,informational,general",
+      "expected": {
+        "message": "1,2026/11/19 08:05:02,012801000002,SYSTEM,general,2561,2026/11/19 08:05:02,informational,general",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:05:02",
+          "type": "SYSTEM",
+          "subtype": "general",
+          "generated_time": "2026/11/19 08:05:02",
+          "event_id": "general"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "informational"
+        },
+        "@timestamp": "2026-11-19T08:05:02Z",
+        "event": {
+          "module": "panw"
+        }
+      }
+    },
+    {
+      "event_id": "e979129a43c283d7266537097fac81dd3d977a70703cdc21bf2c0918cdc45fba",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/19 08:10:03,012801000001,SYSTEM,globalprotect,2561,2026/11/19 08:10:03,medium,globalprotectportal-auth-fail",
+      "expected": {
+        "message": "1,2026/11/19 08:10:03,012801000001,SYSTEM,globalprotect,2561,2026/11/19 08:10:03,medium,globalprotectportal-auth-fail",
+        "paloalto": {
+          "receive_time": "2026/11/19 08:10:03",
+          "type": "SYSTEM",
+          "subtype": "globalprotect",
+          "generated_time": "2026/11/19 08:10:03",
+          "event_id": "globalprotectportal-auth-fail"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "vendor": "Palo Alto Networks"
+        },
+        "log": {
+          "level": "medium"
+        },
+        "@timestamp": "2026-11-19T08:10:03Z",
+        "event": {
+          "module": "panw"
+        }
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-013-dns-udp-53-external",
+    "asa-014-rfc1918-to-external-ssh"
+  ],
+  "seeded_variants_used": false
+}

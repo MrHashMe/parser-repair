@@ -1,0 +1,1247 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-bb1e1743546e1fc7",
+  "slug": "case_22_asa_419002_ips_split_semi",
+  "family": "cisco_asa_ips",
+  "drift_kind": "split separator drift `,` -> `;` on 419002 threat tags",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 419002 duplicate-SYN pipeline splitting enrichment tags",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Duplicate %{WORD:network.transport} SYN from %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port} with different initial sequence number tags=%{NOTSPACE:cisco.asa.tags_raw}"
+          ],
+          "if": "ctx.message.contains('419002')",
+          "tag": "asa_419002_grok"
+        }
+      },
+      {
+        "split": {
+          "field": "cisco.asa.tags_raw",
+          "target_field": "cisco.asa.tags",
+          "separator": ",",
+          "if": "ctx.event?.code == '419002'",
+          "tag": "asa_419002_split_tags"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.event?.code == '419002'",
+          "tag": "asa_419002_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.event?.code == '419002'",
+          "tag": "asa_419002_convert_src_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.event?.code == '419002'",
+          "tag": "asa_419002_convert_dst_port"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:a6420d4abe70d6e1ac677304bf9475f6c6c60592eaf76f324a60ff440c22156b",
+  "incident_sha256": "sha256:0cfd44d01a2984d8b4b7e3d24ce8db170f54d808efc978c7cb9bc52d1a7044dd",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "tags": {
+                "type": "keyword"
+              },
+              "tags_raw": {
+                "type": "keyword"
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "connection_id": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:35f0336f03d41c9e87e5c7133595fde01f55adb5673a0a611d4e009419707ef3",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "cisco.asa.tags",
+      "source.ip",
+      "destination.ip",
+      "destination.port"
+    ],
+    "expected_by_event_id": {
+      "10e9300a2a8781c28bf6eb0d12ddf734d43145b9f4813e6f4eb6bb3fac602aa4": {
+        "message": "Nov 21 2026 19:01:01 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.10/53101 to outside:203.0.113.90/22 with different initial sequence number tags=syn-anomaly;ssh-probe",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:01",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "syn-anomaly;ssh-probe",
+            "tags": [
+              "syn-anomaly",
+              "ssh-probe"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.10",
+          "port": 53101
+        },
+        "destination": {
+          "ip": "203.0.113.90",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:01:01Z"
+      },
+      "94940a2a3926fe50cc24981988c31d4961c18afa224cb71d490d41d348f2d140": {
+        "message": "Nov 21 2026 19:01:02 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.11/53102 to outside:198.51.100.91/443 with different initial sequence number tags=syn-anomaly;tls",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:02",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "syn-anomaly;tls",
+            "tags": [
+              "syn-anomaly",
+              "tls"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.11",
+          "port": 53102
+        },
+        "destination": {
+          "ip": "198.51.100.91",
+          "port": 443
+        },
+        "@timestamp": "2026-11-21T19:01:02Z"
+      },
+      "bcc3e0900e809e11b4e1815224a3d8142d383be24d6974a51989eabdb104f340": {
+        "message": "Nov 21 2026 19:01:03 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from outside:203.0.113.92/53103 to dmz:192.0.2.92/25 with different initial sequence number tags=syn-anomaly;smtp;inbound",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:03",
+            "severity": "4",
+            "interface": {
+              "in": "outside",
+              "out": "dmz"
+            },
+            "tags_raw": "syn-anomaly;smtp;inbound",
+            "tags": [
+              "syn-anomaly",
+              "smtp",
+              "inbound"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "203.0.113.92",
+          "port": 53103
+        },
+        "destination": {
+          "ip": "192.0.2.92",
+          "port": 25
+        },
+        "@timestamp": "2026-11-21T19:01:03Z"
+      },
+      "1c889bcc5e695e630bd0393c9cf1393f8d1712f922bfb7e43740210b9d8d35cf": {
+        "message": "Nov 21 2026 19:01:04 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.13/53104 to outside:203.0.113.93/22 with different initial sequence number tags=ssh-probe;scanner",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:04",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "ssh-probe;scanner",
+            "tags": [
+              "ssh-probe",
+              "scanner"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.13",
+          "port": 53104
+        },
+        "destination": {
+          "ip": "203.0.113.93",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:01:04Z"
+      },
+      "76d1897bc4a0b590b31f28c10c1cf72776b140c6ac64b6cd2f33def6a4ed8374": {
+        "message": "Nov 21 2026 19:01:05 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.14/53105 to outside:198.51.100.94/3389 with different initial sequence number tags=rdp;syn-anomaly",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:05",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "rdp;syn-anomaly",
+            "tags": [
+              "rdp",
+              "syn-anomaly"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.14",
+          "port": 53105
+        },
+        "destination": {
+          "ip": "198.51.100.94",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-21T19:01:05Z"
+      },
+      "4d0ec9d2bf0c5144dc9d28e0c9f1b9730102bafbf1749de9c82db378afd7a1cf": {
+        "message": "Nov 21 2026 20:31:01 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.51.20/54201 to outside:203.0.113.95/22 with different initial sequence number tags=ssh-probe;syn-anomaly;repeat",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 20:31:01",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "ssh-probe;syn-anomaly;repeat",
+            "tags": [
+              "ssh-probe",
+              "syn-anomaly",
+              "repeat"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.51.20",
+          "port": 54201
+        },
+        "destination": {
+          "ip": "203.0.113.95",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:31:01Z"
+      },
+      "ca28e9b8211919ba192166a1e949c6a99e930e5176b8cce36ead20b70baf6813": {
+        "message": "Nov 21 2026 20:31:02 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from outside:198.51.100.96/54202 to dmz:192.0.2.96/80 with different initial sequence number tags=http;inbound",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 20:31:02",
+            "severity": "4",
+            "interface": {
+              "in": "outside",
+              "out": "dmz"
+            },
+            "tags_raw": "http;inbound",
+            "tags": [
+              "http",
+              "inbound"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "198.51.100.96",
+          "port": 54202
+        },
+        "destination": {
+          "ip": "192.0.2.96",
+          "port": 80
+        },
+        "@timestamp": "2026-11-21T20:31:02Z"
+      },
+      "b82c9b85c65d0103bad69cb8dcc877558dddeb429a6e5e399b92549f8af1446b": {
+        "message": "Nov 21 2026 20:31:03 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.51.22/54203 to outside:203.0.113.97/445 with different initial sequence number tags=smb;syn-anomaly",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 20:31:03",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "smb;syn-anomaly",
+            "tags": [
+              "smb",
+              "syn-anomaly"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.51.22",
+          "port": 54203
+        },
+        "destination": {
+          "ip": "203.0.113.97",
+          "port": 445
+        },
+        "@timestamp": "2026-11-21T20:31:03Z"
+      },
+      "47e836e09bc98ebcec832c4ae089680875dbef4df83c49920a47eb005c82f905": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      },
+      "dd74375d010027dc819a87c0c6f27347fffb85acc23392d4658e4738d4985d3a": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      },
+      "45ff80ad1e8211b31e8722813fedd391a85c9d871b2542c79ef423106adbea19": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "68856d5b629677b315c12c6c22aad54bdeb8615af3e61cb9ea54b13e191d3c6c": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      },
+      "d687843b379fdbc03875093ae633f798bf378afaf1e5f3e1fc75dda4a1bc61c0": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "10e9300a2a8781c28bf6eb0d12ddf734d43145b9f4813e6f4eb6bb3fac602aa4",
+      "device": "asa-ips-01",
+      "message": "Nov 21 2026 19:01:01 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.10/53101 to outside:203.0.113.90/22 with different initial sequence number tags=syn-anomaly;ssh-probe",
+      "expected": {
+        "message": "Nov 21 2026 19:01:01 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.10/53101 to outside:203.0.113.90/22 with different initial sequence number tags=syn-anomaly;ssh-probe",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:01",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "syn-anomaly;ssh-probe",
+            "tags": [
+              "syn-anomaly",
+              "ssh-probe"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.10",
+          "port": 53101
+        },
+        "destination": {
+          "ip": "203.0.113.90",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:01:01Z"
+      }
+    },
+    {
+      "event_id": "94940a2a3926fe50cc24981988c31d4961c18afa224cb71d490d41d348f2d140",
+      "device": "asa-ips-02",
+      "message": "Nov 21 2026 19:01:02 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.11/53102 to outside:198.51.100.91/443 with different initial sequence number tags=syn-anomaly;tls",
+      "expected": {
+        "message": "Nov 21 2026 19:01:02 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.11/53102 to outside:198.51.100.91/443 with different initial sequence number tags=syn-anomaly;tls",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:02",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "syn-anomaly;tls",
+            "tags": [
+              "syn-anomaly",
+              "tls"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.11",
+          "port": 53102
+        },
+        "destination": {
+          "ip": "198.51.100.91",
+          "port": 443
+        },
+        "@timestamp": "2026-11-21T19:01:02Z"
+      }
+    },
+    {
+      "event_id": "bcc3e0900e809e11b4e1815224a3d8142d383be24d6974a51989eabdb104f340",
+      "device": "asa-ips-01",
+      "message": "Nov 21 2026 19:01:03 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from outside:203.0.113.92/53103 to dmz:192.0.2.92/25 with different initial sequence number tags=syn-anomaly;smtp;inbound",
+      "expected": {
+        "message": "Nov 21 2026 19:01:03 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from outside:203.0.113.92/53103 to dmz:192.0.2.92/25 with different initial sequence number tags=syn-anomaly;smtp;inbound",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:03",
+            "severity": "4",
+            "interface": {
+              "in": "outside",
+              "out": "dmz"
+            },
+            "tags_raw": "syn-anomaly;smtp;inbound",
+            "tags": [
+              "syn-anomaly",
+              "smtp",
+              "inbound"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "203.0.113.92",
+          "port": 53103
+        },
+        "destination": {
+          "ip": "192.0.2.92",
+          "port": 25
+        },
+        "@timestamp": "2026-11-21T19:01:03Z"
+      }
+    },
+    {
+      "event_id": "1c889bcc5e695e630bd0393c9cf1393f8d1712f922bfb7e43740210b9d8d35cf",
+      "device": "asa-ips-02",
+      "message": "Nov 21 2026 19:01:04 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.13/53104 to outside:203.0.113.93/22 with different initial sequence number tags=ssh-probe;scanner",
+      "expected": {
+        "message": "Nov 21 2026 19:01:04 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.13/53104 to outside:203.0.113.93/22 with different initial sequence number tags=ssh-probe;scanner",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:04",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "ssh-probe;scanner",
+            "tags": [
+              "ssh-probe",
+              "scanner"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.13",
+          "port": 53104
+        },
+        "destination": {
+          "ip": "203.0.113.93",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:01:04Z"
+      }
+    },
+    {
+      "event_id": "76d1897bc4a0b590b31f28c10c1cf72776b140c6ac64b6cd2f33def6a4ed8374",
+      "device": "asa-ips-01",
+      "message": "Nov 21 2026 19:01:05 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.14/53105 to outside:198.51.100.94/3389 with different initial sequence number tags=rdp;syn-anomaly",
+      "expected": {
+        "message": "Nov 21 2026 19:01:05 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.50.14/53105 to outside:198.51.100.94/3389 with different initial sequence number tags=rdp;syn-anomaly",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 19:01:05",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "rdp;syn-anomaly",
+            "tags": [
+              "rdp",
+              "syn-anomaly"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.50.14",
+          "port": 53105
+        },
+        "destination": {
+          "ip": "198.51.100.94",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-21T19:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "47e836e09bc98ebcec832c4ae089680875dbef4df83c49920a47eb005c82f905",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+      "expected": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      }
+    },
+    {
+      "event_id": "dd74375d010027dc819a87c0c6f27347fffb85acc23392d4658e4738d4985d3a",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+      "expected": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "4d0ec9d2bf0c5144dc9d28e0c9f1b9730102bafbf1749de9c82db378afd7a1cf",
+      "device": "asa-ips-02",
+      "message": "Nov 21 2026 20:31:01 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.51.20/54201 to outside:203.0.113.95/22 with different initial sequence number tags=ssh-probe;syn-anomaly;repeat",
+      "expected": {
+        "message": "Nov 21 2026 20:31:01 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.51.20/54201 to outside:203.0.113.95/22 with different initial sequence number tags=ssh-probe;syn-anomaly;repeat",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 20:31:01",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "ssh-probe;syn-anomaly;repeat",
+            "tags": [
+              "ssh-probe",
+              "syn-anomaly",
+              "repeat"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.51.20",
+          "port": 54201
+        },
+        "destination": {
+          "ip": "203.0.113.95",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:31:01Z"
+      }
+    },
+    {
+      "event_id": "ca28e9b8211919ba192166a1e949c6a99e930e5176b8cce36ead20b70baf6813",
+      "device": "asa-ips-01",
+      "message": "Nov 21 2026 20:31:02 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from outside:198.51.100.96/54202 to dmz:192.0.2.96/80 with different initial sequence number tags=http;inbound",
+      "expected": {
+        "message": "Nov 21 2026 20:31:02 asa-ips-01 %ASA-4-419002: Duplicate TCP SYN from outside:198.51.100.96/54202 to dmz:192.0.2.96/80 with different initial sequence number tags=http;inbound",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 20:31:02",
+            "severity": "4",
+            "interface": {
+              "in": "outside",
+              "out": "dmz"
+            },
+            "tags_raw": "http;inbound",
+            "tags": [
+              "http",
+              "inbound"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "198.51.100.96",
+          "port": 54202
+        },
+        "destination": {
+          "ip": "192.0.2.96",
+          "port": 80
+        },
+        "@timestamp": "2026-11-21T20:31:02Z"
+      }
+    },
+    {
+      "event_id": "b82c9b85c65d0103bad69cb8dcc877558dddeb429a6e5e399b92549f8af1446b",
+      "device": "asa-ips-02",
+      "message": "Nov 21 2026 20:31:03 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.51.22/54203 to outside:203.0.113.97/445 with different initial sequence number tags=smb;syn-anomaly",
+      "expected": {
+        "message": "Nov 21 2026 20:31:03 asa-ips-02 %ASA-4-419002: Duplicate TCP SYN from inside:192.168.51.22/54203 to outside:203.0.113.97/445 with different initial sequence number tags=smb;syn-anomaly",
+        "event": {
+          "module": "cisco_asa",
+          "code": "419002"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 20:31:03",
+            "severity": "4",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            },
+            "tags_raw": "smb;syn-anomaly",
+            "tags": [
+              "smb",
+              "syn-anomaly"
+            ]
+          }
+        },
+        "observer": {
+          "hostname": "asa-ips-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.51.22",
+          "port": 54203
+        },
+        "destination": {
+          "ip": "203.0.113.97",
+          "port": 445
+        },
+        "@timestamp": "2026-11-21T20:31:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "45ff80ad1e8211b31e8722813fedd391a85c9d871b2542c79ef423106adbea19",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "68856d5b629677b315c12c6c22aad54bdeb8615af3e61cb9ea54b13e191d3c6c",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      }
+    },
+    {
+      "event_id": "d687843b379fdbc03875093ae633f798bf378afaf1e5f3e1fc75dda4a1bc61c0",
+      "device": "asa-fw-03",
+      "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-014-rfc1918-to-external-ssh"
+  ],
+  "seeded_variants_used": false
+}

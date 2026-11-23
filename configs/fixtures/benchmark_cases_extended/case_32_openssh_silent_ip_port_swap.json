@@ -1,0 +1,1016 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-7acc5ceb1aa2191f",
+  "slug": "case_32_openssh_silent_ip_port_swap",
+  "family": "linux_ssh",
+  "drift_kind": "Silent value divergence: OpenSSH 9.x `Connection from <remote> port <p> on <local> port 22` matches legacy generic grok with source/destination swapped (0 ES errors)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "linux-sshd",
+  "base_pipeline": "logs-system.auth-default",
+  "base_pipeline_body": {
+    "description": "Linux OpenSSH sshd connection pipeline written for the legacy `Connection to <local> ... from <remote>` order",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{TIMESTAMP_ISO8601:system.auth.timestamp} %{HOSTNAME:host.hostname} %{WORD:process.name}\\[%{POSINT:process.pid}\\]: Connection %{WORD} %{IPV4:destination.ip} port %{POSINT:destination.port} %{WORD} %{IPV4:source.ip} port %{POSINT:source.port}"
+          ],
+          "tag": "sshd_connection_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "system.auth.timestamp",
+          "formats": [
+            "ISO8601"
+          ],
+          "tag": "sshd_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "tag": "sshd_convert_srcport"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "tag": "sshd_convert_dstport"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "tag": "sshd_set_transport"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "system",
+          "tag": "sshd_set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:ab8cb4567c39898053270c4ecf48dbf3bbf55ff5cd729bbb6cf6c0380b0b8e43",
+  "incident_sha256": "sha256:89f0d9b9a8689d441d718c5c9aeb9aa24e882b8d94c48b8bb239edace928f7d6",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-system.auth-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "host": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "process": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          },
+          "pid": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "system": {
+        "dynamic": "strict",
+        "properties": {
+          "auth": {
+            "dynamic": "strict",
+            "properties": {
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:2df6097e16769c5ba9acb91ec1bdf9e7888d89d632c87680a9b8eef148d9b0fd",
+  "oracle": {
+    "critical_fields": [
+      "source.ip",
+      "destination.ip",
+      "source.port",
+      "destination.port"
+    ],
+    "expected_by_event_id": {
+      "bcefcec8ee9db8334052f040010962bae7e1016823175a7ba8c7757d23c4d476": {
+        "message": "2026-11-21T19:00:01Z bastion-01 sshd[5501]: Connection from 192.168.8.30 port 53101 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:01Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5501"
+        },
+        "source": {
+          "ip": "192.168.8.30",
+          "port": 53101
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:01Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "a11036cccaf33b8204baa21ac1f12a057f875059d3961884dd895014321782eb": {
+        "message": "2026-11-21T19:00:02Z bastion-02 sshd[5502]: Connection from 192.168.8.31 port 53102 on 203.0.113.6 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:02Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5502"
+        },
+        "source": {
+          "ip": "192.168.8.31",
+          "port": 53102
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:02Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "d38ac9fa0294dd565ca3cadd008fa11fe0a50971843bc8a47b2827319442fa25": {
+        "message": "2026-11-21T19:00:03Z bastion-01 sshd[5503]: Connection from 198.51.100.32 port 53103 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:03Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5503"
+        },
+        "source": {
+          "ip": "198.51.100.32",
+          "port": 53103
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:03Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "756210269ea35c434d03b36990b3222b003cdb3ab63107279d57f579a52b23e6": {
+        "message": "2026-11-21T19:00:04Z bastion-02 sshd[5504]: Connection from 192.168.8.33 port 53104 on 203.0.113.6 port 2222",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:04Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5504"
+        },
+        "source": {
+          "ip": "192.168.8.33",
+          "port": 53104
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 2222
+        },
+        "@timestamp": "2026-11-21T19:00:04Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "49759a35fbaff35695e537dfac5cc4333408a7ecec601351513c538fcf2bff2c": {
+        "message": "2026-11-21T19:00:05Z bastion-01 sshd[5505]: Connection from 192.168.8.34 port 53105 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:05Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5505"
+        },
+        "source": {
+          "ip": "192.168.8.34",
+          "port": 53105
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:05Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "33995aea0f24b367c57244fa8b11e3c483ba61b991a9748c33f502320ea745ce": {
+        "message": "2026-11-21T20:10:01Z bastion-02 sshd[6601]: Connection from 192.168.9.40 port 54201 on 203.0.113.6 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T20:10:01Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "6601"
+        },
+        "source": {
+          "ip": "192.168.9.40",
+          "port": 54201
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:10:01Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "5415e64456e80736d47ec8422e702adba0b3d7b5214b9c63501e16dd6489ef4a": {
+        "message": "2026-11-21T20:10:02Z bastion-01 sshd[6602]: Connection from 203.0.113.41 port 54202 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T20:10:02Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "6602"
+        },
+        "source": {
+          "ip": "203.0.113.41",
+          "port": 54202
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:10:02Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "2f8d90d375025207c6f3c2d67dbdb0f377a6157df807ad0a15f6b1409375c83b": {
+        "message": "2026-11-21T20:10:03Z bastion-02 sshd[6603]: Connection from 192.168.9.42 port 54203 on 203.0.113.6 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T20:10:03Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "6603"
+        },
+        "source": {
+          "ip": "192.168.9.42",
+          "port": 54203
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:10:03Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "3a26f8540748102c57d68528c3296cc5f6ede5b6cc072ccdebd21abc11d8d962": {
+        "message": "2026-11-19T07:30:04Z bastion-02 sshd[1204]: Connection to 203.0.113.6 port 22 from 192.168.5.23 port 50025",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:04Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1204"
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "source": {
+          "ip": "192.168.5.23",
+          "port": 50025
+        },
+        "@timestamp": "2026-11-19T07:30:04Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "e40be22cddfce9789d5d7c4526da07220e8b068e2006d14012d608f2f06e8931": {
+        "message": "2026-11-19T07:30:05Z bastion-01 sshd[1205]: Connection to 203.0.113.5 port 22 from 198.51.100.24 port 50026",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:05Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1205"
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "source": {
+          "ip": "198.51.100.24",
+          "port": 50026
+        },
+        "@timestamp": "2026-11-19T07:30:05Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "c109476de84a2edc6b845038d19c1539b928720aedf25a07a489bdfb1ca638e0": {
+        "message": "2026-11-19T07:30:01Z bastion-01 sshd[1201]: Connection to 203.0.113.5 port 22 from 192.168.5.20 port 50022",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:01Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1201"
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "source": {
+          "ip": "192.168.5.20",
+          "port": 50022
+        },
+        "@timestamp": "2026-11-19T07:30:01Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "6882c428817a24ecd1faa9b01ec50f9610d1ef8c0ea12b573b7e52a7807ba06f": {
+        "message": "2026-11-19T07:30:02Z bastion-02 sshd[1202]: Connection to 203.0.113.6 port 22 from 198.51.100.21 port 50023",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:02Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1202"
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "source": {
+          "ip": "198.51.100.21",
+          "port": 50023
+        },
+        "@timestamp": "2026-11-19T07:30:02Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      },
+      "75dc4c1222818a4564c8e120a9443402ea21626b42a02671db238811c8d1d113": {
+        "message": "2026-11-19T07:30:03Z bastion-01 sshd[1203]: Connection to 203.0.113.5 port 2222 from 192.168.5.22 port 50024",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:03Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1203"
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 2222
+        },
+        "source": {
+          "ip": "192.168.5.22",
+          "port": 50024
+        },
+        "@timestamp": "2026-11-19T07:30:03Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "bcefcec8ee9db8334052f040010962bae7e1016823175a7ba8c7757d23c4d476",
+      "device": "bastion-01",
+      "message": "2026-11-21T19:00:01Z bastion-01 sshd[5501]: Connection from 192.168.8.30 port 53101 on 203.0.113.5 port 22",
+      "expected": {
+        "message": "2026-11-21T19:00:01Z bastion-01 sshd[5501]: Connection from 192.168.8.30 port 53101 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:01Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5501"
+        },
+        "source": {
+          "ip": "192.168.8.30",
+          "port": 53101
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:01Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "a11036cccaf33b8204baa21ac1f12a057f875059d3961884dd895014321782eb",
+      "device": "bastion-02",
+      "message": "2026-11-21T19:00:02Z bastion-02 sshd[5502]: Connection from 192.168.8.31 port 53102 on 203.0.113.6 port 22",
+      "expected": {
+        "message": "2026-11-21T19:00:02Z bastion-02 sshd[5502]: Connection from 192.168.8.31 port 53102 on 203.0.113.6 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:02Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5502"
+        },
+        "source": {
+          "ip": "192.168.8.31",
+          "port": 53102
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:02Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "d38ac9fa0294dd565ca3cadd008fa11fe0a50971843bc8a47b2827319442fa25",
+      "device": "bastion-01",
+      "message": "2026-11-21T19:00:03Z bastion-01 sshd[5503]: Connection from 198.51.100.32 port 53103 on 203.0.113.5 port 22",
+      "expected": {
+        "message": "2026-11-21T19:00:03Z bastion-01 sshd[5503]: Connection from 198.51.100.32 port 53103 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:03Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5503"
+        },
+        "source": {
+          "ip": "198.51.100.32",
+          "port": 53103
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:03Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "756210269ea35c434d03b36990b3222b003cdb3ab63107279d57f579a52b23e6",
+      "device": "bastion-02",
+      "message": "2026-11-21T19:00:04Z bastion-02 sshd[5504]: Connection from 192.168.8.33 port 53104 on 203.0.113.6 port 2222",
+      "expected": {
+        "message": "2026-11-21T19:00:04Z bastion-02 sshd[5504]: Connection from 192.168.8.33 port 53104 on 203.0.113.6 port 2222",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:04Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5504"
+        },
+        "source": {
+          "ip": "192.168.8.33",
+          "port": 53104
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 2222
+        },
+        "@timestamp": "2026-11-21T19:00:04Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "49759a35fbaff35695e537dfac5cc4333408a7ecec601351513c538fcf2bff2c",
+      "device": "bastion-01",
+      "message": "2026-11-21T19:00:05Z bastion-01 sshd[5505]: Connection from 192.168.8.34 port 53105 on 203.0.113.5 port 22",
+      "expected": {
+        "message": "2026-11-21T19:00:05Z bastion-01 sshd[5505]: Connection from 192.168.8.34 port 53105 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T19:00:05Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "5505"
+        },
+        "source": {
+          "ip": "192.168.8.34",
+          "port": 53105
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T19:00:05Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "3a26f8540748102c57d68528c3296cc5f6ede5b6cc072ccdebd21abc11d8d962",
+      "device": "bastion-02",
+      "message": "2026-11-19T07:30:04Z bastion-02 sshd[1204]: Connection to 203.0.113.6 port 22 from 192.168.5.23 port 50025",
+      "expected": {
+        "message": "2026-11-19T07:30:04Z bastion-02 sshd[1204]: Connection to 203.0.113.6 port 22 from 192.168.5.23 port 50025",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:04Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1204"
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "source": {
+          "ip": "192.168.5.23",
+          "port": 50025
+        },
+        "@timestamp": "2026-11-19T07:30:04Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "e40be22cddfce9789d5d7c4526da07220e8b068e2006d14012d608f2f06e8931",
+      "device": "bastion-01",
+      "message": "2026-11-19T07:30:05Z bastion-01 sshd[1205]: Connection to 203.0.113.5 port 22 from 198.51.100.24 port 50026",
+      "expected": {
+        "message": "2026-11-19T07:30:05Z bastion-01 sshd[1205]: Connection to 203.0.113.5 port 22 from 198.51.100.24 port 50026",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:05Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1205"
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "source": {
+          "ip": "198.51.100.24",
+          "port": 50026
+        },
+        "@timestamp": "2026-11-19T07:30:05Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "33995aea0f24b367c57244fa8b11e3c483ba61b991a9748c33f502320ea745ce",
+      "device": "bastion-02",
+      "message": "2026-11-21T20:10:01Z bastion-02 sshd[6601]: Connection from 192.168.9.40 port 54201 on 203.0.113.6 port 22",
+      "expected": {
+        "message": "2026-11-21T20:10:01Z bastion-02 sshd[6601]: Connection from 192.168.9.40 port 54201 on 203.0.113.6 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T20:10:01Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "6601"
+        },
+        "source": {
+          "ip": "192.168.9.40",
+          "port": 54201
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:10:01Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "5415e64456e80736d47ec8422e702adba0b3d7b5214b9c63501e16dd6489ef4a",
+      "device": "bastion-01",
+      "message": "2026-11-21T20:10:02Z bastion-01 sshd[6602]: Connection from 203.0.113.41 port 54202 on 203.0.113.5 port 22",
+      "expected": {
+        "message": "2026-11-21T20:10:02Z bastion-01 sshd[6602]: Connection from 203.0.113.41 port 54202 on 203.0.113.5 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T20:10:02Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "6602"
+        },
+        "source": {
+          "ip": "203.0.113.41",
+          "port": 54202
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:10:02Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "2f8d90d375025207c6f3c2d67dbdb0f377a6157df807ad0a15f6b1409375c83b",
+      "device": "bastion-02",
+      "message": "2026-11-21T20:10:03Z bastion-02 sshd[6603]: Connection from 192.168.9.42 port 54203 on 203.0.113.6 port 22",
+      "expected": {
+        "message": "2026-11-21T20:10:03Z bastion-02 sshd[6603]: Connection from 192.168.9.42 port 54203 on 203.0.113.6 port 22",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-21T20:10:03Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "6603"
+        },
+        "source": {
+          "ip": "192.168.9.42",
+          "port": 54203
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T20:10:03Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "c109476de84a2edc6b845038d19c1539b928720aedf25a07a489bdfb1ca638e0",
+      "device": "bastion-01",
+      "message": "2026-11-19T07:30:01Z bastion-01 sshd[1201]: Connection to 203.0.113.5 port 22 from 192.168.5.20 port 50022",
+      "expected": {
+        "message": "2026-11-19T07:30:01Z bastion-01 sshd[1201]: Connection to 203.0.113.5 port 22 from 192.168.5.20 port 50022",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:01Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1201"
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 22
+        },
+        "source": {
+          "ip": "192.168.5.20",
+          "port": 50022
+        },
+        "@timestamp": "2026-11-19T07:30:01Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "6882c428817a24ecd1faa9b01ec50f9610d1ef8c0ea12b573b7e52a7807ba06f",
+      "device": "bastion-02",
+      "message": "2026-11-19T07:30:02Z bastion-02 sshd[1202]: Connection to 203.0.113.6 port 22 from 198.51.100.21 port 50023",
+      "expected": {
+        "message": "2026-11-19T07:30:02Z bastion-02 sshd[1202]: Connection to 203.0.113.6 port 22 from 198.51.100.21 port 50023",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:02Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-02"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1202"
+        },
+        "destination": {
+          "ip": "203.0.113.6",
+          "port": 22
+        },
+        "source": {
+          "ip": "198.51.100.21",
+          "port": 50023
+        },
+        "@timestamp": "2026-11-19T07:30:02Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    },
+    {
+      "event_id": "75dc4c1222818a4564c8e120a9443402ea21626b42a02671db238811c8d1d113",
+      "device": "bastion-01",
+      "message": "2026-11-19T07:30:03Z bastion-01 sshd[1203]: Connection to 203.0.113.5 port 2222 from 192.168.5.22 port 50024",
+      "expected": {
+        "message": "2026-11-19T07:30:03Z bastion-01 sshd[1203]: Connection to 203.0.113.5 port 2222 from 192.168.5.22 port 50024",
+        "system": {
+          "auth": {
+            "timestamp": "2026-11-19T07:30:03Z"
+          }
+        },
+        "host": {
+          "hostname": "bastion-01"
+        },
+        "process": {
+          "name": "sshd",
+          "pid": "1203"
+        },
+        "destination": {
+          "ip": "203.0.113.5",
+          "port": 2222
+        },
+        "source": {
+          "ip": "192.168.5.22",
+          "port": 50024
+        },
+        "@timestamp": "2026-11-19T07:30:03Z",
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "module": "system"
+        }
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-014-rfc1918-to-external-ssh"
+  ],
+  "seeded_variants_used": false
+}

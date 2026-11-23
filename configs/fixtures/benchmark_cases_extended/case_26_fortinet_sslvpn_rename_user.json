@@ -1,0 +1,889 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-a6eaf7f8a482f827",
+  "slug": "case_26_fortinet_sslvpn_rename_user",
+  "family": "fortinet_vpn",
+  "drift_kind": "FortiOS 7.6 SSL-VPN keys renamed remip/user -> srcip/srcuser; ECS source.ip/user.name renames must cover both",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "fortinet-firewall",
+  "base_pipeline": "logs-fortinet_fortigate.log-default",
+  "base_pipeline_body": {
+    "description": "Fortinet FortiGate SSL-VPN login event pipeline (kv + rename + conditional deny)",
+    "processors": [
+      {
+        "kv": {
+          "field": "message",
+          "field_split": " ",
+          "value_split": "=",
+          "target_field": "fortinet.vpn",
+          "tag": "forti_vpn_kv"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.vpn.remip",
+          "target_field": "source.ip",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_vpn_rename_remip"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.vpn.user",
+          "target_field": "user.name",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_vpn_rename_user"
+        }
+      },
+      {
+        "set": {
+          "field": "event.action",
+          "value": "deny",
+          "if": "ctx.fortinet?.vpn?.action == 'ssl-login-fail'",
+          "tag": "forti_vpn_set_deny"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "fortinet",
+          "tag": "forti_set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:1122b0c876d48fe1b1d0d5dd309b60036b079489c2b68e0c094fa69a84b71720",
+  "incident_sha256": "sha256:80bf1757d600b51a456cfa9cf077185a1b7eb371363051895b38f788867af493",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-fortinet_fortigate.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "action": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "vpn": {
+            "dynamic": "strict",
+            "properties": {
+              "action": {
+                "type": "keyword"
+              },
+              "devname": {
+                "type": "keyword"
+              },
+              "group": {
+                "type": "keyword"
+              },
+              "level": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "reason": {
+                "type": "keyword"
+              },
+              "subtype": {
+                "type": "keyword"
+              },
+              "tunneltype": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:a0cfd598ef1b05742abdbc8a7c2f9ac7de89b5301372e3813f9902714dcaaf7d",
+  "oracle": {
+    "critical_fields": [
+      "event.module",
+      "event.action",
+      "source.ip",
+      "user.name"
+    ],
+    "expected_by_event_id": {
+      "40996a8db14cc1d39ff046c7dffa3cf6bf1d5ead5dafea9afc1269db1183a899": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=203.0.113.60 srcuser=\"gwen.o\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.60"
+        },
+        "user": {
+          "name": "gwen.o"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "e15536604e4d185a999d91a0d308ce6d8272d8ca7953735c259b9774122a0656": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=198.51.100.61 srcuser=\"henry.p\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.61"
+        },
+        "user": {
+          "name": "henry.p"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "2cfdfa367b1de57aa29b64236993b08adf657ca5aca47cfa55f567875e14a35c": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=203.0.113.62 srcuser=\"ines.q\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_unknown_user"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.62"
+        },
+        "user": {
+          "name": "ines.q"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "5cbae0755ab11cbc0bffba5065dc5b6d6800b48651bb09ccee1319abf7bdd490": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.63 srcuser=\"jorge.s\" group=\"N/A\" reason=\"sslvpn_login_cert_checked_error\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_cert_checked_error"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.63"
+        },
+        "user": {
+          "name": "jorge.s"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "9fde32caa523bc150243b1c3d7b7b4bb82f5fdf3ce6624e4c3c4b9dd0f4128ca": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=203.0.113.64 srcuser=\"kenji.u\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.64"
+        },
+        "user": {
+          "name": "kenji.u"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "b0a2ec95126f8e2c5c32d116ede545c13794bba3a4963c75c2f5304ee18bda1d": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.70 srcuser=\"lena.w\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.70"
+        },
+        "user": {
+          "name": "lena.w"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "a7df9d986907b4f8bff4742d6dd20ae9bdb519269a419b2ccce74a98fe58da4b": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=203.0.113.71 srcuser=\"marco.x\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.71"
+        },
+        "user": {
+          "name": "marco.x"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "41b06585430fc655e6b08e2125170ac5945f97b8c3eb7aa8722a6feedfde37db": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.72 srcuser=\"nadia.y\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_unknown_user"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.72"
+        },
+        "user": {
+          "name": "nadia.y"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "f613043b3c00e19b749a4ad83ed1d0fdf0779b43b4c6ef06591537679563eaec": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" remip=198.51.100.53 user=\"elena.r\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.53"
+        },
+        "user": {
+          "name": "elena.r"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "a7c2c86371c2ffb891b26f6f356cba7cf5514cf1efc6104cd404baf0a9428150": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.54 user=\"farid.n\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.54"
+        },
+        "user": {
+          "name": "farid.n"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "3b47fa1aae9534a849394b8ec219bcd7553381cd818d1f4c7e5a64ed7abf3cc5": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.50 user=\"bob.t\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.50"
+        },
+        "user": {
+          "name": "bob.t"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "79fb60eebb4efd2e3660967096fc3ad837df4ff1066ac84b67d543bbb4a5a659": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" remip=198.51.100.51 user=\"carla.v\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.51"
+        },
+        "user": {
+          "name": "carla.v"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "6ba07cc596cbc53a70583280b976049a22f44e11382e889d853e9b23b4d610e2": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.52 user=\"dmitri.k\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_unknown_user"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.52"
+        },
+        "user": {
+          "name": "dmitri.k"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "40996a8db14cc1d39ff046c7dffa3cf6bf1d5ead5dafea9afc1269db1183a899",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=203.0.113.60 srcuser=\"gwen.o\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=203.0.113.60 srcuser=\"gwen.o\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.60"
+        },
+        "user": {
+          "name": "gwen.o"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "e15536604e4d185a999d91a0d308ce6d8272d8ca7953735c259b9774122a0656",
+      "device": "fgt-vpn-02",
+      "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=198.51.100.61 srcuser=\"henry.p\" group=\"N/A\" reason=\"login_successfully\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=198.51.100.61 srcuser=\"henry.p\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.61"
+        },
+        "user": {
+          "name": "henry.p"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "2cfdfa367b1de57aa29b64236993b08adf657ca5aca47cfa55f567875e14a35c",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=203.0.113.62 srcuser=\"ines.q\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=203.0.113.62 srcuser=\"ines.q\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_unknown_user"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.62"
+        },
+        "user": {
+          "name": "ines.q"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "5cbae0755ab11cbc0bffba5065dc5b6d6800b48651bb09ccee1319abf7bdd490",
+      "device": "fgt-vpn-02",
+      "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.63 srcuser=\"jorge.s\" group=\"N/A\" reason=\"sslvpn_login_cert_checked_error\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.63 srcuser=\"jorge.s\" group=\"N/A\" reason=\"sslvpn_login_cert_checked_error\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_cert_checked_error"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.63"
+        },
+        "user": {
+          "name": "jorge.s"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "9fde32caa523bc150243b1c3d7b7b4bb82f5fdf3ce6624e4c3c4b9dd0f4128ca",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=203.0.113.64 srcuser=\"kenji.u\" group=\"N/A\" reason=\"login_successfully\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=203.0.113.64 srcuser=\"kenji.u\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.64"
+        },
+        "user": {
+          "name": "kenji.u"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "f613043b3c00e19b749a4ad83ed1d0fdf0779b43b4c6ef06591537679563eaec",
+      "device": "fgt-vpn-02",
+      "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" remip=198.51.100.53 user=\"elena.r\" group=\"N/A\" reason=\"login_successfully\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" remip=198.51.100.53 user=\"elena.r\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.53"
+        },
+        "user": {
+          "name": "elena.r"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "a7c2c86371c2ffb891b26f6f356cba7cf5514cf1efc6104cd404baf0a9428150",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.54 user=\"farid.n\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.54 user=\"farid.n\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.54"
+        },
+        "user": {
+          "name": "farid.n"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "b0a2ec95126f8e2c5c32d116ede545c13794bba3a4963c75c2f5304ee18bda1d",
+      "device": "fgt-vpn-02",
+      "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.70 srcuser=\"lena.w\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.70 srcuser=\"lena.w\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.70"
+        },
+        "user": {
+          "name": "lena.w"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "a7df9d986907b4f8bff4742d6dd20ae9bdb519269a419b2ccce74a98fe58da4b",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=203.0.113.71 srcuser=\"marco.x\" group=\"N/A\" reason=\"login_successfully\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" srcip=203.0.113.71 srcuser=\"marco.x\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.71"
+        },
+        "user": {
+          "name": "marco.x"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "41b06585430fc655e6b08e2125170ac5945f97b8c3eb7aa8722a6feedfde37db",
+      "device": "fgt-vpn-02",
+      "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.72 srcuser=\"nadia.y\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" srcip=198.51.100.72 srcuser=\"nadia.y\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_unknown_user"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.72"
+        },
+        "user": {
+          "name": "nadia.y"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "3b47fa1aae9534a849394b8ec219bcd7553381cd818d1f4c7e5a64ed7abf3cc5",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.50 user=\"bob.t\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.50 user=\"bob.t\" group=\"N/A\" reason=\"sslvpn_login_permission_denied\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_permission_denied"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.50"
+        },
+        "user": {
+          "name": "bob.t"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "79fb60eebb4efd2e3660967096fc3ad837df4ff1066ac84b67d543bbb4a5a659",
+      "device": "fgt-vpn-02",
+      "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" remip=198.51.100.51 user=\"carla.v\" group=\"N/A\" reason=\"login_successfully\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-02\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"tunnel-up\" tunneltype=\"ssl-web\" remip=198.51.100.51 user=\"carla.v\" group=\"N/A\" reason=\"login_successfully\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-02",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "tunnel-up",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "login_successfully"
+          }
+        },
+        "source": {
+          "ip": "198.51.100.51"
+        },
+        "user": {
+          "name": "carla.v"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "6ba07cc596cbc53a70583280b976049a22f44e11382e889d853e9b23b4d610e2",
+      "device": "fgt-vpn-01",
+      "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.52 user=\"dmitri.k\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+      "expected": {
+        "message": "devname=\"fgt-vpn-01\" logid=\"0101039426\" type=\"event\" subtype=\"vpn\" level=\"alert\" action=\"ssl-login-fail\" tunneltype=\"ssl-web\" remip=203.0.113.52 user=\"dmitri.k\" group=\"N/A\" reason=\"sslvpn_login_unknown_user\"",
+        "fortinet": {
+          "vpn": {
+            "devname": "fgt-vpn-01",
+            "logid": "0101039426",
+            "type": "event",
+            "subtype": "vpn",
+            "level": "alert",
+            "action": "ssl-login-fail",
+            "tunneltype": "ssl-web",
+            "group": "N/A",
+            "reason": "sslvpn_login_unknown_user"
+          }
+        },
+        "source": {
+          "ip": "203.0.113.52"
+        },
+        "user": {
+          "name": "dmitri.k"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-015-fortinet-transfer-deny"
+  ],
+  "seeded_variants_used": false
+}

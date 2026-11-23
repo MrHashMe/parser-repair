@@ -1,0 +1,1121 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-67fdf8e8983ae2ab",
+  "slug": "case_20_asa_722022_vpn_kv_pipe",
+  "family": "cisco_asa_vpn",
+  "drift_kind": "kv field_split changed space -> pipe `|` (regex metachar; must be escaped) on 722022 SVC sessions",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA AnyConnect 722022 SVC session pipeline using kv + rename into ECS",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: SVC session %{GREEDYDATA:cisco.asa.kv_body}"
+          ],
+          "if": "ctx.message.contains('722022')",
+          "tag": "asa_722022_grok"
+        }
+      },
+      {
+        "kv": {
+          "field": "cisco.asa.kv_body",
+          "field_split": " ",
+          "value_split": "=",
+          "target_field": "cisco.asa.svc",
+          "include_keys": [
+            "group",
+            "user",
+            "ip",
+            "compression"
+          ],
+          "if": "ctx.event?.code == '722022'",
+          "tag": "asa_722022_kv"
+        }
+      },
+      {
+        "rename": {
+          "field": "cisco.asa.svc.user",
+          "target_field": "user.name",
+          "ignore_missing": true,
+          "override_target": true,
+          "if": "ctx.event?.code == '722022'",
+          "tag": "asa_722022_rename_user"
+        }
+      },
+      {
+        "rename": {
+          "field": "cisco.asa.svc.ip",
+          "target_field": "source.ip",
+          "ignore_missing": true,
+          "override_target": true,
+          "if": "ctx.event?.code == '722022'",
+          "tag": "asa_722022_rename_ip"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.event?.code == '722022'",
+          "tag": "asa_722022_date"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:25f4a04b49a95e2a719e7aa4cf3663394daf878e1a31476e4188e6611f135534",
+  "incident_sha256": "sha256:dd6bf4925110f4a6dbfc5812f22be488f685c8fb709ba1267641c61dceb7d6ef",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "kv_body": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "svc": {
+                "dynamic": "strict",
+                "properties": {
+                  "compression": {
+                    "type": "keyword"
+                  },
+                  "group": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "connection_id": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:e499c054ac03546f3f06de8d754b979cf7b9e2b567fafac27c9e84eb516b25d9",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "user.name",
+      "source.ip",
+      "cisco.asa.svc.group"
+    ],
+    "expected_by_event_id": {
+      "66cdf1a554d2c4686f1013385cb34332428c345817ad03852ac389b90f4dcf76": {
+        "message": "Nov 21 2026 16:01:01 asa-vpn-01 %ASA-6-722022: SVC session group=corp-eng|user=erin.k|ip=198.51.100.121|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng|user=erin.k|ip=198.51.100.121|compression=none",
+            "svc": {
+              "group": "corp-eng",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "erin.k"
+        },
+        "source": {
+          "ip": "198.51.100.121"
+        },
+        "@timestamp": "2026-11-21T16:01:01Z"
+      },
+      "4b1a5642160125865d66e6a617b05a48c0a0de5eb05a1258094b13e75b10b4b7": {
+        "message": "Nov 21 2026 16:01:02 asa-vpn-02 %ASA-6-722022: SVC session group=corp-sales|user=frank.m|ip=203.0.113.122|compression=deflate",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:02",
+            "severity": "6",
+            "kv_body": "group=corp-sales|user=frank.m|ip=203.0.113.122|compression=deflate",
+            "svc": {
+              "group": "corp-sales",
+              "compression": "deflate"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "frank.m"
+        },
+        "source": {
+          "ip": "203.0.113.122"
+        },
+        "@timestamp": "2026-11-21T16:01:02Z"
+      },
+      "d2eeef85edfb474cdc53b7330eed576852af8087bce6bdd5f87f49c2f15682c6": {
+        "message": "Nov 21 2026 16:01:03 asa-vpn-01 %ASA-6-722022: SVC session group=contractors|user=gina.r|ip=198.51.100.123|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:03",
+            "severity": "6",
+            "kv_body": "group=contractors|user=gina.r|ip=198.51.100.123|compression=none",
+            "svc": {
+              "group": "contractors",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "gina.r"
+        },
+        "source": {
+          "ip": "198.51.100.123"
+        },
+        "@timestamp": "2026-11-21T16:01:03Z"
+      },
+      "9d5e4c323f408492462b4316cba488a3ec7660768426028c9e97e93e437b4a17": {
+        "message": "Nov 21 2026 16:01:04 asa-vpn-02 %ASA-6-722022: SVC session group=corp-eng|user=hank.p|ip=203.0.113.124|compression=lzs",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:04",
+            "severity": "6",
+            "kv_body": "group=corp-eng|user=hank.p|ip=203.0.113.124|compression=lzs",
+            "svc": {
+              "group": "corp-eng",
+              "compression": "lzs"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "hank.p"
+        },
+        "source": {
+          "ip": "203.0.113.124"
+        },
+        "@timestamp": "2026-11-21T16:01:04Z"
+      },
+      "c3c9f9e6aaba1d12ec3a889f59fe4ec331ccddd8666b4d9e43af4ecd1cb5911f": {
+        "message": "Nov 21 2026 16:01:05 asa-vpn-01 %ASA-6-722022: SVC session group=corp-ops|user=ivy.t|ip=198.51.100.125|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:05",
+            "severity": "6",
+            "kv_body": "group=corp-ops|user=ivy.t|ip=198.51.100.125|compression=none",
+            "svc": {
+              "group": "corp-ops",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "ivy.t"
+        },
+        "source": {
+          "ip": "198.51.100.125"
+        },
+        "@timestamp": "2026-11-21T16:01:05Z"
+      },
+      "4b06fa08893a0b041137ced56063152315a6643649cc0c7783a19f90d0d88d0e": {
+        "message": "Nov 21 2026 17:21:01 asa-vpn-02 %ASA-6-722022: SVC session group=corp-finance|user=jack.w|ip=203.0.113.131|compression=deflate",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 17:21:01",
+            "severity": "6",
+            "kv_body": "group=corp-finance|user=jack.w|ip=203.0.113.131|compression=deflate",
+            "svc": {
+              "group": "corp-finance",
+              "compression": "deflate"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "jack.w"
+        },
+        "source": {
+          "ip": "203.0.113.131"
+        },
+        "@timestamp": "2026-11-21T17:21:01Z"
+      },
+      "61216b4b29765c006af4857bcd6238ad4c902add396c1756c03c650b190086d7": {
+        "message": "Nov 21 2026 17:21:02 asa-vpn-01 %ASA-6-722022: SVC session group=corp-eng|user=kara.l|ip=198.51.100.132|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 17:21:02",
+            "severity": "6",
+            "kv_body": "group=corp-eng|user=kara.l|ip=198.51.100.132|compression=none",
+            "svc": {
+              "group": "corp-eng",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "kara.l"
+        },
+        "source": {
+          "ip": "198.51.100.132"
+        },
+        "@timestamp": "2026-11-21T17:21:02Z"
+      },
+      "4855efbfe06f167748553cf3a474231dd18eef0d6f061239ddec01fbb05b3b75": {
+        "message": "Nov 21 2026 17:21:03 asa-vpn-02 %ASA-6-722022: SVC session group=partners|user=liam.o|ip=203.0.113.133|compression=lzs",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 17:21:03",
+            "severity": "6",
+            "kv_body": "group=partners|user=liam.o|ip=203.0.113.133|compression=lzs",
+            "svc": {
+              "group": "partners",
+              "compression": "lzs"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "liam.o"
+        },
+        "source": {
+          "ip": "203.0.113.133"
+        },
+        "@timestamp": "2026-11-21T17:21:03Z"
+      },
+      "fef6b013748a0faa8ba684eb8a48420e2244e0788273af86330c82dbb73d3e80": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      },
+      "5adcfa49f331f4ceb5a5dc1377d9d916c9c4eb2e57181e42a21158a20349637b": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      },
+      "8d4282696c34c9e2f9257bf1b651d904a719bf6f40daa92a9ddd0ac2518754b9": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "014963137fe58baa69302c1c28db136f9dc5f23725a6e11b0d35a4b2fd71b0cb": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      },
+      "3445ceda4447a215e9b2d5268e08220bd3d36606eb93a0072963675e6059c0b7": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "66cdf1a554d2c4686f1013385cb34332428c345817ad03852ac389b90f4dcf76",
+      "device": "asa-vpn-01",
+      "message": "Nov 21 2026 16:01:01 asa-vpn-01 %ASA-6-722022: SVC session group=corp-eng|user=erin.k|ip=198.51.100.121|compression=none",
+      "expected": {
+        "message": "Nov 21 2026 16:01:01 asa-vpn-01 %ASA-6-722022: SVC session group=corp-eng|user=erin.k|ip=198.51.100.121|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:01",
+            "severity": "6",
+            "kv_body": "group=corp-eng|user=erin.k|ip=198.51.100.121|compression=none",
+            "svc": {
+              "group": "corp-eng",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "erin.k"
+        },
+        "source": {
+          "ip": "198.51.100.121"
+        },
+        "@timestamp": "2026-11-21T16:01:01Z"
+      }
+    },
+    {
+      "event_id": "4b1a5642160125865d66e6a617b05a48c0a0de5eb05a1258094b13e75b10b4b7",
+      "device": "asa-vpn-02",
+      "message": "Nov 21 2026 16:01:02 asa-vpn-02 %ASA-6-722022: SVC session group=corp-sales|user=frank.m|ip=203.0.113.122|compression=deflate",
+      "expected": {
+        "message": "Nov 21 2026 16:01:02 asa-vpn-02 %ASA-6-722022: SVC session group=corp-sales|user=frank.m|ip=203.0.113.122|compression=deflate",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:02",
+            "severity": "6",
+            "kv_body": "group=corp-sales|user=frank.m|ip=203.0.113.122|compression=deflate",
+            "svc": {
+              "group": "corp-sales",
+              "compression": "deflate"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "frank.m"
+        },
+        "source": {
+          "ip": "203.0.113.122"
+        },
+        "@timestamp": "2026-11-21T16:01:02Z"
+      }
+    },
+    {
+      "event_id": "d2eeef85edfb474cdc53b7330eed576852af8087bce6bdd5f87f49c2f15682c6",
+      "device": "asa-vpn-01",
+      "message": "Nov 21 2026 16:01:03 asa-vpn-01 %ASA-6-722022: SVC session group=contractors|user=gina.r|ip=198.51.100.123|compression=none",
+      "expected": {
+        "message": "Nov 21 2026 16:01:03 asa-vpn-01 %ASA-6-722022: SVC session group=contractors|user=gina.r|ip=198.51.100.123|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:03",
+            "severity": "6",
+            "kv_body": "group=contractors|user=gina.r|ip=198.51.100.123|compression=none",
+            "svc": {
+              "group": "contractors",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "gina.r"
+        },
+        "source": {
+          "ip": "198.51.100.123"
+        },
+        "@timestamp": "2026-11-21T16:01:03Z"
+      }
+    },
+    {
+      "event_id": "9d5e4c323f408492462b4316cba488a3ec7660768426028c9e97e93e437b4a17",
+      "device": "asa-vpn-02",
+      "message": "Nov 21 2026 16:01:04 asa-vpn-02 %ASA-6-722022: SVC session group=corp-eng|user=hank.p|ip=203.0.113.124|compression=lzs",
+      "expected": {
+        "message": "Nov 21 2026 16:01:04 asa-vpn-02 %ASA-6-722022: SVC session group=corp-eng|user=hank.p|ip=203.0.113.124|compression=lzs",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:04",
+            "severity": "6",
+            "kv_body": "group=corp-eng|user=hank.p|ip=203.0.113.124|compression=lzs",
+            "svc": {
+              "group": "corp-eng",
+              "compression": "lzs"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "hank.p"
+        },
+        "source": {
+          "ip": "203.0.113.124"
+        },
+        "@timestamp": "2026-11-21T16:01:04Z"
+      }
+    },
+    {
+      "event_id": "c3c9f9e6aaba1d12ec3a889f59fe4ec331ccddd8666b4d9e43af4ecd1cb5911f",
+      "device": "asa-vpn-01",
+      "message": "Nov 21 2026 16:01:05 asa-vpn-01 %ASA-6-722022: SVC session group=corp-ops|user=ivy.t|ip=198.51.100.125|compression=none",
+      "expected": {
+        "message": "Nov 21 2026 16:01:05 asa-vpn-01 %ASA-6-722022: SVC session group=corp-ops|user=ivy.t|ip=198.51.100.125|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 16:01:05",
+            "severity": "6",
+            "kv_body": "group=corp-ops|user=ivy.t|ip=198.51.100.125|compression=none",
+            "svc": {
+              "group": "corp-ops",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "ivy.t"
+        },
+        "source": {
+          "ip": "198.51.100.125"
+        },
+        "@timestamp": "2026-11-21T16:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "fef6b013748a0faa8ba684eb8a48420e2244e0788273af86330c82dbb73d3e80",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+      "expected": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      }
+    },
+    {
+      "event_id": "5adcfa49f331f4ceb5a5dc1377d9d916c9c4eb2e57181e42a21158a20349637b",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+      "expected": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "4b06fa08893a0b041137ced56063152315a6643649cc0c7783a19f90d0d88d0e",
+      "device": "asa-vpn-02",
+      "message": "Nov 21 2026 17:21:01 asa-vpn-02 %ASA-6-722022: SVC session group=corp-finance|user=jack.w|ip=203.0.113.131|compression=deflate",
+      "expected": {
+        "message": "Nov 21 2026 17:21:01 asa-vpn-02 %ASA-6-722022: SVC session group=corp-finance|user=jack.w|ip=203.0.113.131|compression=deflate",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 17:21:01",
+            "severity": "6",
+            "kv_body": "group=corp-finance|user=jack.w|ip=203.0.113.131|compression=deflate",
+            "svc": {
+              "group": "corp-finance",
+              "compression": "deflate"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "jack.w"
+        },
+        "source": {
+          "ip": "203.0.113.131"
+        },
+        "@timestamp": "2026-11-21T17:21:01Z"
+      }
+    },
+    {
+      "event_id": "61216b4b29765c006af4857bcd6238ad4c902add396c1756c03c650b190086d7",
+      "device": "asa-vpn-01",
+      "message": "Nov 21 2026 17:21:02 asa-vpn-01 %ASA-6-722022: SVC session group=corp-eng|user=kara.l|ip=198.51.100.132|compression=none",
+      "expected": {
+        "message": "Nov 21 2026 17:21:02 asa-vpn-01 %ASA-6-722022: SVC session group=corp-eng|user=kara.l|ip=198.51.100.132|compression=none",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 17:21:02",
+            "severity": "6",
+            "kv_body": "group=corp-eng|user=kara.l|ip=198.51.100.132|compression=none",
+            "svc": {
+              "group": "corp-eng",
+              "compression": "none"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-01"
+        },
+        "user": {
+          "name": "kara.l"
+        },
+        "source": {
+          "ip": "198.51.100.132"
+        },
+        "@timestamp": "2026-11-21T17:21:02Z"
+      }
+    },
+    {
+      "event_id": "4855efbfe06f167748553cf3a474231dd18eef0d6f061239ddec01fbb05b3b75",
+      "device": "asa-vpn-02",
+      "message": "Nov 21 2026 17:21:03 asa-vpn-02 %ASA-6-722022: SVC session group=partners|user=liam.o|ip=203.0.113.133|compression=lzs",
+      "expected": {
+        "message": "Nov 21 2026 17:21:03 asa-vpn-02 %ASA-6-722022: SVC session group=partners|user=liam.o|ip=203.0.113.133|compression=lzs",
+        "event": {
+          "module": "cisco_asa",
+          "code": "722022"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 17:21:03",
+            "severity": "6",
+            "kv_body": "group=partners|user=liam.o|ip=203.0.113.133|compression=lzs",
+            "svc": {
+              "group": "partners",
+              "compression": "lzs"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-vpn-02"
+        },
+        "user": {
+          "name": "liam.o"
+        },
+        "source": {
+          "ip": "203.0.113.133"
+        },
+        "@timestamp": "2026-11-21T17:21:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "8d4282696c34c9e2f9257bf1b651d904a719bf6f40daa92a9ddd0ac2518754b9",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "014963137fe58baa69302c1c28db136f9dc5f23725a6e11b0d35a4b2fd71b0cb",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      }
+    },
+    {
+      "event_id": "3445ceda4447a215e9b2d5268e08220bd3d36606eb93a0072963675e6059c0b7",
+      "device": "asa-fw-03",
+      "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [],
+  "seeded_variants_used": false
+}

@@ -1,0 +1,1154 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-d9e1521411b7bf69",
+  "slug": "case_17_asa_302020_icmp_ftd",
+  "family": "cisco_asa_conn",
+  "drift_kind": "%ASA-6-302020 -> %FTD-6-302020 ICMP prefix drift + missing destination.port integer convert (2-op)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA ICMP connection pipeline (302020 built / 302021 teardown) after FTD 7.4 migration",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection for faddr %{IPV4:source.ip}/%{INT:source.port} gaddr %{IPV4:destination.nat.ip}/%{INT:destination.nat.port} laddr %{IPV4:destination.ip}/%{INT:destination.port} type %{INT:cisco.asa.icmp_type} code %{INT:cisco.asa.icmp_code}"
+          ],
+          "if": "ctx.message.contains('302020')",
+          "tag": "asa_302020_grok"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Teardown %{WORD:network.transport} connection for faddr %{IPV4:source.ip}/%{INT:source.port} gaddr %{IPV4:destination.nat.ip}/%{INT:destination.nat.port} laddr %{IPV4:destination.ip}/%{INT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302021')",
+          "tag": "legacy_302021_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "tag": "asa_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302021')",
+          "tag": "legacy_302021_dst_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.nat.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "convert_nat_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "icmp",
+          "if": "ctx.network?.transport == 'ICMP'",
+          "tag": "normalize_icmp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:98487cf5bd42c23a0797d9abf8d448a86cb1394379a90eb70327a3471422029b",
+  "incident_sha256": "sha256:a3e913367578ee5821f4dde9f3129e9efa8dc2eea1091b6bd804a9383ad34888",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "icmp_code": {
+                "type": "keyword"
+              },
+              "icmp_type": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "nat": {
+            "dynamic": "strict",
+            "properties": {
+              "ip": {
+                "type": "ip"
+              },
+              "port": {
+                "type": "integer"
+              }
+            }
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "direction": {
+            "type": "keyword"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:08ae650a4b4757f8750e4948a95d0f3f7ebdbe3c90abbb0869c92aba09428641",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "source.ip",
+      "destination.ip",
+      "destination.port",
+      "network.transport"
+    ],
+    "expected_by_event_id": {
+      "9d8de46199bf690223653c5dd0656a3a58c4d202163305eb5ccce431072b0770": {
+        "message": "Nov 21 2026 10:01:01 asa-fw-01 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.41/41 gaddr 192.0.2.20/0 laddr 10.1.2.5/0 type 8 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:01",
+            "severity": "6",
+            "icmp_type": "8",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.41",
+          "port": 41
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.20",
+            "port": 0
+          },
+          "ip": "10.1.2.5",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:01Z"
+      },
+      "c02522fddeca78ff68435395f296f9fc5cf15ac359a6775028026608027436d7": {
+        "message": "Nov 21 2026 10:01:02 asa-fw-02 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.42/42 gaddr 192.0.2.21/0 laddr 10.1.2.6/0 type 8 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:02",
+            "severity": "6",
+            "icmp_type": "8",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.42",
+          "port": 42
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.21",
+            "port": 0
+          },
+          "ip": "10.1.2.6",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:02Z"
+      },
+      "7ca0c4c4ad73193bbd66d7c17fa148bc19f57ef6a44166ec737797551fc74530": {
+        "message": "Nov 21 2026 10:01:03 asa-fw-03 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.43/43 gaddr 192.0.2.22/0 laddr 10.1.2.7/0 type 0 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:03",
+            "severity": "6",
+            "icmp_type": "0",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.43",
+          "port": 43
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.22",
+            "port": 0
+          },
+          "ip": "10.1.2.7",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:03Z"
+      },
+      "6635854919ca8937be6f2d43422c7f1766759559faca7871d1a1864ee9235620": {
+        "message": "Nov 21 2026 10:01:04 asa-fw-01 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.44/44 gaddr 192.0.2.23/0 laddr 10.1.2.8/0 type 3 code 3",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:04",
+            "severity": "6",
+            "icmp_type": "3",
+            "icmp_code": "3"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.44",
+          "port": 44
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.23",
+            "port": 0
+          },
+          "ip": "10.1.2.8",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:04Z"
+      },
+      "78b2951b66981ca5facd52ba469d8fd8d9e902df8ee18a580751654fc8c70146": {
+        "message": "Nov 21 2026 10:01:05 asa-fw-02 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.45/45 gaddr 192.0.2.24/0 laddr 10.1.2.9/0 type 11 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:05",
+            "severity": "6",
+            "icmp_type": "11",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.45",
+          "port": 45
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.24",
+            "port": 0
+          },
+          "ip": "10.1.2.9",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:05Z"
+      },
+      "fc9c6d5b2bb0e0e97b7e91cd7d96394e11e0eeb194521408acd5bcaaa3b4de0e": {
+        "message": "Nov 21 2026 11:02:01 asa-fw-03 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.61/61 gaddr 192.0.2.30/0 laddr 10.1.3.5/0 type 8 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 11:02:01",
+            "severity": "6",
+            "icmp_type": "8",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.61",
+          "port": 61
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.30",
+            "port": 0
+          },
+          "ip": "10.1.3.5",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T11:02:01Z"
+      },
+      "f6635dc5f4f07414226e78257cbb3755627a211e7ae6bc0c366f8ef6f80a2f40": {
+        "message": "Nov 21 2026 11:02:02 asa-fw-01 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.62/62 gaddr 192.0.2.31/0 laddr 10.1.3.6/0 type 0 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 11:02:02",
+            "severity": "6",
+            "icmp_type": "0",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.62",
+          "port": 62
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.31",
+            "port": 0
+          },
+          "ip": "10.1.3.6",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T11:02:02Z"
+      },
+      "ef801658982644790d0973c299875b0b5a93bb8290e2cae4f2d1e04e0174b450": {
+        "message": "Nov 21 2026 11:02:03 asa-fw-02 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.63/63 gaddr 192.0.2.32/0 laddr 10.1.3.7/0 type 13 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 11:02:03",
+            "severity": "6",
+            "icmp_type": "13",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.63",
+          "port": 63
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.32",
+            "port": 0
+          },
+          "ip": "10.1.3.7",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T11:02:03Z"
+      },
+      "4bd27e18175f92aacf526b5430822e0b616d9bbc1e59dfd6e1d8a060f734af7a": {
+        "message": "Nov 19 2026 07:04:14 asa-fw-03 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.21/21 gaddr 192.0.2.13/0 laddr 10.1.1.8/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:04:14",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.21",
+          "port": 21
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.13",
+            "port": 0
+          },
+          "ip": "10.1.1.8",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:04:14Z"
+      },
+      "5e61830fb8edf0044891d4dce8486a8bad38180afa61bbc96d76466b2db252fa": {
+        "message": "Nov 19 2026 07:05:15 asa-fw-02 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.22/22 gaddr 192.0.2.14/0 laddr 10.1.1.9/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:05:15",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.22",
+          "port": 22
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.14",
+            "port": 0
+          },
+          "ip": "10.1.1.9",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:05:15Z"
+      },
+      "8711e82bf0d1b55a0f6a936c2ea70d83e097116575a6824df6cc2d83eb7928e5": {
+        "message": "Nov 19 2026 07:01:11 asa-fw-01 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.7/11 gaddr 192.0.2.10/0 laddr 10.1.1.5/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:01:11",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.7",
+          "port": 11
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.10",
+            "port": 0
+          },
+          "ip": "10.1.1.5",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:01:11Z"
+      },
+      "03ddae5cef3d559cf734e0122897f85b43ae9a4d3ae5a3657ee71538c588b3ba": {
+        "message": "Nov 19 2026 07:02:12 asa-fw-02 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.8/12 gaddr 192.0.2.11/0 laddr 10.1.1.6/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:02:12",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.8",
+          "port": 12
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.11",
+            "port": 0
+          },
+          "ip": "10.1.1.6",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:02:12Z"
+      },
+      "82522da518933d49bb694057e4f5abc4d8aed3d89ffa5c78f5194f99d6aafd6b": {
+        "message": "Nov 19 2026 07:03:13 asa-fw-01 %ASA-6-302021: Teardown ICMP connection for faddr 203.0.113.9/13 gaddr 192.0.2.12/0 laddr 10.1.1.7/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:03:13",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.9",
+          "port": 13
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.12",
+            "port": 0
+          },
+          "ip": "10.1.1.7",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:03:13Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "9d8de46199bf690223653c5dd0656a3a58c4d202163305eb5ccce431072b0770",
+      "device": "asa-fw-01",
+      "message": "Nov 21 2026 10:01:01 asa-fw-01 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.41/41 gaddr 192.0.2.20/0 laddr 10.1.2.5/0 type 8 code 0",
+      "expected": {
+        "message": "Nov 21 2026 10:01:01 asa-fw-01 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.41/41 gaddr 192.0.2.20/0 laddr 10.1.2.5/0 type 8 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:01",
+            "severity": "6",
+            "icmp_type": "8",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.41",
+          "port": 41
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.20",
+            "port": 0
+          },
+          "ip": "10.1.2.5",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:01Z"
+      }
+    },
+    {
+      "event_id": "c02522fddeca78ff68435395f296f9fc5cf15ac359a6775028026608027436d7",
+      "device": "asa-fw-02",
+      "message": "Nov 21 2026 10:01:02 asa-fw-02 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.42/42 gaddr 192.0.2.21/0 laddr 10.1.2.6/0 type 8 code 0",
+      "expected": {
+        "message": "Nov 21 2026 10:01:02 asa-fw-02 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.42/42 gaddr 192.0.2.21/0 laddr 10.1.2.6/0 type 8 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:02",
+            "severity": "6",
+            "icmp_type": "8",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.42",
+          "port": 42
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.21",
+            "port": 0
+          },
+          "ip": "10.1.2.6",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:02Z"
+      }
+    },
+    {
+      "event_id": "7ca0c4c4ad73193bbd66d7c17fa148bc19f57ef6a44166ec737797551fc74530",
+      "device": "asa-fw-03",
+      "message": "Nov 21 2026 10:01:03 asa-fw-03 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.43/43 gaddr 192.0.2.22/0 laddr 10.1.2.7/0 type 0 code 0",
+      "expected": {
+        "message": "Nov 21 2026 10:01:03 asa-fw-03 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.43/43 gaddr 192.0.2.22/0 laddr 10.1.2.7/0 type 0 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:03",
+            "severity": "6",
+            "icmp_type": "0",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.43",
+          "port": 43
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.22",
+            "port": 0
+          },
+          "ip": "10.1.2.7",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:03Z"
+      }
+    },
+    {
+      "event_id": "6635854919ca8937be6f2d43422c7f1766759559faca7871d1a1864ee9235620",
+      "device": "asa-fw-01",
+      "message": "Nov 21 2026 10:01:04 asa-fw-01 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.44/44 gaddr 192.0.2.23/0 laddr 10.1.2.8/0 type 3 code 3",
+      "expected": {
+        "message": "Nov 21 2026 10:01:04 asa-fw-01 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.44/44 gaddr 192.0.2.23/0 laddr 10.1.2.8/0 type 3 code 3",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:04",
+            "severity": "6",
+            "icmp_type": "3",
+            "icmp_code": "3"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.44",
+          "port": 44
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.23",
+            "port": 0
+          },
+          "ip": "10.1.2.8",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:04Z"
+      }
+    },
+    {
+      "event_id": "78b2951b66981ca5facd52ba469d8fd8d9e902df8ee18a580751654fc8c70146",
+      "device": "asa-fw-02",
+      "message": "Nov 21 2026 10:01:05 asa-fw-02 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.45/45 gaddr 192.0.2.24/0 laddr 10.1.2.9/0 type 11 code 0",
+      "expected": {
+        "message": "Nov 21 2026 10:01:05 asa-fw-02 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.45/45 gaddr 192.0.2.24/0 laddr 10.1.2.9/0 type 11 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 10:01:05",
+            "severity": "6",
+            "icmp_type": "11",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.45",
+          "port": 45
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.24",
+            "port": 0
+          },
+          "ip": "10.1.2.9",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T10:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "4bd27e18175f92aacf526b5430822e0b616d9bbc1e59dfd6e1d8a060f734af7a",
+      "device": "asa-fw-03",
+      "message": "Nov 19 2026 07:04:14 asa-fw-03 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.21/21 gaddr 192.0.2.13/0 laddr 10.1.1.8/0",
+      "expected": {
+        "message": "Nov 19 2026 07:04:14 asa-fw-03 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.21/21 gaddr 192.0.2.13/0 laddr 10.1.1.8/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:04:14",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.21",
+          "port": 21
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.13",
+            "port": 0
+          },
+          "ip": "10.1.1.8",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:04:14Z"
+      }
+    },
+    {
+      "event_id": "5e61830fb8edf0044891d4dce8486a8bad38180afa61bbc96d76466b2db252fa",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 07:05:15 asa-fw-02 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.22/22 gaddr 192.0.2.14/0 laddr 10.1.1.9/0",
+      "expected": {
+        "message": "Nov 19 2026 07:05:15 asa-fw-02 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.22/22 gaddr 192.0.2.14/0 laddr 10.1.1.9/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:05:15",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.22",
+          "port": 22
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.14",
+            "port": 0
+          },
+          "ip": "10.1.1.9",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:05:15Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "fc9c6d5b2bb0e0e97b7e91cd7d96394e11e0eeb194521408acd5bcaaa3b4de0e",
+      "device": "asa-fw-03",
+      "message": "Nov 21 2026 11:02:01 asa-fw-03 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.61/61 gaddr 192.0.2.30/0 laddr 10.1.3.5/0 type 8 code 0",
+      "expected": {
+        "message": "Nov 21 2026 11:02:01 asa-fw-03 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.61/61 gaddr 192.0.2.30/0 laddr 10.1.3.5/0 type 8 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 11:02:01",
+            "severity": "6",
+            "icmp_type": "8",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.61",
+          "port": 61
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.30",
+            "port": 0
+          },
+          "ip": "10.1.3.5",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T11:02:01Z"
+      }
+    },
+    {
+      "event_id": "f6635dc5f4f07414226e78257cbb3755627a211e7ae6bc0c366f8ef6f80a2f40",
+      "device": "asa-fw-01",
+      "message": "Nov 21 2026 11:02:02 asa-fw-01 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.62/62 gaddr 192.0.2.31/0 laddr 10.1.3.6/0 type 0 code 0",
+      "expected": {
+        "message": "Nov 21 2026 11:02:02 asa-fw-01 %FTD-6-302020: Built outbound ICMP connection for faddr 198.51.100.62/62 gaddr 192.0.2.31/0 laddr 10.1.3.6/0 type 0 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 11:02:02",
+            "severity": "6",
+            "icmp_type": "0",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.62",
+          "port": 62
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.31",
+            "port": 0
+          },
+          "ip": "10.1.3.6",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T11:02:02Z"
+      }
+    },
+    {
+      "event_id": "ef801658982644790d0973c299875b0b5a93bb8290e2cae4f2d1e04e0174b450",
+      "device": "asa-fw-02",
+      "message": "Nov 21 2026 11:02:03 asa-fw-02 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.63/63 gaddr 192.0.2.32/0 laddr 10.1.3.7/0 type 13 code 0",
+      "expected": {
+        "message": "Nov 21 2026 11:02:03 asa-fw-02 %FTD-6-302020: Built inbound ICMP connection for faddr 203.0.113.63/63 gaddr 192.0.2.32/0 laddr 10.1.3.7/0 type 13 code 0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 11:02:03",
+            "severity": "6",
+            "icmp_type": "13",
+            "icmp_code": "0"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302020",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "inbound",
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.63",
+          "port": 63
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.32",
+            "port": 0
+          },
+          "ip": "10.1.3.7",
+          "port": 0
+        },
+        "@timestamp": "2026-11-21T11:02:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "8711e82bf0d1b55a0f6a936c2ea70d83e097116575a6824df6cc2d83eb7928e5",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 07:01:11 asa-fw-01 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.7/11 gaddr 192.0.2.10/0 laddr 10.1.1.5/0",
+      "expected": {
+        "message": "Nov 19 2026 07:01:11 asa-fw-01 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.7/11 gaddr 192.0.2.10/0 laddr 10.1.1.5/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:01:11",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.7",
+          "port": 11
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.10",
+            "port": 0
+          },
+          "ip": "10.1.1.5",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:01:11Z"
+      }
+    },
+    {
+      "event_id": "03ddae5cef3d559cf734e0122897f85b43ae9a4d3ae5a3657ee71538c588b3ba",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 07:02:12 asa-fw-02 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.8/12 gaddr 192.0.2.11/0 laddr 10.1.1.6/0",
+      "expected": {
+        "message": "Nov 19 2026 07:02:12 asa-fw-02 %ASA-6-302021: Teardown ICMP connection for faddr 198.51.100.8/12 gaddr 192.0.2.11/0 laddr 10.1.1.6/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:02:12",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "198.51.100.8",
+          "port": 12
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.11",
+            "port": 0
+          },
+          "ip": "10.1.1.6",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:02:12Z"
+      }
+    },
+    {
+      "event_id": "82522da518933d49bb694057e4f5abc4d8aed3d89ffa5c78f5194f99d6aafd6b",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 07:03:13 asa-fw-01 %ASA-6-302021: Teardown ICMP connection for faddr 203.0.113.9/13 gaddr 192.0.2.12/0 laddr 10.1.1.7/0",
+      "expected": {
+        "message": "Nov 19 2026 07:03:13 asa-fw-01 %ASA-6-302021: Teardown ICMP connection for faddr 203.0.113.9/13 gaddr 192.0.2.12/0 laddr 10.1.1.7/0",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 07:03:13",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302021",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "transport": "icmp"
+        },
+        "source": {
+          "ip": "203.0.113.9",
+          "port": 13
+        },
+        "destination": {
+          "nat": {
+            "ip": "192.0.2.12",
+            "port": 0
+          },
+          "ip": "10.1.1.7",
+          "port": 0
+        },
+        "@timestamp": "2026-11-19T07:03:13Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [],
+  "seeded_variants_used": false
+}

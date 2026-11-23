@@ -1,0 +1,1180 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-9393879442b2b945",
+  "slug": "case_18_asa_106015_deny_tcp_rename",
+  "family": "cisco_asa_acl",
+  "drift_kind": "Field rename cisco.asa.action -> event.action (106015 deny TCP no connection; ECS template upgrade)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 106015 stateless deny pipeline whose action rename still targets legacy event.original",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: %{WORD:cisco.asa.action} %{WORD:network.transport} \\(no connection\\) from %{IPV4:source.ip}/%{POSINT:source.port} to %{IPV4:destination.ip}/%{POSINT:destination.port} flags %{WORD:cisco.asa.tcp_flags} on interface %{WORD:cisco.asa.interface.in}"
+          ],
+          "if": "ctx.message.contains('106015')",
+          "tag": "asa_106015_grok"
+        }
+      },
+      {
+        "rename": {
+          "field": "cisco.asa.action",
+          "target_field": "event.original",
+          "ignore_missing": true,
+          "override_target": true,
+          "if": "ctx.message.contains('106015')",
+          "tag": "asa_106015_rename_action"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('106015')",
+          "tag": "asa_106015_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('106015')",
+          "tag": "asa_106015_convert_src_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('106015')",
+          "tag": "asa_106015_convert_dst_port"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:c391b1ca4a637970c3d6af49487e2d2a2d2e5194b8895673a4b14802aeaf8b13",
+  "incident_sha256": "sha256:65fe4c73556c00879945d9024a851cb7ede8636f7c408e93d97ad81a54b4919c",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "tcp_flags": {
+                "type": "keyword"
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "action": {
+            "type": "keyword"
+          },
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "connection_id": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:3a377a1400a4146b44da16904615107cf761763e930872c92294b2ead378fed0",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "event.action",
+      "source.ip",
+      "destination.ip",
+      "destination.port"
+    ],
+    "expected_by_event_id": {
+      "e5d23f6947b4fdb72e0814899d0e4dc530b75476b028a5338a2f3bd4d27e48bf": {
+        "message": "Nov 21 2026 12:01:01 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.10/51101 to 203.0.113.70/22 flags RST on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:01",
+            "severity": "6",
+            "tcp_flags": "RST",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.40.10",
+          "port": 51101
+        },
+        "destination": {
+          "ip": "203.0.113.70",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T12:01:01Z"
+      },
+      "4613ec15651d87e01633d9668245f4ea662fe7268359cb5e65c90aad4ab19413": {
+        "message": "Nov 21 2026 12:01:02 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.11/51102 to 198.51.100.71/443 flags FIN on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:02",
+            "severity": "6",
+            "tcp_flags": "FIN",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.40.11",
+          "port": 51102
+        },
+        "destination": {
+          "ip": "198.51.100.71",
+          "port": 443
+        },
+        "@timestamp": "2026-11-21T12:01:02Z"
+      },
+      "4fd4067dfcb12e22f61a5280cf5ab807d13fff725afca26ffaa987d8a1873960": {
+        "message": "Nov 21 2026 12:01:03 asa-fw-03 %ASA-6-106015: Deny TCP (no connection) from 203.0.113.72/51103 to 192.0.2.73/80 flags ACK on interface outside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:03",
+            "severity": "6",
+            "tcp_flags": "ACK",
+            "interface": {
+              "in": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "203.0.113.72",
+          "port": 51103
+        },
+        "destination": {
+          "ip": "192.0.2.73",
+          "port": 80
+        },
+        "@timestamp": "2026-11-21T12:01:03Z"
+      },
+      "fcfe4dbe7f5394f329e3e249e7f4de4325b21affc84c99912784676718aa01fd": {
+        "message": "Nov 21 2026 12:01:04 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.14/51104 to 203.0.113.74/22 flags PSH on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:04",
+            "severity": "6",
+            "tcp_flags": "PSH",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.40.14",
+          "port": 51104
+        },
+        "destination": {
+          "ip": "203.0.113.74",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T12:01:04Z"
+      },
+      "3745b9dacc701f821a22704a7d45c98e750316c90737dd5e53f7b8ea240d47f0": {
+        "message": "Nov 21 2026 12:01:05 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 198.51.100.75/51105 to 192.0.2.76/8443 flags RST on interface outside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:05",
+            "severity": "6",
+            "tcp_flags": "RST",
+            "interface": {
+              "in": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "198.51.100.75",
+          "port": 51105
+        },
+        "destination": {
+          "ip": "192.0.2.76",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-21T12:01:05Z"
+      },
+      "15f5b9cb866ebf0de1eebfaf999b16f888b5a4104f993f38fe8fd4b69661e7b1": {
+        "message": "Nov 21 2026 13:05:01 asa-fw-03 %ASA-6-106015: Deny TCP (no connection) from 192.168.41.20/52201 to 203.0.113.80/22 flags RST on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 13:05:01",
+            "severity": "6",
+            "tcp_flags": "RST",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.41.20",
+          "port": 52201
+        },
+        "destination": {
+          "ip": "203.0.113.80",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T13:05:01Z"
+      },
+      "2add1320dbb82eaa79a08862cf0c2943a7897512715ea0c82b26dcbfdfcfbd6b": {
+        "message": "Nov 21 2026 13:05:02 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 203.0.113.81/52202 to 192.0.2.82/3389 flags SYN on interface outside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 13:05:02",
+            "severity": "6",
+            "tcp_flags": "SYN",
+            "interface": {
+              "in": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "203.0.113.81",
+          "port": 52202
+        },
+        "destination": {
+          "ip": "192.0.2.82",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-21T13:05:02Z"
+      },
+      "33fe5198353a75f12a703a97062b8ad2120da0929c91ca205d0507af1963f08d": {
+        "message": "Nov 21 2026 13:05:03 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 192.168.41.23/52203 to 198.51.100.83/25 flags FIN on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 13:05:03",
+            "severity": "6",
+            "tcp_flags": "FIN",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.41.23",
+          "port": 52203
+        },
+        "destination": {
+          "ip": "198.51.100.83",
+          "port": 25
+        },
+        "@timestamp": "2026-11-21T13:05:03Z"
+      },
+      "f4c34d712b3f42eee779bc257259a2e66705b4136903d8d1f9266a32ab7c7513": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      },
+      "065c1213947fabd8f13dbf71fbafd1248dfe497288abcd5840b399fc18e5293f": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      },
+      "373090ea9fd11cd153f018c45d14a295d77635aae8a681b17be5b6dd4de5814a": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "4c0f152729f6defe02126fd0e00aa55d00b47834423e952a10e0b5e376cc0499": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      },
+      "17eb42011700362c52a1fe03170b7a87290bf22748ffcf4216a5352a7b1d6fa7": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "e5d23f6947b4fdb72e0814899d0e4dc530b75476b028a5338a2f3bd4d27e48bf",
+      "device": "asa-fw-01",
+      "message": "Nov 21 2026 12:01:01 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.10/51101 to 203.0.113.70/22 flags RST on interface inside",
+      "expected": {
+        "message": "Nov 21 2026 12:01:01 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.10/51101 to 203.0.113.70/22 flags RST on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:01",
+            "severity": "6",
+            "tcp_flags": "RST",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.40.10",
+          "port": 51101
+        },
+        "destination": {
+          "ip": "203.0.113.70",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T12:01:01Z"
+      }
+    },
+    {
+      "event_id": "4613ec15651d87e01633d9668245f4ea662fe7268359cb5e65c90aad4ab19413",
+      "device": "asa-fw-02",
+      "message": "Nov 21 2026 12:01:02 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.11/51102 to 198.51.100.71/443 flags FIN on interface inside",
+      "expected": {
+        "message": "Nov 21 2026 12:01:02 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.11/51102 to 198.51.100.71/443 flags FIN on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:02",
+            "severity": "6",
+            "tcp_flags": "FIN",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.40.11",
+          "port": 51102
+        },
+        "destination": {
+          "ip": "198.51.100.71",
+          "port": 443
+        },
+        "@timestamp": "2026-11-21T12:01:02Z"
+      }
+    },
+    {
+      "event_id": "4fd4067dfcb12e22f61a5280cf5ab807d13fff725afca26ffaa987d8a1873960",
+      "device": "asa-fw-03",
+      "message": "Nov 21 2026 12:01:03 asa-fw-03 %ASA-6-106015: Deny TCP (no connection) from 203.0.113.72/51103 to 192.0.2.73/80 flags ACK on interface outside",
+      "expected": {
+        "message": "Nov 21 2026 12:01:03 asa-fw-03 %ASA-6-106015: Deny TCP (no connection) from 203.0.113.72/51103 to 192.0.2.73/80 flags ACK on interface outside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:03",
+            "severity": "6",
+            "tcp_flags": "ACK",
+            "interface": {
+              "in": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "203.0.113.72",
+          "port": 51103
+        },
+        "destination": {
+          "ip": "192.0.2.73",
+          "port": 80
+        },
+        "@timestamp": "2026-11-21T12:01:03Z"
+      }
+    },
+    {
+      "event_id": "fcfe4dbe7f5394f329e3e249e7f4de4325b21affc84c99912784676718aa01fd",
+      "device": "asa-fw-01",
+      "message": "Nov 21 2026 12:01:04 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.14/51104 to 203.0.113.74/22 flags PSH on interface inside",
+      "expected": {
+        "message": "Nov 21 2026 12:01:04 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 192.168.40.14/51104 to 203.0.113.74/22 flags PSH on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:04",
+            "severity": "6",
+            "tcp_flags": "PSH",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.40.14",
+          "port": 51104
+        },
+        "destination": {
+          "ip": "203.0.113.74",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T12:01:04Z"
+      }
+    },
+    {
+      "event_id": "3745b9dacc701f821a22704a7d45c98e750316c90737dd5e53f7b8ea240d47f0",
+      "device": "asa-fw-02",
+      "message": "Nov 21 2026 12:01:05 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 198.51.100.75/51105 to 192.0.2.76/8443 flags RST on interface outside",
+      "expected": {
+        "message": "Nov 21 2026 12:01:05 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 198.51.100.75/51105 to 192.0.2.76/8443 flags RST on interface outside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 12:01:05",
+            "severity": "6",
+            "tcp_flags": "RST",
+            "interface": {
+              "in": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "198.51.100.75",
+          "port": 51105
+        },
+        "destination": {
+          "ip": "192.0.2.76",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-21T12:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "f4c34d712b3f42eee779bc257259a2e66705b4136903d8d1f9266a32ab7c7513",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+      "expected": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      }
+    },
+    {
+      "event_id": "065c1213947fabd8f13dbf71fbafd1248dfe497288abcd5840b399fc18e5293f",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+      "expected": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "15f5b9cb866ebf0de1eebfaf999b16f888b5a4104f993f38fe8fd4b69661e7b1",
+      "device": "asa-fw-03",
+      "message": "Nov 21 2026 13:05:01 asa-fw-03 %ASA-6-106015: Deny TCP (no connection) from 192.168.41.20/52201 to 203.0.113.80/22 flags RST on interface inside",
+      "expected": {
+        "message": "Nov 21 2026 13:05:01 asa-fw-03 %ASA-6-106015: Deny TCP (no connection) from 192.168.41.20/52201 to 203.0.113.80/22 flags RST on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 13:05:01",
+            "severity": "6",
+            "tcp_flags": "RST",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.41.20",
+          "port": 52201
+        },
+        "destination": {
+          "ip": "203.0.113.80",
+          "port": 22
+        },
+        "@timestamp": "2026-11-21T13:05:01Z"
+      }
+    },
+    {
+      "event_id": "2add1320dbb82eaa79a08862cf0c2943a7897512715ea0c82b26dcbfdfcfbd6b",
+      "device": "asa-fw-01",
+      "message": "Nov 21 2026 13:05:02 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 203.0.113.81/52202 to 192.0.2.82/3389 flags SYN on interface outside",
+      "expected": {
+        "message": "Nov 21 2026 13:05:02 asa-fw-01 %ASA-6-106015: Deny TCP (no connection) from 203.0.113.81/52202 to 192.0.2.82/3389 flags SYN on interface outside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 13:05:02",
+            "severity": "6",
+            "tcp_flags": "SYN",
+            "interface": {
+              "in": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "203.0.113.81",
+          "port": 52202
+        },
+        "destination": {
+          "ip": "192.0.2.82",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-21T13:05:02Z"
+      }
+    },
+    {
+      "event_id": "33fe5198353a75f12a703a97062b8ad2120da0929c91ca205d0507af1963f08d",
+      "device": "asa-fw-02",
+      "message": "Nov 21 2026 13:05:03 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 192.168.41.23/52203 to 198.51.100.83/25 flags FIN on interface inside",
+      "expected": {
+        "message": "Nov 21 2026 13:05:03 asa-fw-02 %ASA-6-106015: Deny TCP (no connection) from 192.168.41.23/52203 to 198.51.100.83/25 flags FIN on interface inside",
+        "event": {
+          "module": "cisco_asa",
+          "code": "106015",
+          "action": "Deny"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 13:05:03",
+            "severity": "6",
+            "tcp_flags": "FIN",
+            "interface": {
+              "in": "inside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "network": {
+          "transport": "TCP"
+        },
+        "source": {
+          "ip": "192.168.41.23",
+          "port": 52203
+        },
+        "destination": {
+          "ip": "198.51.100.83",
+          "port": 25
+        },
+        "@timestamp": "2026-11-21T13:05:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "373090ea9fd11cd153f018c45d14a295d77635aae8a681b17be5b6dd4de5814a",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "4c0f152729f6defe02126fd0e00aa55d00b47834423e952a10e0b5e376cc0499",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      }
+    },
+    {
+      "event_id": "17eb42011700362c52a1fe03170b7a87290bf22748ffcf4216a5352a7b1d6fa7",
+      "device": "asa-fw-03",
+      "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-014-rfc1918-to-external-ssh"
+  ],
+  "seeded_variants_used": false
+}

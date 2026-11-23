@@ -1,0 +1,1184 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-90905f5e48a458ae",
+  "slug": "case_29_paloalto_threat_date_slash",
+  "family": "paloalto",
+  "drift_kind": "PAN-OS THREAT generated_time format changed `yyyy-MM-dd HH:mm:ss` -> `yyyy/MM/dd HH:mm:ss` (date processor)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "panw-panos",
+  "base_pipeline": "logs-panw.panos-default",
+  "base_pipeline_body": {
+    "description": "Palo Alto Networks PAN-OS THREAT CSV pipeline (dissect, date, convert)",
+    "processors": [
+      {
+        "dissect": {
+          "field": "message",
+          "pattern": "%{?future_use},%{paloalto.receive_time},%{observer.serial_number},%{paloalto.type},%{paloalto.subtype},%{?config_version},%{paloalto.generated_time},%{source.ip},%{destination.ip},%{paloalto.rule},%{observer.ingress.zone},%{observer.egress.zone},%{source.port},%{destination.port},%{network.transport},%{event.action},%{paloalto.threat_name}",
+          "tag": "panos_threat_dissect"
+        }
+      },
+      {
+        "date": {
+          "field": "paloalto.generated_time",
+          "formats": [
+            "yyyy-MM-dd HH:mm:ss"
+          ],
+          "tag": "panos_threat_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "panos_convert_srcport"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "panos_convert_dstport"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "panw",
+          "tag": "panos_set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:ec2ed59b393256e8967640770fb8bdbc8e9f149cd9aaa62a4b75579e8c46bd8f",
+  "incident_sha256": "sha256:41598c0aed22f08c7a210e70da5a3f5b19de54f34e6dd70ac21c8e099931a0d9",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-panw.panos-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "action": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "egress": {
+            "dynamic": "strict",
+            "properties": {
+              "zone": {
+                "type": "keyword"
+              }
+            }
+          },
+          "ingress": {
+            "dynamic": "strict",
+            "properties": {
+              "zone": {
+                "type": "keyword"
+              }
+            }
+          },
+          "serial_number": {
+            "type": "keyword"
+          }
+        }
+      },
+      "paloalto": {
+        "dynamic": "strict",
+        "properties": {
+          "generated_time": {
+            "type": "keyword"
+          },
+          "receive_time": {
+            "type": "keyword"
+          },
+          "rule": {
+            "type": "keyword"
+          },
+          "subtype": {
+            "type": "keyword"
+          },
+          "threat_name": {
+            "type": "keyword"
+          },
+          "type": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:9b2cd5446d322b058d211747e45cdef6ff6199b645ac75965f1b111a10dc9f03",
+  "oracle": {
+    "critical_fields": [
+      "@timestamp",
+      "source.ip",
+      "destination.ip",
+      "destination.port",
+      "event.action"
+    ],
+    "expected_by_event_id": {
+      "df8be332b683398c745c68a65e6bef381345794fde21fb06ae248f4772d435f4": {
+        "message": "1,2026/11/21 12:00:01,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:01,192.168.31.21,203.0.113.35,allow-ssh-admins,trust,untrust,51221,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:01",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:01",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.21",
+          "port": 51221
+        },
+        "destination": {
+          "ip": "203.0.113.35",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:01Z"
+      },
+      "43dac82a939e8961218568914d33202e7f008f840f7dba64dbe64b2883d4b1de": {
+        "message": "1,2026/11/21 12:00:02,012801000002,THREAT,vulnerability,2561,2026/11/21 12:00:02,192.168.31.22,198.51.100.36,allow-web,trust,untrust,51222,443,tcp,alert,Apache Log4j RCE(91991)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:02",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:02",
+          "rule": "allow-web",
+          "threat_name": "Apache Log4j RCE(91991)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.22",
+          "port": 51222
+        },
+        "destination": {
+          "ip": "198.51.100.36",
+          "port": 443
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:02Z"
+      },
+      "b139d141de96bab90b0385fbeaeb8c273be2cdf20e23de1bf04c171153c2102b": {
+        "message": "1,2026/11/21 12:00:03,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:03,192.168.31.23,203.0.113.37,allow-smb,trust,untrust,51223,445,tcp,drop,SMB Brute Force(40004)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:03",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:03",
+          "rule": "allow-smb",
+          "threat_name": "SMB Brute Force(40004)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.23",
+          "port": 51223
+        },
+        "destination": {
+          "ip": "203.0.113.37",
+          "port": 445
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "drop",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:03Z"
+      },
+      "93359cd455e0514a00d580ad5da4505ffaa9c7f9fe112771c5127dfcb40ea971": {
+        "message": "1,2026/11/21 12:00:04,012801000002,THREAT,vulnerability,2561,2026/11/21 12:00:04,192.168.31.24,198.51.100.38,allow-rdp,trust,untrust,51224,3389,tcp,reset-server,RDP BlueKeep(55801)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:04",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:04",
+          "rule": "allow-rdp",
+          "threat_name": "RDP BlueKeep(55801)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.24",
+          "port": 51224
+        },
+        "destination": {
+          "ip": "198.51.100.38",
+          "port": 3389
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-server",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:04Z"
+      },
+      "edd60e45c4325ca68c0a3ff5778e10826f34401d6845f971a23bdf3508aca0ed": {
+        "message": "1,2026/11/21 12:00:05,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:05,192.168.31.25,203.0.113.39,allow-ssh-admins,trust,untrust,51225,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:05",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:05",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.25",
+          "port": 51225
+        },
+        "destination": {
+          "ip": "203.0.113.39",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:05Z"
+      },
+      "7916e2be5a97a3c39346bb8705cadbcfe94ab9d0ad9c692aa2f0a7d9bc846640": {
+        "message": "1,2026/11/21 13:45:01,012801000002,THREAT,vulnerability,2561,2026/11/21 13:45:01,192.168.32.31,203.0.113.45,allow-ssh-admins,trust,untrust,52331,22,tcp,reset-both,SSH User Enumeration(40021)",
+        "paloalto": {
+          "receive_time": "2026/11/21 13:45:01",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 13:45:01",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH User Enumeration(40021)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.32.31",
+          "port": 52331
+        },
+        "destination": {
+          "ip": "203.0.113.45",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T13:45:01Z"
+      },
+      "5a6b46cc0d0a87c1f176448e0ba23a8347409ca4b7fd266c1bcad27939e31d3f": {
+        "message": "1,2026/11/21 13:45:02,012801000001,THREAT,vulnerability,2561,2026/11/21 13:45:02,192.168.32.32,198.51.100.46,allow-web,trust,untrust,52332,8080,tcp,alert,Spring4Shell RCE(92393)",
+        "paloalto": {
+          "receive_time": "2026/11/21 13:45:02",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 13:45:02",
+          "rule": "allow-web",
+          "threat_name": "Spring4Shell RCE(92393)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.32.32",
+          "port": 52332
+        },
+        "destination": {
+          "ip": "198.51.100.46",
+          "port": 8080
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T13:45:02Z"
+      },
+      "fdc1b60747fd8d323229c2ef1d8c7d4793a1057294d0474c2edea0a7a8760c75": {
+        "message": "1,2026/11/21 13:45:03,012801000002,THREAT,vulnerability,2561,2026/11/21 13:45:03,192.168.32.33,203.0.113.47,allow-db,trust,untrust,52333,1433,tcp,drop,MS-SQL Brute Force(40009)",
+        "paloalto": {
+          "receive_time": "2026/11/21 13:45:03",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 13:45:03",
+          "rule": "allow-db",
+          "threat_name": "MS-SQL Brute Force(40009)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.32.33",
+          "port": 52333
+        },
+        "destination": {
+          "ip": "203.0.113.47",
+          "port": 1433
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "drop",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T13:45:03Z"
+      },
+      "a8ffa8a1476ece616b743332966baf3c70a5915c5760e7a25eac71d63f96a8a3": {
+        "message": "1,2026-11-19 09:03:04,012801000002,THREAT,vulnerability,2561,2026-11-19 09:03:04,192.168.30.14,198.51.100.28,allow-web,trust,untrust,50124,80,tcp,alert,HTTP Directory Traversal(30844)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:03:04",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:03:04",
+          "rule": "allow-web",
+          "threat_name": "HTTP Directory Traversal(30844)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.14",
+          "port": 50124
+        },
+        "destination": {
+          "ip": "198.51.100.28",
+          "port": 80
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:03:04Z"
+      },
+      "206a66528745a7d33a506c738ea730ca3c29022826a456fabda2769ca805bfad": {
+        "message": "1,2026-11-19 09:04:05,012801000001,THREAT,vulnerability,2561,2026-11-19 09:04:05,192.168.30.15,203.0.113.29,allow-ssh-admins,trust,untrust,50125,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:04:05",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:04:05",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.15",
+          "port": 50125
+        },
+        "destination": {
+          "ip": "203.0.113.29",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:04:05Z"
+      },
+      "c07e06d39ef638154b36045a7c230980a1c85cdf88b3c10999598f9079506f38": {
+        "message": "1,2026-11-19 09:00:01,012801000001,THREAT,vulnerability,2561,2026-11-19 09:00:01,192.168.30.11,203.0.113.25,allow-ssh-admins,trust,untrust,50121,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:00:01",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:00:01",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.11",
+          "port": 50121
+        },
+        "destination": {
+          "ip": "203.0.113.25",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:00:01Z"
+      },
+      "e67531e51c2d2a6ccbc351cb0163cfe1405831fe32216fecb02509bafa47bd67": {
+        "message": "1,2026-11-19 09:01:02,012801000002,THREAT,vulnerability,2561,2026-11-19 09:01:02,192.168.30.12,198.51.100.26,allow-web,trust,untrust,50122,443,tcp,alert,Apache Log4j RCE(91991)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:01:02",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:01:02",
+          "rule": "allow-web",
+          "threat_name": "Apache Log4j RCE(91991)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.12",
+          "port": 50122
+        },
+        "destination": {
+          "ip": "198.51.100.26",
+          "port": 443
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:01:02Z"
+      },
+      "5558a57df868902679278541a115ea1d0f70522ab33031ea828082068f22fdff": {
+        "message": "1,2026-11-19 09:02:03,012801000001,THREAT,vulnerability,2561,2026-11-19 09:02:03,192.168.30.13,203.0.113.27,allow-smb,trust,untrust,50123,445,tcp,drop,SMB Brute Force(40004)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:02:03",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:02:03",
+          "rule": "allow-smb",
+          "threat_name": "SMB Brute Force(40004)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.13",
+          "port": 50123
+        },
+        "destination": {
+          "ip": "203.0.113.27",
+          "port": 445
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "drop",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:02:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "df8be332b683398c745c68a65e6bef381345794fde21fb06ae248f4772d435f4",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 12:00:01,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:01,192.168.31.21,203.0.113.35,allow-ssh-admins,trust,untrust,51221,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+      "expected": {
+        "message": "1,2026/11/21 12:00:01,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:01,192.168.31.21,203.0.113.35,allow-ssh-admins,trust,untrust,51221,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:01",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:01",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.21",
+          "port": 51221
+        },
+        "destination": {
+          "ip": "203.0.113.35",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:01Z"
+      }
+    },
+    {
+      "event_id": "43dac82a939e8961218568914d33202e7f008f840f7dba64dbe64b2883d4b1de",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 12:00:02,012801000002,THREAT,vulnerability,2561,2026/11/21 12:00:02,192.168.31.22,198.51.100.36,allow-web,trust,untrust,51222,443,tcp,alert,Apache Log4j RCE(91991)",
+      "expected": {
+        "message": "1,2026/11/21 12:00:02,012801000002,THREAT,vulnerability,2561,2026/11/21 12:00:02,192.168.31.22,198.51.100.36,allow-web,trust,untrust,51222,443,tcp,alert,Apache Log4j RCE(91991)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:02",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:02",
+          "rule": "allow-web",
+          "threat_name": "Apache Log4j RCE(91991)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.22",
+          "port": 51222
+        },
+        "destination": {
+          "ip": "198.51.100.36",
+          "port": 443
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:02Z"
+      }
+    },
+    {
+      "event_id": "b139d141de96bab90b0385fbeaeb8c273be2cdf20e23de1bf04c171153c2102b",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 12:00:03,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:03,192.168.31.23,203.0.113.37,allow-smb,trust,untrust,51223,445,tcp,drop,SMB Brute Force(40004)",
+      "expected": {
+        "message": "1,2026/11/21 12:00:03,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:03,192.168.31.23,203.0.113.37,allow-smb,trust,untrust,51223,445,tcp,drop,SMB Brute Force(40004)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:03",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:03",
+          "rule": "allow-smb",
+          "threat_name": "SMB Brute Force(40004)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.23",
+          "port": 51223
+        },
+        "destination": {
+          "ip": "203.0.113.37",
+          "port": 445
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "drop",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:03Z"
+      }
+    },
+    {
+      "event_id": "93359cd455e0514a00d580ad5da4505ffaa9c7f9fe112771c5127dfcb40ea971",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 12:00:04,012801000002,THREAT,vulnerability,2561,2026/11/21 12:00:04,192.168.31.24,198.51.100.38,allow-rdp,trust,untrust,51224,3389,tcp,reset-server,RDP BlueKeep(55801)",
+      "expected": {
+        "message": "1,2026/11/21 12:00:04,012801000002,THREAT,vulnerability,2561,2026/11/21 12:00:04,192.168.31.24,198.51.100.38,allow-rdp,trust,untrust,51224,3389,tcp,reset-server,RDP BlueKeep(55801)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:04",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:04",
+          "rule": "allow-rdp",
+          "threat_name": "RDP BlueKeep(55801)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.24",
+          "port": 51224
+        },
+        "destination": {
+          "ip": "198.51.100.38",
+          "port": 3389
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-server",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:04Z"
+      }
+    },
+    {
+      "event_id": "edd60e45c4325ca68c0a3ff5778e10826f34401d6845f971a23bdf3508aca0ed",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 12:00:05,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:05,192.168.31.25,203.0.113.39,allow-ssh-admins,trust,untrust,51225,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+      "expected": {
+        "message": "1,2026/11/21 12:00:05,012801000001,THREAT,vulnerability,2561,2026/11/21 12:00:05,192.168.31.25,203.0.113.39,allow-ssh-admins,trust,untrust,51225,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026/11/21 12:00:05",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 12:00:05",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.31.25",
+          "port": 51225
+        },
+        "destination": {
+          "ip": "203.0.113.39",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T12:00:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "a8ffa8a1476ece616b743332966baf3c70a5915c5760e7a25eac71d63f96a8a3",
+      "device": "pa-fw-02",
+      "message": "1,2026-11-19 09:03:04,012801000002,THREAT,vulnerability,2561,2026-11-19 09:03:04,192.168.30.14,198.51.100.28,allow-web,trust,untrust,50124,80,tcp,alert,HTTP Directory Traversal(30844)",
+      "expected": {
+        "message": "1,2026-11-19 09:03:04,012801000002,THREAT,vulnerability,2561,2026-11-19 09:03:04,192.168.30.14,198.51.100.28,allow-web,trust,untrust,50124,80,tcp,alert,HTTP Directory Traversal(30844)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:03:04",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:03:04",
+          "rule": "allow-web",
+          "threat_name": "HTTP Directory Traversal(30844)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.14",
+          "port": 50124
+        },
+        "destination": {
+          "ip": "198.51.100.28",
+          "port": 80
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:03:04Z"
+      }
+    },
+    {
+      "event_id": "206a66528745a7d33a506c738ea730ca3c29022826a456fabda2769ca805bfad",
+      "device": "pa-fw-01",
+      "message": "1,2026-11-19 09:04:05,012801000001,THREAT,vulnerability,2561,2026-11-19 09:04:05,192.168.30.15,203.0.113.29,allow-ssh-admins,trust,untrust,50125,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+      "expected": {
+        "message": "1,2026-11-19 09:04:05,012801000001,THREAT,vulnerability,2561,2026-11-19 09:04:05,192.168.30.15,203.0.113.29,allow-ssh-admins,trust,untrust,50125,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:04:05",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:04:05",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.15",
+          "port": 50125
+        },
+        "destination": {
+          "ip": "203.0.113.29",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:04:05Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "7916e2be5a97a3c39346bb8705cadbcfe94ab9d0ad9c692aa2f0a7d9bc846640",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 13:45:01,012801000002,THREAT,vulnerability,2561,2026/11/21 13:45:01,192.168.32.31,203.0.113.45,allow-ssh-admins,trust,untrust,52331,22,tcp,reset-both,SSH User Enumeration(40021)",
+      "expected": {
+        "message": "1,2026/11/21 13:45:01,012801000002,THREAT,vulnerability,2561,2026/11/21 13:45:01,192.168.32.31,203.0.113.45,allow-ssh-admins,trust,untrust,52331,22,tcp,reset-both,SSH User Enumeration(40021)",
+        "paloalto": {
+          "receive_time": "2026/11/21 13:45:01",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 13:45:01",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH User Enumeration(40021)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.32.31",
+          "port": 52331
+        },
+        "destination": {
+          "ip": "203.0.113.45",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T13:45:01Z"
+      }
+    },
+    {
+      "event_id": "5a6b46cc0d0a87c1f176448e0ba23a8347409ca4b7fd266c1bcad27939e31d3f",
+      "device": "pa-fw-01",
+      "message": "1,2026/11/21 13:45:02,012801000001,THREAT,vulnerability,2561,2026/11/21 13:45:02,192.168.32.32,198.51.100.46,allow-web,trust,untrust,52332,8080,tcp,alert,Spring4Shell RCE(92393)",
+      "expected": {
+        "message": "1,2026/11/21 13:45:02,012801000001,THREAT,vulnerability,2561,2026/11/21 13:45:02,192.168.32.32,198.51.100.46,allow-web,trust,untrust,52332,8080,tcp,alert,Spring4Shell RCE(92393)",
+        "paloalto": {
+          "receive_time": "2026/11/21 13:45:02",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 13:45:02",
+          "rule": "allow-web",
+          "threat_name": "Spring4Shell RCE(92393)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.32.32",
+          "port": 52332
+        },
+        "destination": {
+          "ip": "198.51.100.46",
+          "port": 8080
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T13:45:02Z"
+      }
+    },
+    {
+      "event_id": "fdc1b60747fd8d323229c2ef1d8c7d4793a1057294d0474c2edea0a7a8760c75",
+      "device": "pa-fw-02",
+      "message": "1,2026/11/21 13:45:03,012801000002,THREAT,vulnerability,2561,2026/11/21 13:45:03,192.168.32.33,203.0.113.47,allow-db,trust,untrust,52333,1433,tcp,drop,MS-SQL Brute Force(40009)",
+      "expected": {
+        "message": "1,2026/11/21 13:45:03,012801000002,THREAT,vulnerability,2561,2026/11/21 13:45:03,192.168.32.33,203.0.113.47,allow-db,trust,untrust,52333,1433,tcp,drop,MS-SQL Brute Force(40009)",
+        "paloalto": {
+          "receive_time": "2026/11/21 13:45:03",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026/11/21 13:45:03",
+          "rule": "allow-db",
+          "threat_name": "MS-SQL Brute Force(40009)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.32.33",
+          "port": 52333
+        },
+        "destination": {
+          "ip": "203.0.113.47",
+          "port": 1433
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "drop",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-21T13:45:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "c07e06d39ef638154b36045a7c230980a1c85cdf88b3c10999598f9079506f38",
+      "device": "pa-fw-01",
+      "message": "1,2026-11-19 09:00:01,012801000001,THREAT,vulnerability,2561,2026-11-19 09:00:01,192.168.30.11,203.0.113.25,allow-ssh-admins,trust,untrust,50121,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+      "expected": {
+        "message": "1,2026-11-19 09:00:01,012801000001,THREAT,vulnerability,2561,2026-11-19 09:00:01,192.168.30.11,203.0.113.25,allow-ssh-admins,trust,untrust,50121,22,tcp,reset-both,SSH2 Login Attempt(40015)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:00:01",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:00:01",
+          "rule": "allow-ssh-admins",
+          "threat_name": "SSH2 Login Attempt(40015)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.11",
+          "port": 50121
+        },
+        "destination": {
+          "ip": "203.0.113.25",
+          "port": 22
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "reset-both",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:00:01Z"
+      }
+    },
+    {
+      "event_id": "e67531e51c2d2a6ccbc351cb0163cfe1405831fe32216fecb02509bafa47bd67",
+      "device": "pa-fw-02",
+      "message": "1,2026-11-19 09:01:02,012801000002,THREAT,vulnerability,2561,2026-11-19 09:01:02,192.168.30.12,198.51.100.26,allow-web,trust,untrust,50122,443,tcp,alert,Apache Log4j RCE(91991)",
+      "expected": {
+        "message": "1,2026-11-19 09:01:02,012801000002,THREAT,vulnerability,2561,2026-11-19 09:01:02,192.168.30.12,198.51.100.26,allow-web,trust,untrust,50122,443,tcp,alert,Apache Log4j RCE(91991)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:01:02",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:01:02",
+          "rule": "allow-web",
+          "threat_name": "Apache Log4j RCE(91991)"
+        },
+        "observer": {
+          "serial_number": "012801000002",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.12",
+          "port": 50122
+        },
+        "destination": {
+          "ip": "198.51.100.26",
+          "port": 443
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "alert",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:01:02Z"
+      }
+    },
+    {
+      "event_id": "5558a57df868902679278541a115ea1d0f70522ab33031ea828082068f22fdff",
+      "device": "pa-fw-01",
+      "message": "1,2026-11-19 09:02:03,012801000001,THREAT,vulnerability,2561,2026-11-19 09:02:03,192.168.30.13,203.0.113.27,allow-smb,trust,untrust,50123,445,tcp,drop,SMB Brute Force(40004)",
+      "expected": {
+        "message": "1,2026-11-19 09:02:03,012801000001,THREAT,vulnerability,2561,2026-11-19 09:02:03,192.168.30.13,203.0.113.27,allow-smb,trust,untrust,50123,445,tcp,drop,SMB Brute Force(40004)",
+        "paloalto": {
+          "receive_time": "2026-11-19 09:02:03",
+          "type": "THREAT",
+          "subtype": "vulnerability",
+          "generated_time": "2026-11-19 09:02:03",
+          "rule": "allow-smb",
+          "threat_name": "SMB Brute Force(40004)"
+        },
+        "observer": {
+          "serial_number": "012801000001",
+          "ingress": {
+            "zone": "trust"
+          },
+          "egress": {
+            "zone": "untrust"
+          }
+        },
+        "source": {
+          "ip": "192.168.30.13",
+          "port": 50123
+        },
+        "destination": {
+          "ip": "203.0.113.27",
+          "port": 445
+        },
+        "network": {
+          "transport": "tcp"
+        },
+        "event": {
+          "action": "drop",
+          "module": "panw"
+        },
+        "@timestamp": "2026-11-19T09:02:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-014-rfc1918-to-external-ssh"
+  ],
+  "seeded_variants_used": false
+}

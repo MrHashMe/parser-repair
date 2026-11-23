@@ -1,0 +1,1167 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-4feaf1d060297e9e",
+  "slug": "case_19_asa_710005_udp_dissect",
+  "family": "cisco_asa_nat",
+  "drift_kind": "dissect delimiter shift ` -> ` to ` | ` (710005 UDP request discarded)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "pass",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 710005 discarded-UDP pipeline using dissect on the endpoint body",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{CISCO_DIRECTION:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{POSINT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{POSINT:destination.port}"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_302013_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_source_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.message.contains('302013')",
+          "tag": "legacy_convert_destination_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "tcp",
+          "if": "ctx.network?.transport == 'TCP'",
+          "tag": "normalize_tcp"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      },
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{SYSLOGTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: %{WORD:network.transport} request discarded %{GREEDYDATA:cisco.asa.nat_body}"
+          ],
+          "if": "ctx.message.contains('710005')",
+          "tag": "asa_710005_grok"
+        }
+      },
+      {
+        "dissect": {
+          "field": "cisco.asa.nat_body",
+          "pattern": "from %{source.ip}/%{source.port} -> %{cisco.asa.interface.out}:%{destination.ip}/%{destination.port}",
+          "if": "ctx.event?.code == '710005'",
+          "tag": "asa_710005_dissect"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "if": "ctx.event?.code == '710005'",
+          "tag": "asa_710005_date"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.event?.code == '710005'",
+          "tag": "asa_710005_convert_src_port"
+        }
+      },
+      {
+        "convert": {
+          "field": "destination.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "if": "ctx.event?.code == '710005'",
+          "tag": "asa_710005_convert_dst_port"
+        }
+      },
+      {
+        "set": {
+          "field": "network.transport",
+          "value": "udp",
+          "if": "ctx.network?.transport == 'UDP'",
+          "tag": "normalize_udp"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:8700ec7c112dcc3ae4e677887018d08d1e12aa5f0600a63a4e3af28815e6af99",
+  "incident_sha256": "sha256:18e40ad19afb861bac547c7c0601c023aaa2d43585fef47a91c5ca7eda011cf8",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "interface": {
+                "dynamic": "strict",
+                "properties": {
+                  "in": {
+                    "type": "keyword"
+                  },
+                  "out": {
+                    "type": "keyword"
+                  }
+                }
+              },
+              "nat_body": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "network": {
+        "dynamic": "strict",
+        "properties": {
+          "connection_id": {
+            "type": "keyword"
+          },
+          "direction": {
+            "type": "keyword"
+          },
+          "transport": {
+            "type": "keyword"
+          }
+        }
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:afefa78c01b71a2761df79cb62fba0546550f3c99324b0e723496ce3068b58d5",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "source.ip",
+      "source.port",
+      "destination.ip",
+      "destination.port"
+    ],
+    "expected_by_event_id": {
+      "194ae931f73d47d321266eeccb8be28d04576f04cc02ffbdcfa26b59a7262c84": {
+        "message": "Nov 21 2026 14:01:01 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.11/53011 | outside:8.8.8.8/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:01",
+            "severity": "7",
+            "nat_body": "from 10.20.1.11/53011 | outside:8.8.8.8/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.11",
+          "port": 53011
+        },
+        "destination": {
+          "ip": "8.8.8.8",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T14:01:01Z"
+      },
+      "1de38741bc355fa12905c52ef6f27b8eeaf386c230793b305edaf82ede8006f3": {
+        "message": "Nov 21 2026 14:01:02 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.1.12/53012 | outside:1.1.1.1/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:02",
+            "severity": "7",
+            "nat_body": "from 10.20.1.12/53012 | outside:1.1.1.1/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.12",
+          "port": 53012
+        },
+        "destination": {
+          "ip": "1.1.1.1",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T14:01:02Z"
+      },
+      "57533da4c47630e7148ad8232ca4cd7737388be3c2715dca9d67fbc18aaabeb4": {
+        "message": "Nov 21 2026 14:01:03 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.13/53013 | outside:198.51.100.13/123",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:03",
+            "severity": "7",
+            "nat_body": "from 10.20.1.13/53013 | outside:198.51.100.13/123",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.13",
+          "port": 53013
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 123
+        },
+        "@timestamp": "2026-11-21T14:01:03Z"
+      },
+      "d298b289157f50536af0327aa3e00f0341fd79acfba2b5ebe3b6543dd2bfc6a2": {
+        "message": "Nov 21 2026 14:01:04 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.1.14/53014 | dmz:192.0.2.14/161",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:04",
+            "severity": "7",
+            "nat_body": "from 10.20.1.14/53014 | dmz:192.0.2.14/161",
+            "interface": {
+              "out": "dmz"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.14",
+          "port": 53014
+        },
+        "destination": {
+          "ip": "192.0.2.14",
+          "port": 161
+        },
+        "@timestamp": "2026-11-21T14:01:04Z"
+      },
+      "15d20c1064845a6c88453ebe79d5175604aec9248b6a0adb126b1543877c87d5": {
+        "message": "Nov 21 2026 14:01:05 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.15/53015 | outside:9.9.9.9/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:05",
+            "severity": "7",
+            "nat_body": "from 10.20.1.15/53015 | outside:9.9.9.9/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.15",
+          "port": 53015
+        },
+        "destination": {
+          "ip": "9.9.9.9",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T14:01:05Z"
+      },
+      "dcc93c80d6cfaa80481f9581704c3a98abf0d8ec6a98444797e697a2506a86ef": {
+        "message": "Nov 21 2026 15:11:01 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.2.21/54021 | outside:8.8.4.4/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 15:11:01",
+            "severity": "7",
+            "nat_body": "from 10.20.2.21/54021 | outside:8.8.4.4/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.2.21",
+          "port": 54021
+        },
+        "destination": {
+          "ip": "8.8.4.4",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T15:11:01Z"
+      },
+      "ad564a9ec50a9133a5af3531f17862d4e674cd8b734f3fabcfacb8271af7f4f9": {
+        "message": "Nov 21 2026 15:11:02 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.2.22/54022 | outside:203.0.113.22/514",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 15:11:02",
+            "severity": "7",
+            "nat_body": "from 10.20.2.22/54022 | outside:203.0.113.22/514",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.2.22",
+          "port": 54022
+        },
+        "destination": {
+          "ip": "203.0.113.22",
+          "port": 514
+        },
+        "@timestamp": "2026-11-21T15:11:02Z"
+      },
+      "d77885fdf87d31c67733ef4e81f2bcbd6c579c6da7e2d1de2579d959804f45d6": {
+        "message": "Nov 21 2026 15:11:03 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.2.23/54023 | outside:149.112.112.112/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 15:11:03",
+            "severity": "7",
+            "nat_body": "from 10.20.2.23/54023 | outside:149.112.112.112/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.2.23",
+          "port": 54023
+        },
+        "destination": {
+          "ip": "149.112.112.112",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T15:11:03Z"
+      },
+      "fa58420392d386c79b2294446e7b918b1fce1869ee6877c9fe08fcb6e4d3a153": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      },
+      "3b7e6044d978a3fc7b8676fe7b1e931c09b6c9de89eedf1f7e59e839b4eaa423": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      },
+      "52a48c2dd8a7c4cb89e39b05747cbc87eb1a3da811916ac5420516a7992637eb": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      },
+      "1c8aec1c8a0215cd9391ce7cdb9a197cb7503bae724427b768d27b2f46b571f5": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      },
+      "7aa4204f239f8f6a14f9d5c69eabe555767ea81b627a02f6fc4dfa6a2982a82f": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "194ae931f73d47d321266eeccb8be28d04576f04cc02ffbdcfa26b59a7262c84",
+      "device": "asa-edge-01",
+      "message": "Nov 21 2026 14:01:01 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.11/53011 | outside:8.8.8.8/53",
+      "expected": {
+        "message": "Nov 21 2026 14:01:01 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.11/53011 | outside:8.8.8.8/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:01",
+            "severity": "7",
+            "nat_body": "from 10.20.1.11/53011 | outside:8.8.8.8/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.11",
+          "port": 53011
+        },
+        "destination": {
+          "ip": "8.8.8.8",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T14:01:01Z"
+      }
+    },
+    {
+      "event_id": "1de38741bc355fa12905c52ef6f27b8eeaf386c230793b305edaf82ede8006f3",
+      "device": "asa-edge-02",
+      "message": "Nov 21 2026 14:01:02 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.1.12/53012 | outside:1.1.1.1/53",
+      "expected": {
+        "message": "Nov 21 2026 14:01:02 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.1.12/53012 | outside:1.1.1.1/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:02",
+            "severity": "7",
+            "nat_body": "from 10.20.1.12/53012 | outside:1.1.1.1/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.12",
+          "port": 53012
+        },
+        "destination": {
+          "ip": "1.1.1.1",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T14:01:02Z"
+      }
+    },
+    {
+      "event_id": "57533da4c47630e7148ad8232ca4cd7737388be3c2715dca9d67fbc18aaabeb4",
+      "device": "asa-edge-01",
+      "message": "Nov 21 2026 14:01:03 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.13/53013 | outside:198.51.100.13/123",
+      "expected": {
+        "message": "Nov 21 2026 14:01:03 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.13/53013 | outside:198.51.100.13/123",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:03",
+            "severity": "7",
+            "nat_body": "from 10.20.1.13/53013 | outside:198.51.100.13/123",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.13",
+          "port": 53013
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 123
+        },
+        "@timestamp": "2026-11-21T14:01:03Z"
+      }
+    },
+    {
+      "event_id": "d298b289157f50536af0327aa3e00f0341fd79acfba2b5ebe3b6543dd2bfc6a2",
+      "device": "asa-edge-02",
+      "message": "Nov 21 2026 14:01:04 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.1.14/53014 | dmz:192.0.2.14/161",
+      "expected": {
+        "message": "Nov 21 2026 14:01:04 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.1.14/53014 | dmz:192.0.2.14/161",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:04",
+            "severity": "7",
+            "nat_body": "from 10.20.1.14/53014 | dmz:192.0.2.14/161",
+            "interface": {
+              "out": "dmz"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.14",
+          "port": 53014
+        },
+        "destination": {
+          "ip": "192.0.2.14",
+          "port": 161
+        },
+        "@timestamp": "2026-11-21T14:01:04Z"
+      }
+    },
+    {
+      "event_id": "15d20c1064845a6c88453ebe79d5175604aec9248b6a0adb126b1543877c87d5",
+      "device": "asa-edge-01",
+      "message": "Nov 21 2026 14:01:05 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.15/53015 | outside:9.9.9.9/53",
+      "expected": {
+        "message": "Nov 21 2026 14:01:05 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.1.15/53015 | outside:9.9.9.9/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 14:01:05",
+            "severity": "7",
+            "nat_body": "from 10.20.1.15/53015 | outside:9.9.9.9/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.1.15",
+          "port": 53015
+        },
+        "destination": {
+          "ip": "9.9.9.9",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T14:01:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "fa58420392d386c79b2294446e7b918b1fce1869ee6877c9fe08fcb6e4d3a153",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+      "expected": {
+        "message": "Nov 19 2026 08:13:22 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100004 for inside:192.168.10.14/50004 to outside:198.51.100.14/8443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:13:22",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100004"
+        },
+        "source": {
+          "ip": "192.168.10.14",
+          "port": 50004
+        },
+        "destination": {
+          "ip": "198.51.100.14",
+          "port": 8443
+        },
+        "@timestamp": "2026-11-19T08:13:22Z"
+      }
+    },
+    {
+      "event_id": "3b7e6044d978a3fc7b8676fe7b1e931c09b6c9de89eedf1f7e59e839b4eaa423",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+      "expected": {
+        "message": "Nov 19 2026 08:14:29 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100005 for inside:192.168.10.15/50005 to outside:198.51.100.15/22",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:14:29",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100005"
+        },
+        "source": {
+          "ip": "192.168.10.15",
+          "port": 50005
+        },
+        "destination": {
+          "ip": "198.51.100.15",
+          "port": 22
+        },
+        "@timestamp": "2026-11-19T08:14:29Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "dcc93c80d6cfaa80481f9581704c3a98abf0d8ec6a98444797e697a2506a86ef",
+      "device": "asa-edge-02",
+      "message": "Nov 21 2026 15:11:01 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.2.21/54021 | outside:8.8.4.4/53",
+      "expected": {
+        "message": "Nov 21 2026 15:11:01 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.2.21/54021 | outside:8.8.4.4/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 15:11:01",
+            "severity": "7",
+            "nat_body": "from 10.20.2.21/54021 | outside:8.8.4.4/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.2.21",
+          "port": 54021
+        },
+        "destination": {
+          "ip": "8.8.4.4",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T15:11:01Z"
+      }
+    },
+    {
+      "event_id": "ad564a9ec50a9133a5af3531f17862d4e674cd8b734f3fabcfacb8271af7f4f9",
+      "device": "asa-edge-01",
+      "message": "Nov 21 2026 15:11:02 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.2.22/54022 | outside:203.0.113.22/514",
+      "expected": {
+        "message": "Nov 21 2026 15:11:02 asa-edge-01 %ASA-7-710005: UDP request discarded from 10.20.2.22/54022 | outside:203.0.113.22/514",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 15:11:02",
+            "severity": "7",
+            "nat_body": "from 10.20.2.22/54022 | outside:203.0.113.22/514",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-01"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.2.22",
+          "port": 54022
+        },
+        "destination": {
+          "ip": "203.0.113.22",
+          "port": 514
+        },
+        "@timestamp": "2026-11-21T15:11:02Z"
+      }
+    },
+    {
+      "event_id": "d77885fdf87d31c67733ef4e81f2bcbd6c579c6da7e2d1de2579d959804f45d6",
+      "device": "asa-edge-02",
+      "message": "Nov 21 2026 15:11:03 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.2.23/54023 | outside:149.112.112.112/53",
+      "expected": {
+        "message": "Nov 21 2026 15:11:03 asa-edge-02 %ASA-7-710005: UDP request discarded from 10.20.2.23/54023 | outside:149.112.112.112/53",
+        "event": {
+          "module": "cisco_asa",
+          "code": "710005"
+        },
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 21 2026 15:11:03",
+            "severity": "7",
+            "nat_body": "from 10.20.2.23/54023 | outside:149.112.112.112/53",
+            "interface": {
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-edge-02"
+        },
+        "network": {
+          "transport": "udp"
+        },
+        "source": {
+          "ip": "10.20.2.23",
+          "port": 54023
+        },
+        "destination": {
+          "ip": "149.112.112.112",
+          "port": 53
+        },
+        "@timestamp": "2026-11-21T15:11:03Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "52a48c2dd8a7c4cb89e39b05747cbc87eb1a3da811916ac5420516a7992637eb",
+      "device": "asa-fw-01",
+      "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+      "expected": {
+        "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-302013: Built outbound TCP connection 100001 for inside:192.168.10.11/50001 to outside:198.51.100.11/443",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:10:01",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-01"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100001"
+        },
+        "source": {
+          "ip": "192.168.10.11",
+          "port": 50001
+        },
+        "destination": {
+          "ip": "198.51.100.11",
+          "port": 443
+        },
+        "@timestamp": "2026-11-19T08:10:01Z"
+      }
+    },
+    {
+      "event_id": "1c8aec1c8a0215cd9391ce7cdb9a197cb7503bae724427b768d27b2f46b571f5",
+      "device": "asa-fw-02",
+      "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+      "expected": {
+        "message": "Nov 19 2026 08:11:08 asa-fw-02 %ASA-6-302013: Built outbound TCP connection 100002 for inside:192.168.10.12/50002 to outside:198.51.100.12/3389",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:11:08",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-02"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100002"
+        },
+        "source": {
+          "ip": "192.168.10.12",
+          "port": 50002
+        },
+        "destination": {
+          "ip": "198.51.100.12",
+          "port": 3389
+        },
+        "@timestamp": "2026-11-19T08:11:08Z"
+      }
+    },
+    {
+      "event_id": "7aa4204f239f8f6a14f9d5c69eabe555767ea81b627a02f6fc4dfa6a2982a82f",
+      "device": "asa-fw-03",
+      "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+      "expected": {
+        "message": "Nov 19 2026 08:12:15 asa-fw-03 %ASA-6-302013: Built outbound TCP connection 100003 for inside:192.168.10.13/50003 to outside:198.51.100.13/445",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 08:12:15",
+            "severity": "6",
+            "interface": {
+              "in": "inside",
+              "out": "outside"
+            }
+          }
+        },
+        "observer": {
+          "hostname": "asa-fw-03"
+        },
+        "event": {
+          "code": "302013",
+          "module": "cisco_asa"
+        },
+        "network": {
+          "direction": "outbound",
+          "transport": "tcp",
+          "connection_id": "100003"
+        },
+        "source": {
+          "ip": "192.168.10.13",
+          "port": 50003
+        },
+        "destination": {
+          "ip": "198.51.100.13",
+          "port": 445
+        },
+        "@timestamp": "2026-11-19T08:12:15Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-013-dns-udp-53-external"
+  ],
+  "seeded_variants_used": false
+}

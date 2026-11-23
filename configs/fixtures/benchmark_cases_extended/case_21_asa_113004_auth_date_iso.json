@@ -1,0 +1,832 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-106f5ededb2ea7e8",
+  "slug": "case_21_asa_113004_auth_date_iso",
+  "family": "cisco_asa_auth",
+  "drift_kind": "Timestamp switched syslog `MMM dd yyyy HH:mm:ss` -> ISO-8601 with `Z` (date processor formats)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "cisco-asa",
+  "base_pipeline": "logs-cisco_asa.log-default",
+  "base_pipeline_body": {
+    "description": "Cisco ASA 113004 AAA authentication-success pipeline after enabling `logging timestamp rfc5424`",
+    "processors": [
+      {
+        "grok": {
+          "field": "message",
+          "patterns": [
+            "%{ASA_TS:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: AAA user authentication Successful : server = %{IPV4:destination.ip} : user = %{USERNAME:user.name}"
+          ],
+          "pattern_definitions": {
+            "ASA_TS": "(?:%{TIMESTAMP_ISO8601}|%{SYSLOGTIMESTAMP})"
+          },
+          "tag": "asa_113004_grok"
+        }
+      },
+      {
+        "date": {
+          "field": "cisco.asa.timestamp",
+          "formats": [
+            "MMM dd yyyy HH:mm:ss",
+            "MMM  d yyyy HH:mm:ss"
+          ],
+          "tag": "asa_date"
+        }
+      },
+      {
+        "set": {
+          "field": "event.outcome",
+          "value": "success",
+          "tag": "set_outcome_success"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "cisco_asa",
+          "tag": "set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:e1beb6baaecba70398c3c9a0230a8c31efd4997678f1d5a5e36954837fae6a75",
+  "incident_sha256": "sha256:dc9352afaf3be7cff12f620420d4e2bbeb397dddf4a93e75dad000cead8e9564",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-cisco_asa.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "cisco": {
+        "dynamic": "strict",
+        "properties": {
+          "asa": {
+            "dynamic": "strict",
+            "properties": {
+              "severity": {
+                "type": "keyword"
+              },
+              "timestamp": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "code": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          },
+          "outcome": {
+            "type": "keyword"
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "observer": {
+        "dynamic": "strict",
+        "properties": {
+          "hostname": {
+            "type": "keyword"
+          }
+        }
+      },
+      "user": {
+        "dynamic": "strict",
+        "properties": {
+          "name": {
+            "type": "keyword"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:7d793ab68a6e540c4d98a95200f4f6d69ea829734d0e2e301ef1596761e33394",
+  "oracle": {
+    "critical_fields": [
+      "event.code",
+      "event.outcome",
+      "user.name",
+      "@timestamp"
+    ],
+    "expected_by_event_id": {
+      "efb26a55b51ec73d8bcdbb65a2e3bdf98441e54f37e233a75c176f15d7c0b387": {
+        "message": "2026-11-21T09:15:01Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = fred.h",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:01Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "fred.h"
+        },
+        "@timestamp": "2026-11-21T09:15:01Z"
+      },
+      "0326cb717ca495503dc0687dab1f1fcaf11d764de81977f34c1d3c6f95fdc104": {
+        "message": "2026-11-21T09:15:02Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = gail.v",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:02Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "gail.v"
+        },
+        "@timestamp": "2026-11-21T09:15:02Z"
+      },
+      "eb001bb676cae4152ec0278a50d0ed9e74ac8b797170a124193b3ad6ad48513e": {
+        "message": "2026-11-21T09:15:03Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = hugo.b",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:03Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "hugo.b"
+        },
+        "@timestamp": "2026-11-21T09:15:03Z"
+      },
+      "f199efa6ec64a0e71eb1a3fead698ed527f7afe66a757973da8a784fff1f8fc5": {
+        "message": "2026-11-21T09:15:04Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = iris.c",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:04Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "iris.c"
+        },
+        "@timestamp": "2026-11-21T09:15:04Z"
+      },
+      "103a4b35ccbc4a0cbf88be1c9f65614d0713c655d9b0b892833428ee3529cde5": {
+        "message": "2026-11-21T09:15:05Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = jon.d",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:05Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "jon.d"
+        },
+        "@timestamp": "2026-11-21T09:15:05Z"
+      },
+      "b8691c6c0e3092bf29e71ccfd3292d07588b4a93f88537435e9f1cd57b5eb6a9": {
+        "message": "2026-11-21T18:40:11Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = kim.f",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T18:40:11Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "kim.f"
+        },
+        "@timestamp": "2026-11-21T18:40:11Z"
+      },
+      "053e4e87b1942a5966254945482daa6386251cdb9076c33cda3a437aafe863d1": {
+        "message": "2026-11-21T18:40:12Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = lou.g",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T18:40:12Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "lou.g"
+        },
+        "@timestamp": "2026-11-21T18:40:12Z"
+      },
+      "c7e0beee07dd5563b07db547c03692ee2473de8ede97ed5cf8c17a3cdb12c60d": {
+        "message": "2026-11-21T18:40:13Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = max.j",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T18:40:13Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "max.j"
+        },
+        "@timestamp": "2026-11-21T18:40:13Z"
+      },
+      "cd5634aeaa7ed7c358974f817ea66d979c172f6c9c095d8334e9755edb333d68": {
+        "message": "Nov 19 2026 09:13:04 asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = dan.e",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:13:04",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "dan.e"
+        },
+        "@timestamp": "2026-11-19T09:13:04Z"
+      },
+      "a7da8f23ab494c469fc3ec6fa8b358012996e794034129b4e5d2aeca3981e6f5": {
+        "message": "Nov 19 2026 09:14:05 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = eve.s",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:14:05",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "eve.s"
+        },
+        "@timestamp": "2026-11-19T09:14:05Z"
+      },
+      "f89f9d1ffe362c8f99912b170833721b7b2bcf87b3f3c65ea82eba09a22e6721": {
+        "message": "Nov 19 2026 09:10:01 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = alice.n",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "alice.n"
+        },
+        "@timestamp": "2026-11-19T09:10:01Z"
+      },
+      "9d4f78a3989a245c188ee20017db2bc9a429a26782aedb25ff453264dd9ecc6a": {
+        "message": "Nov 19 2026 09:11:02 asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = bob.q",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:11:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "bob.q"
+        },
+        "@timestamp": "2026-11-19T09:11:02Z"
+      },
+      "f915dffd1167730cfdcce3c81697e79a4de3b6a0a6a84f4402745ddcd11407bd": {
+        "message": "Nov 19 2026 09:12:03 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = carol.z",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:12:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "carol.z"
+        },
+        "@timestamp": "2026-11-19T09:12:03Z"
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "efb26a55b51ec73d8bcdbb65a2e3bdf98441e54f37e233a75c176f15d7c0b387",
+      "device": "asa-auth-01",
+      "message": "2026-11-21T09:15:01Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = fred.h",
+      "expected": {
+        "message": "2026-11-21T09:15:01Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = fred.h",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:01Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "fred.h"
+        },
+        "@timestamp": "2026-11-21T09:15:01Z"
+      }
+    },
+    {
+      "event_id": "0326cb717ca495503dc0687dab1f1fcaf11d764de81977f34c1d3c6f95fdc104",
+      "device": "asa-auth-02",
+      "message": "2026-11-21T09:15:02Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = gail.v",
+      "expected": {
+        "message": "2026-11-21T09:15:02Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = gail.v",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:02Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "gail.v"
+        },
+        "@timestamp": "2026-11-21T09:15:02Z"
+      }
+    },
+    {
+      "event_id": "eb001bb676cae4152ec0278a50d0ed9e74ac8b797170a124193b3ad6ad48513e",
+      "device": "asa-auth-01",
+      "message": "2026-11-21T09:15:03Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = hugo.b",
+      "expected": {
+        "message": "2026-11-21T09:15:03Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = hugo.b",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:03Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "hugo.b"
+        },
+        "@timestamp": "2026-11-21T09:15:03Z"
+      }
+    },
+    {
+      "event_id": "f199efa6ec64a0e71eb1a3fead698ed527f7afe66a757973da8a784fff1f8fc5",
+      "device": "asa-auth-02",
+      "message": "2026-11-21T09:15:04Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = iris.c",
+      "expected": {
+        "message": "2026-11-21T09:15:04Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = iris.c",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:04Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "iris.c"
+        },
+        "@timestamp": "2026-11-21T09:15:04Z"
+      }
+    },
+    {
+      "event_id": "103a4b35ccbc4a0cbf88be1c9f65614d0713c655d9b0b892833428ee3529cde5",
+      "device": "asa-auth-01",
+      "message": "2026-11-21T09:15:05Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = jon.d",
+      "expected": {
+        "message": "2026-11-21T09:15:05Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = jon.d",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T09:15:05Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "jon.d"
+        },
+        "@timestamp": "2026-11-21T09:15:05Z"
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "cd5634aeaa7ed7c358974f817ea66d979c172f6c9c095d8334e9755edb333d68",
+      "device": "asa-auth-02",
+      "message": "Nov 19 2026 09:13:04 asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = dan.e",
+      "expected": {
+        "message": "Nov 19 2026 09:13:04 asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = dan.e",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:13:04",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "dan.e"
+        },
+        "@timestamp": "2026-11-19T09:13:04Z"
+      }
+    },
+    {
+      "event_id": "a7da8f23ab494c469fc3ec6fa8b358012996e794034129b4e5d2aeca3981e6f5",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:14:05 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = eve.s",
+      "expected": {
+        "message": "Nov 19 2026 09:14:05 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = eve.s",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:14:05",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "eve.s"
+        },
+        "@timestamp": "2026-11-19T09:14:05Z"
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "b8691c6c0e3092bf29e71ccfd3292d07588b4a93f88537435e9f1cd57b5eb6a9",
+      "device": "asa-auth-02",
+      "message": "2026-11-21T18:40:11Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = kim.f",
+      "expected": {
+        "message": "2026-11-21T18:40:11Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = kim.f",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T18:40:11Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "kim.f"
+        },
+        "@timestamp": "2026-11-21T18:40:11Z"
+      }
+    },
+    {
+      "event_id": "053e4e87b1942a5966254945482daa6386251cdb9076c33cda3a437aafe863d1",
+      "device": "asa-auth-01",
+      "message": "2026-11-21T18:40:12Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = lou.g",
+      "expected": {
+        "message": "2026-11-21T18:40:12Z asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = lou.g",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T18:40:12Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "lou.g"
+        },
+        "@timestamp": "2026-11-21T18:40:12Z"
+      }
+    },
+    {
+      "event_id": "c7e0beee07dd5563b07db547c03692ee2473de8ede97ed5cf8c17a3cdb12c60d",
+      "device": "asa-auth-02",
+      "message": "2026-11-21T18:40:13Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = max.j",
+      "expected": {
+        "message": "2026-11-21T18:40:13Z asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = max.j",
+        "cisco": {
+          "asa": {
+            "timestamp": "2026-11-21T18:40:13Z",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "max.j"
+        },
+        "@timestamp": "2026-11-21T18:40:13Z"
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "f89f9d1ffe362c8f99912b170833721b7b2bcf87b3f3c65ea82eba09a22e6721",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:10:01 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = alice.n",
+      "expected": {
+        "message": "Nov 19 2026 09:10:01 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = alice.n",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:10:01",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "alice.n"
+        },
+        "@timestamp": "2026-11-19T09:10:01Z"
+      }
+    },
+    {
+      "event_id": "9d4f78a3989a245c188ee20017db2bc9a429a26782aedb25ff453264dd9ecc6a",
+      "device": "asa-auth-02",
+      "message": "Nov 19 2026 09:11:02 asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = bob.q",
+      "expected": {
+        "message": "Nov 19 2026 09:11:02 asa-auth-02 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.6 : user = bob.q",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:11:02",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-02"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.6"
+        },
+        "user": {
+          "name": "bob.q"
+        },
+        "@timestamp": "2026-11-19T09:11:02Z"
+      }
+    },
+    {
+      "event_id": "f915dffd1167730cfdcce3c81697e79a4de3b6a0a6a84f4402745ddcd11407bd",
+      "device": "asa-auth-01",
+      "message": "Nov 19 2026 09:12:03 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = carol.z",
+      "expected": {
+        "message": "Nov 19 2026 09:12:03 asa-auth-01 %ASA-6-113004: AAA user authentication Successful : server = 10.10.0.5 : user = carol.z",
+        "cisco": {
+          "asa": {
+            "timestamp": "Nov 19 2026 09:12:03",
+            "severity": "6"
+          }
+        },
+        "observer": {
+          "hostname": "asa-auth-01"
+        },
+        "event": {
+          "code": "113004",
+          "outcome": "success",
+          "module": "cisco_asa"
+        },
+        "destination": {
+          "ip": "10.10.0.5"
+        },
+        "user": {
+          "name": "carol.z"
+        },
+        "@timestamp": "2026-11-19T09:12:03Z"
+      }
+    }
+  ],
+  "expected_sigma_hits": [],
+  "seeded_variants_used": false
+}

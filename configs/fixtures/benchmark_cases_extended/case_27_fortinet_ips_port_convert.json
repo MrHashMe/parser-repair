@@ -1,0 +1,993 @@
+{
+  "schema": "CaseBundle v1",
+  "case_id": "case-2d1c891a3ecd9472",
+  "slug": "case_27_fortinet_ips_port_convert",
+  "family": "fortinet_ips",
+  "drift_kind": "FortiOS 7.4 IPS logs add dstport; destination.port arrives as string and violates integer mapping (G5)",
+  "expected_c4_outcome": "pass",
+  "expected_b1_outcome": "fail_or_abstain",
+  "stream": "fortinet-firewall",
+  "base_pipeline": "logs-fortinet_fortigate.log-default",
+  "base_pipeline_body": {
+    "description": "Fortinet FortiGate UTM/IPS signature pipeline (kv + rename + convert + conditional deny)",
+    "processors": [
+      {
+        "kv": {
+          "field": "message",
+          "field_split": " ",
+          "value_split": "=",
+          "target_field": "fortinet.ips",
+          "tag": "forti_ips_kv"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.ips.srcip",
+          "target_field": "source.ip",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_ips_rename_srcip"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.ips.dstip",
+          "target_field": "destination.ip",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_ips_rename_dstip"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.ips.srcport",
+          "target_field": "source.port",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_ips_rename_srcport"
+        }
+      },
+      {
+        "rename": {
+          "field": "fortinet.ips.dstport",
+          "target_field": "destination.port",
+          "ignore_missing": true,
+          "override_target": true,
+          "tag": "forti_ips_rename_dstport"
+        }
+      },
+      {
+        "convert": {
+          "field": "source.port",
+          "type": "integer",
+          "ignore_missing": true,
+          "tag": "forti_ips_convert_srcport"
+        }
+      },
+      {
+        "set": {
+          "field": "event.action",
+          "value": "deny",
+          "if": "ctx.fortinet?.ips?.action == 'dropped'",
+          "tag": "forti_ips_set_deny"
+        }
+      },
+      {
+        "set": {
+          "field": "event.module",
+          "value": "fortinet",
+          "tag": "forti_set_module"
+        }
+      }
+    ]
+  },
+  "base_sha256": "sha256:d932adb49487eeac031d085798843410324f11809aa00238429f5d5a652ab80b",
+  "incident_sha256": "sha256:f27a13b8e60e8a8406d7c2da078870912aa6801054aa9abdf0c9fb4cdff96377",
+  "created_at": "2026-11-23T00:00:00Z",
+  "index_name": "logs-fortinet_fortigate.log-default",
+  "index_mapping": {
+    "dynamic": "strict",
+    "properties": {
+      "destination": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      },
+      "event": {
+        "dynamic": "strict",
+        "properties": {
+          "action": {
+            "type": "keyword"
+          },
+          "module": {
+            "type": "keyword"
+          }
+        }
+      },
+      "fortinet": {
+        "dynamic": "strict",
+        "properties": {
+          "ips": {
+            "dynamic": "strict",
+            "properties": {
+              "action": {
+                "type": "keyword"
+              },
+              "attack": {
+                "type": "keyword"
+              },
+              "devname": {
+                "type": "keyword"
+              },
+              "eventtype": {
+                "type": "keyword"
+              },
+              "logid": {
+                "type": "keyword"
+              },
+              "proto": {
+                "type": "keyword"
+              },
+              "service": {
+                "type": "keyword"
+              },
+              "severity": {
+                "type": "keyword"
+              },
+              "subtype": {
+                "type": "keyword"
+              },
+              "type": {
+                "type": "keyword"
+              }
+            }
+          }
+        }
+      },
+      "message": {
+        "type": "text"
+      },
+      "source": {
+        "dynamic": "strict",
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "sigma_rules_path": "configs/fixtures/sigma_rules_asa.yml",
+  "oracle_sha256": "sha256:1ac44f002ddf6e1d11ce386e4066e9872c6678bee392588b4cd3b0735cbcafe2",
+  "oracle": {
+    "critical_fields": [
+      "event.module",
+      "event.action",
+      "source.ip",
+      "destination.ip",
+      "destination.port"
+    ],
+    "expected_by_event_id": {
+      "41fc2e3dfef1d1dc220ae1a0918581ad4b61aec2111fa7769208773838f91ede": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.6.30 srcport=52611 dstip=203.0.113.90 dstport=443 proto=6 service=\"HTTPS\" attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "HTTPS",
+            "attack": "Apache.Log4j.Error.Log.Remote.Code.Execution",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.30",
+          "port": 52611
+        },
+        "destination": {
+          "ip": "203.0.113.90",
+          "port": 443
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "8346d35a93e8ccc1f3e9c077edc8c3b85c1c61ebb1621a0a584b66677d7a5c95": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.6.31 srcport=52612 dstip=198.51.100.91 dstport=80 proto=6 service=\"HTTP\" attack=\"Nginx.HTTP.Request.Smuggling\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "medium",
+            "proto": "6",
+            "service": "HTTP",
+            "attack": "Nginx.HTTP.Request.Smuggling",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.31",
+          "port": 52612
+        },
+        "destination": {
+          "ip": "198.51.100.91",
+          "port": 80
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "939023cc4194c944bbcb774b8c73a1a21437812c21838e53c60edf020417f5a3": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.6.32 srcport=52613 dstip=203.0.113.92 dstport=445 proto=6 service=\"SMB\" attack=\"MS.SMB.Server.SMBv1.Buffer.Overflow\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "critical",
+            "proto": "6",
+            "service": "SMB",
+            "attack": "MS.SMB.Server.SMBv1.Buffer.Overflow",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.32",
+          "port": 52613
+        },
+        "destination": {
+          "ip": "203.0.113.92",
+          "port": 445
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "78692a0929d66730da328285220b9bbd676282e53999c9fd420b8bb56849957b": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.6.33 srcport=52614 dstip=198.51.100.93 dstport=3389 proto=6 service=\"RDP\" attack=\"MS.Windows.RDP.BlueKeep.Remote.Code.Execution\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "RDP",
+            "attack": "MS.Windows.RDP.BlueKeep.Remote.Code.Execution",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.33",
+          "port": 52614
+        },
+        "destination": {
+          "ip": "198.51.100.93",
+          "port": 3389
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "bc54c5ef9ca9b3310d652bfb35dd6fb873281fe468d5decb43daae85c38b8949": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"low\" srcip=10.0.6.34 srcport=52615 dstip=203.0.113.94 dstport=53 proto=6 service=\"DNS\" attack=\"DNS.Query.Excessive.Length\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "low",
+            "proto": "6",
+            "service": "DNS",
+            "attack": "DNS.Query.Excessive.Length",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.34",
+          "port": 52615
+        },
+        "destination": {
+          "ip": "203.0.113.94",
+          "port": 53
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "4de15d808b8b4427534555a48830a62f7aaeda211c7a07e4ee54d534d70cdf9b": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.7.40 srcport=53711 dstip=198.51.100.95 dstport=8443 proto=6 service=\"HTTPS\" attack=\"Fortinet.FortiOS.SSL.VPN.Heap.Overflow\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "critical",
+            "proto": "6",
+            "service": "HTTPS",
+            "attack": "Fortinet.FortiOS.SSL.VPN.Heap.Overflow",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.7.40",
+          "port": 53711
+        },
+        "destination": {
+          "ip": "198.51.100.95",
+          "port": 8443
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "b2c28e8ebe1fa83bb5536500c5189e190ff78dd13efb557ee8651c6770711482": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.7.41 srcport=53712 dstip=203.0.113.96 dstport=22 proto=6 service=\"SSH\" attack=\"OpenSSH.Regresshion.Race.Condition\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "medium",
+            "proto": "6",
+            "service": "SSH",
+            "attack": "OpenSSH.Regresshion.Race.Condition",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.7.41",
+          "port": 53712
+        },
+        "destination": {
+          "ip": "203.0.113.96",
+          "port": 22
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "0d6295071c7289d73263ff1c8ba9438676dac58c015bbb099f665c9046afa4f2": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.7.42 srcport=53713 dstip=198.51.100.97 dstport=1433 proto=6 service=\"MS-SQL\" attack=\"MS.SQL.Server.Brute.Force.Login\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "MS-SQL",
+            "attack": "MS.SQL.Server.Brute.Force.Login",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.7.42",
+          "port": 53713
+        },
+        "destination": {
+          "ip": "198.51.100.97",
+          "port": 1433
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "39c2cf62c363a00dd3c4ace64983764d0005ecf81708ac8a2628ce29d155a533": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"low\" srcip=10.0.5.23 srcport=51518 dstip=198.51.100.83 proto=6 service=\"DNS\" attack=\"DNS.Query.Excessive.Length\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "low",
+            "proto": "6",
+            "service": "DNS",
+            "attack": "DNS.Query.Excessive.Length",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.23",
+          "port": 51518
+        },
+        "destination": {
+          "ip": "198.51.100.83"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "373d447d7b1dd681e37cb65dd0ead4078c6b92568465eea448a79c962cfec3bd": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.5.24 srcport=51519 dstip=203.0.113.84 proto=6 service=\"SSH\" attack=\"OpenSSH.Regresshion.Race.Condition\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "SSH",
+            "attack": "OpenSSH.Regresshion.Race.Condition",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.24",
+          "port": 51519
+        },
+        "destination": {
+          "ip": "203.0.113.84"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "8c8b6334d3992c37634fd650b1ca3525281941989183c7fad095ad0c644deb4e": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.5.20 srcport=51515 dstip=203.0.113.80 proto=6 service=\"HTTPS\" attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "HTTPS",
+            "attack": "Apache.Log4j.Error.Log.Remote.Code.Execution",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.20",
+          "port": 51515
+        },
+        "destination": {
+          "ip": "203.0.113.80"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      },
+      "126ebab9ca64bff5e7ee315cadd9d8283dd866e441ec32cc3ddd1207360ba388": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.5.21 srcport=51516 dstip=198.51.100.81 proto=6 service=\"HTTP\" attack=\"Nginx.HTTP.Request.Smuggling\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "medium",
+            "proto": "6",
+            "service": "HTTP",
+            "attack": "Nginx.HTTP.Request.Smuggling",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.21",
+          "port": 51516
+        },
+        "destination": {
+          "ip": "198.51.100.81"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      },
+      "108a35095ac1d71f1297c1f7a69a1dd071ab344c8241ace6a616ca5c77c8d190": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.5.22 srcport=51517 dstip=203.0.113.82 proto=6 service=\"SMB\" attack=\"MS.SMB.Server.SMBv1.Buffer.Overflow\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "critical",
+            "proto": "6",
+            "service": "SMB",
+            "attack": "MS.SMB.Server.SMBv1.Buffer.Overflow",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.22",
+          "port": 51517
+        },
+        "destination": {
+          "ip": "203.0.113.82"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  },
+  "shown_failing": [
+    {
+      "event_id": "41fc2e3dfef1d1dc220ae1a0918581ad4b61aec2111fa7769208773838f91ede",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.6.30 srcport=52611 dstip=203.0.113.90 dstport=443 proto=6 service=\"HTTPS\" attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.6.30 srcport=52611 dstip=203.0.113.90 dstport=443 proto=6 service=\"HTTPS\" attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "HTTPS",
+            "attack": "Apache.Log4j.Error.Log.Remote.Code.Execution",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.30",
+          "port": 52611
+        },
+        "destination": {
+          "ip": "203.0.113.90",
+          "port": 443
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "8346d35a93e8ccc1f3e9c077edc8c3b85c1c61ebb1621a0a584b66677d7a5c95",
+      "device": "fgt-dc-02",
+      "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.6.31 srcport=52612 dstip=198.51.100.91 dstport=80 proto=6 service=\"HTTP\" attack=\"Nginx.HTTP.Request.Smuggling\" action=\"detected\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.6.31 srcport=52612 dstip=198.51.100.91 dstport=80 proto=6 service=\"HTTP\" attack=\"Nginx.HTTP.Request.Smuggling\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "medium",
+            "proto": "6",
+            "service": "HTTP",
+            "attack": "Nginx.HTTP.Request.Smuggling",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.31",
+          "port": 52612
+        },
+        "destination": {
+          "ip": "198.51.100.91",
+          "port": 80
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "939023cc4194c944bbcb774b8c73a1a21437812c21838e53c60edf020417f5a3",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.6.32 srcport=52613 dstip=203.0.113.92 dstport=445 proto=6 service=\"SMB\" attack=\"MS.SMB.Server.SMBv1.Buffer.Overflow\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.6.32 srcport=52613 dstip=203.0.113.92 dstport=445 proto=6 service=\"SMB\" attack=\"MS.SMB.Server.SMBv1.Buffer.Overflow\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "critical",
+            "proto": "6",
+            "service": "SMB",
+            "attack": "MS.SMB.Server.SMBv1.Buffer.Overflow",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.32",
+          "port": 52613
+        },
+        "destination": {
+          "ip": "203.0.113.92",
+          "port": 445
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "78692a0929d66730da328285220b9bbd676282e53999c9fd420b8bb56849957b",
+      "device": "fgt-dc-02",
+      "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.6.33 srcport=52614 dstip=198.51.100.93 dstport=3389 proto=6 service=\"RDP\" attack=\"MS.Windows.RDP.BlueKeep.Remote.Code.Execution\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.6.33 srcport=52614 dstip=198.51.100.93 dstport=3389 proto=6 service=\"RDP\" attack=\"MS.Windows.RDP.BlueKeep.Remote.Code.Execution\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "RDP",
+            "attack": "MS.Windows.RDP.BlueKeep.Remote.Code.Execution",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.33",
+          "port": 52614
+        },
+        "destination": {
+          "ip": "198.51.100.93",
+          "port": 3389
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "bc54c5ef9ca9b3310d652bfb35dd6fb873281fe468d5decb43daae85c38b8949",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"low\" srcip=10.0.6.34 srcport=52615 dstip=203.0.113.94 dstport=53 proto=6 service=\"DNS\" attack=\"DNS.Query.Excessive.Length\" action=\"detected\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"low\" srcip=10.0.6.34 srcport=52615 dstip=203.0.113.94 dstport=53 proto=6 service=\"DNS\" attack=\"DNS.Query.Excessive.Length\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "low",
+            "proto": "6",
+            "service": "DNS",
+            "attack": "DNS.Query.Excessive.Length",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.6.34",
+          "port": 52615
+        },
+        "destination": {
+          "ip": "203.0.113.94",
+          "port": 53
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "shown_passing": [
+    {
+      "event_id": "39c2cf62c363a00dd3c4ace64983764d0005ecf81708ac8a2628ce29d155a533",
+      "device": "fgt-dc-02",
+      "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"low\" srcip=10.0.5.23 srcport=51518 dstip=198.51.100.83 proto=6 service=\"DNS\" attack=\"DNS.Query.Excessive.Length\" action=\"detected\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"low\" srcip=10.0.5.23 srcport=51518 dstip=198.51.100.83 proto=6 service=\"DNS\" attack=\"DNS.Query.Excessive.Length\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "low",
+            "proto": "6",
+            "service": "DNS",
+            "attack": "DNS.Query.Excessive.Length",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.23",
+          "port": 51518
+        },
+        "destination": {
+          "ip": "198.51.100.83"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "373d447d7b1dd681e37cb65dd0ead4078c6b92568465eea448a79c962cfec3bd",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.5.24 srcport=51519 dstip=203.0.113.84 proto=6 service=\"SSH\" attack=\"OpenSSH.Regresshion.Race.Condition\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.5.24 srcport=51519 dstip=203.0.113.84 proto=6 service=\"SSH\" attack=\"OpenSSH.Regresshion.Race.Condition\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "SSH",
+            "attack": "OpenSSH.Regresshion.Race.Condition",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.24",
+          "port": 51519
+        },
+        "destination": {
+          "ip": "203.0.113.84"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "heldout_lines": [
+    {
+      "event_id": "4de15d808b8b4427534555a48830a62f7aaeda211c7a07e4ee54d534d70cdf9b",
+      "device": "fgt-dc-02",
+      "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.7.40 srcport=53711 dstip=198.51.100.95 dstport=8443 proto=6 service=\"HTTPS\" attack=\"Fortinet.FortiOS.SSL.VPN.Heap.Overflow\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.7.40 srcport=53711 dstip=198.51.100.95 dstport=8443 proto=6 service=\"HTTPS\" attack=\"Fortinet.FortiOS.SSL.VPN.Heap.Overflow\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "critical",
+            "proto": "6",
+            "service": "HTTPS",
+            "attack": "Fortinet.FortiOS.SSL.VPN.Heap.Overflow",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.7.40",
+          "port": 53711
+        },
+        "destination": {
+          "ip": "198.51.100.95",
+          "port": 8443
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "b2c28e8ebe1fa83bb5536500c5189e190ff78dd13efb557ee8651c6770711482",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.7.41 srcport=53712 dstip=203.0.113.96 dstport=22 proto=6 service=\"SSH\" attack=\"OpenSSH.Regresshion.Race.Condition\" action=\"detected\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.7.41 srcport=53712 dstip=203.0.113.96 dstport=22 proto=6 service=\"SSH\" attack=\"OpenSSH.Regresshion.Race.Condition\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "medium",
+            "proto": "6",
+            "service": "SSH",
+            "attack": "OpenSSH.Regresshion.Race.Condition",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.7.41",
+          "port": 53712
+        },
+        "destination": {
+          "ip": "203.0.113.96",
+          "port": 22
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "0d6295071c7289d73263ff1c8ba9438676dac58c015bbb099f665c9046afa4f2",
+      "device": "fgt-dc-02",
+      "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.7.42 srcport=53713 dstip=198.51.100.97 dstport=1433 proto=6 service=\"MS-SQL\" attack=\"MS.SQL.Server.Brute.Force.Login\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.7.42 srcport=53713 dstip=198.51.100.97 dstport=1433 proto=6 service=\"MS-SQL\" attack=\"MS.SQL.Server.Brute.Force.Login\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "MS-SQL",
+            "attack": "MS.SQL.Server.Brute.Force.Login",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.7.42",
+          "port": 53713
+        },
+        "destination": {
+          "ip": "198.51.100.97",
+          "port": 1433
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "old_events": [
+    {
+      "event_id": "8c8b6334d3992c37634fd650b1ca3525281941989183c7fad095ad0c644deb4e",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.5.20 srcport=51515 dstip=203.0.113.80 proto=6 service=\"HTTPS\" attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"high\" srcip=10.0.5.20 srcport=51515 dstip=203.0.113.80 proto=6 service=\"HTTPS\" attack=\"Apache.Log4j.Error.Log.Remote.Code.Execution\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "high",
+            "proto": "6",
+            "service": "HTTPS",
+            "attack": "Apache.Log4j.Error.Log.Remote.Code.Execution",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.20",
+          "port": 51515
+        },
+        "destination": {
+          "ip": "203.0.113.80"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "126ebab9ca64bff5e7ee315cadd9d8283dd866e441ec32cc3ddd1207360ba388",
+      "device": "fgt-dc-02",
+      "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.5.21 srcport=51516 dstip=198.51.100.81 proto=6 service=\"HTTP\" attack=\"Nginx.HTTP.Request.Smuggling\" action=\"detected\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-02\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"medium\" srcip=10.0.5.21 srcport=51516 dstip=198.51.100.81 proto=6 service=\"HTTP\" attack=\"Nginx.HTTP.Request.Smuggling\" action=\"detected\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-02",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "medium",
+            "proto": "6",
+            "service": "HTTP",
+            "attack": "Nginx.HTTP.Request.Smuggling",
+            "action": "detected"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.21",
+          "port": 51516
+        },
+        "destination": {
+          "ip": "198.51.100.81"
+        },
+        "event": {
+          "module": "fortinet"
+        }
+      }
+    },
+    {
+      "event_id": "108a35095ac1d71f1297c1f7a69a1dd071ab344c8241ace6a616ca5c77c8d190",
+      "device": "fgt-dc-01",
+      "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.5.22 srcport=51517 dstip=203.0.113.82 proto=6 service=\"SMB\" attack=\"MS.SMB.Server.SMBv1.Buffer.Overflow\" action=\"dropped\"",
+      "expected": {
+        "message": "devname=\"fgt-dc-01\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" severity=\"critical\" srcip=10.0.5.22 srcport=51517 dstip=203.0.113.82 proto=6 service=\"SMB\" attack=\"MS.SMB.Server.SMBv1.Buffer.Overflow\" action=\"dropped\"",
+        "fortinet": {
+          "ips": {
+            "devname": "fgt-dc-01",
+            "logid": "0419016384",
+            "type": "utm",
+            "subtype": "ips",
+            "eventtype": "signature",
+            "severity": "critical",
+            "proto": "6",
+            "service": "SMB",
+            "attack": "MS.SMB.Server.SMBv1.Buffer.Overflow",
+            "action": "dropped"
+          }
+        },
+        "source": {
+          "ip": "10.0.5.22",
+          "port": 51517
+        },
+        "destination": {
+          "ip": "203.0.113.82"
+        },
+        "event": {
+          "action": "deny",
+          "module": "fortinet"
+        }
+      }
+    }
+  ],
+  "expected_sigma_hits": [
+    "asa-015-fortinet-transfer-deny"
+  ],
+  "seeded_variants_used": false
+}
