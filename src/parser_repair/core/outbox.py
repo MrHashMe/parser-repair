@@ -311,7 +311,7 @@ class OutboxWriter:
             durable_fsync(fh.fileno())
 
     def _flush_pending_unlocked(self) -> int:
-        """Append pending outbox rows to JSONL (fsynced LF-only) while caller holds `outbox.lock`."""
+        """Append pending outbox rows to JSONL (fsynced LF-only) under `outbox.lock`."""
         self.records_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db.read_conn() as rconn:
             pending = rconn.execute(
@@ -418,7 +418,7 @@ class OutboxWriter:
         flushed_rows: list[sqlite3.Row],
         unflushed_rows: list[sqlite3.Row],
     ) -> OutboxVerifyResult:
-        """Verify flushed JSONL prefix and recover torn unflushed EOF while holding `outbox.lock`."""
+        """Verify flushed JSONL prefix and recover torn unflushed EOF under `outbox.lock`."""
         if not self.records_path.is_file():
             if flushed_rows:
                 return OutboxVerifyResult(

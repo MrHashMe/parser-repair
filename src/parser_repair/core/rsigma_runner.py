@@ -329,7 +329,8 @@ class _ConditionParser:
         """Parse and evaluate the complete condition token stream."""
         val = self._parse_or()
         if self._pos != len(self._tokens):
-            raise ValueError(f"Unexpected trailing Sigma condition token: {self._tokens[self._pos]!r}")
+            tok = self._tokens[self._pos]
+            raise ValueError(f"Unexpected trailing Sigma condition token: {tok!r}")
         return val
 
     def _parse_or(self) -> bool:

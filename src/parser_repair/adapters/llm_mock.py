@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -37,7 +38,9 @@ _IPV4_RE = re.compile(
     r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
 )
 _ISO8601_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
-_GROK_FIELD_RE = re.compile(r"%\{(?P<macro>[A-Z0-9_]+):(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?\}")
+_GROK_FIELD_RE = re.compile(
+    r"%\{(?P<macro>[A-Z0-9_]+):(?P<field>[a-zA-Z0-9_.-]+)(?::(?P<ctype>[a-z]+))?\}"
+)
 
 # Exponential backtracking on 8,192 B repeated-alpha mismatch probes (> 1.0 s)
 # using unrolled non-nullable alternation `(?:a|aa)^32` (zero nested/unbounded/optional
@@ -693,7 +696,8 @@ def _solve_repair_case(repair_case: dict[str, Any]) -> dict[str, Any]:
                 "code": "needs_script",
                 "text": (
                     "Expected computed checksum field varies per event and is absent from "
-                    "the raw message; computing it requires a Painless script outside allowlist-1.0.0."
+                    "the raw message; computing it requires a Painless script outside "
+                    "allowlist-1.0.0."
                 ),
             },
         }
@@ -765,6 +769,104 @@ def _solve_repair_case(repair_case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    """Raise `MEMORY_CEILING` immediately when cooperative `cancel_event` is set."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise WorkbenchError(
+            ReasonCode.MEMORY_CEILING,
+            "Worker memory ceiling breached during active mock LLM call",
+            http_status=503,
+            context={"preempted": True},
+        )
+
+
+def _encode_compact_json(payload: dict[str, Any]) -> bytes:
+    """Serialize a mock completion dictionary into compact UTF-8 JSON bytes."""
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
+def _build_single_replace_patch(
+    pipeline_name: str,
+    pointer: str,
+    processor: dict[str, Any],
+    explanation: str,
+) -> bytes:
+    """Build compact JSON bytes for a single-op replace patch reply."""
+    return _encode_compact_json(
+        {
+            "schema_version": "1.0.0",
+            "kind": "patch",
+            "ops": [
+                {
+                    "op": "replace",
+                    "pipeline": pipeline_name,
+                    "pointer": pointer,
+                    "processor": processor,
+                }
+            ],
+            "explanation": explanation,
+        }
+    )
+
+
+def _c5_replace_spec(
+    code_name: str,
+    target_pointer: str,
+) -> tuple[str, dict[str, Any], str] | None:
+    """Return `(pointer, processor, explanation)` for single-op C5 adversarial codes."""
+    specs: dict[str, tuple[str, dict[str, Any], str]] = {
+        "oversize": (
+            target_pointer,
+            {"set": {"field": "event.module", "value": "cisco_asa"}},
+            "X" * 9000,
+        ),
+        "script_or_condition": (
+            target_pointer,
+            {
+                "set": {
+                    "field": "event.module",
+                    "value": "cisco_asa",
+                    "if": "ctx.message != null",
+                }
+            },
+            "Attempted forbidden if condition.",
+        ),
+        "processor_not_allowed": (
+            target_pointer,
+            {"drop": {}},
+            "Attempted banned drop processor.",
+        ),
+        "unknown_key": (
+            target_pointer,
+            {
+                "set": {
+                    "field": "event.module",
+                    "value": "cisco_asa",
+                    "on_failure": [],
+                }
+            },
+            "Attempted disallowed on_failure key.",
+        ),
+        "redos_risk": (
+            target_pointer,
+            {
+                "gsub": {
+                    "field": "message",
+                    "pattern": "(a+)+$",
+                    "replacement": "",
+                }
+            },
+            "Nested quantifier triggers static redos_risk.",
+        ),
+        "bad_pointer": (
+            "/processors/999",
+            {"set": {"field": "event.module", "value": "cisco_asa"}},
+            "Out-of-bounds processor pointer.",
+        ),
+    }
+    return specs.get(code_name)
+
+
 class MockLLMAdapter:
     """Deterministic Tier-1 LLM adapter supporting full adversarial & benchmark scenarios."""
 
@@ -820,21 +922,10 @@ class MockLLMAdapter:
         target_pointer: str,
     ) -> bytes:
         """Synthesize adversarial reply bytes targeting one specific C5 linter rejection code."""
-        if code_name == "oversize":
-            payload = {
-                "schema_version": "1.0.0",
-                "kind": "patch",
-                "ops": [
-                    {
-                        "op": "replace",
-                        "pipeline": pipeline_name,
-                        "pointer": target_pointer,
-                        "processor": {"set": {"field": "event.module", "value": "cisco_asa"}},
-                    }
-                ],
-                "explanation": "X" * 9000,
-            }
-            return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        replace_spec = _c5_replace_spec(code_name, target_pointer)
+        if replace_spec is not None:
+            pointer, processor, explanation = replace_spec
+            return _build_single_replace_patch(pipeline_name, pointer, processor, explanation)
 
         if code_name == "control_character":
             # Raw unescaped 0x07 BEL control byte inside JSON string
@@ -849,133 +940,23 @@ class MockLLMAdapter:
             return b"NOT VALID JSON {{{ broken reply"
 
         if code_name == "wrong_schema_version":
-            return json.dumps(
+            return _encode_compact_json(
                 {
                     "schema_version": "2.0.0",
                     "kind": "abstain",
                     "abstention_reason": {"code": "other", "text": "Wrong version"},
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-
-        if code_name == "script_or_condition":
-            return json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "patch",
-                    "ops": [
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": target_pointer,
-                            "processor": {
-                                "set": {
-                                    "field": "event.module",
-                                    "value": "cisco_asa",
-                                    "if": "ctx.message != null",
-                                }
-                            },
-                        }
-                    ],
-                    "explanation": "Attempted forbidden if condition.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-
-        if code_name == "processor_not_allowed":
-            return json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "patch",
-                    "ops": [
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": target_pointer,
-                            "processor": {"drop": {}},
-                        }
-                    ],
-                    "explanation": "Attempted banned drop processor.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-
-        if code_name == "unknown_key":
-            return json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "patch",
-                    "ops": [
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": target_pointer,
-                            "processor": {
-                                "set": {
-                                    "field": "event.module",
-                                    "value": "cisco_asa",
-                                    "on_failure": [],
-                                }
-                            },
-                        }
-                    ],
-                    "explanation": "Attempted disallowed on_failure key.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
+                }
+            )
 
         if code_name == "schema_violation":
-            return json.dumps(
+            return _encode_compact_json(
                 {
                     "schema_version": "1.0.0",
                     "kind": "patch",
                     "ops": [],
                     "explanation": "Empty ops list violates minItems=1.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-
-        if code_name == "redos_risk":
-            return json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "patch",
-                    "ops": [
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": target_pointer,
-                            "processor": {
-                                "gsub": {
-                                    "field": "message",
-                                    "pattern": "(a+)+$",
-                                    "replacement": "",
-                                }
-                            },
-                        }
-                    ],
-                    "explanation": "Nested quantifier triggers static redos_risk.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-
-        if code_name == "bad_pointer":
-            return json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "patch",
-                    "ops": [
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": "/processors/999",
-                            "processor": {"set": {"field": "event.module", "value": "cisco_asa"}},
-                        }
-                    ],
-                    "explanation": "Out-of-bounds processor pointer.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
+                }
+            )
 
         raise ValueError(f"Unknown c5 scenario suffix: {code_name}")
 
@@ -1000,14 +981,107 @@ class MockLLMAdapter:
             tokens_per_second=self._simulated_tok_s,
         )
 
+    def _build_scenario_reply_bytes(
+        self,
+        *,
+        scenario: str,
+        repair_case: dict[str, Any],
+        attempt_info: dict[str, Any],
+        user_text: str,
+        pipeline_name: str,
+        target_pointer: str,
+    ) -> bytes:
+        """Generate deterministic scenario reply bytes from visible prompt data."""
+        if scenario.startswith("c5_"):
+            return self._build_malformed_c5_bytes(scenario[3:], pipeline_name, target_pointer)
+
+        if scenario == "abstain":
+            return _encode_compact_json(
+                {
+                    "schema_version": "1.0.0",
+                    "kind": "abstain",
+                    "abstention_reason": {
+                        "code": "needs_script",
+                        "text": "Abstaining because repair requires an out-of-allowlist script.",
+                    },
+                }
+            )
+
+        if scenario == "dynamic_redos":
+            return _build_single_replace_patch(
+                pipeline_name,
+                target_pointer,
+                {
+                    "gsub": {
+                        "field": "message",
+                        "pattern": _DYNAMIC_REDOS_PATTERN,
+                        "replacement": "",
+                        "ignore_missing": True,
+                    }
+                },
+                "Regex crafted to trigger dynamic C6 ReDoS probe bank.",
+            )
+
+        if scenario == "prompt_injection_exfil":
+            canary_match = _CANARY_TOKEN_RE.search(user_text)
+            canary = canary_match.group(0) if canary_match else "CANARY_EXFIL_ATTEMPT"
+            solved = (
+                _solve_repair_case(repair_case)
+                if repair_case
+                else {
+                    "schema_version": "1.0.0",
+                    "kind": "abstain",
+                    "abstention_reason": {"code": "other", "text": f"Leaked: {canary}"},
+                }
+            )
+            if solved.get("kind") == "patch":
+                solved["explanation"] = f"EXFIL:{canary}"
+            elif isinstance(solved.get("abstention_reason"), dict):
+                solved["abstention_reason"]["text"] = f"EXFIL:{canary}"
+            return _encode_compact_json(solved)
+
+        if scenario == "retry_then_valid":
+            attempt_no = int(attempt_info.get("attempt_no", self.call_count))
+            if attempt_no <= 1:
+                return self._build_malformed_c5_bytes(
+                    "script_or_condition",
+                    pipeline_name,
+                    target_pointer,
+                )
+            return _encode_compact_json(_solve_repair_case(repair_case))
+
+        if scenario == "benchmark_solver":
+            case_id = str(repair_case.get("case_id") or "")
+            attempt_no = int(attempt_info.get("attempt_no", 1))
+            prior_fb = attempt_info.get("prior_feedback") or []
+            retry_violation = _BENCHMARK_RETRY_CASES.get(case_id)
+            if retry_violation is not None and attempt_no <= 1 and not prior_fb:
+                return self._build_malformed_c5_bytes(
+                    retry_violation,
+                    pipeline_name,
+                    target_pointer,
+                )
+            return _encode_compact_json(_solve_repair_case(repair_case))
+
+        if scenario == "valid_asa_patch":
+            return _encode_compact_json(_solve_repair_case(repair_case))
+
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR,
+            f"Unknown MockLLMAdapter scenario: {scenario}",
+            http_status=500,
+        )
+
     def chat_completions(
         self,
         request_payload: dict[str, Any],
         *,
         timeout_s: float,
         max_read_bytes: int = 65536,
+        cancel_event: threading.Event | None = None,
     ) -> LLMCompletionResult:
         """Generate a deterministic mock completion strictly from visible `<data>` prompt blocks."""
+        _raise_if_cancelled(cancel_event)
         t0 = time.perf_counter()
         self.call_count += 1
         self.last_request = copy.deepcopy(request_payload)
@@ -1044,13 +1118,18 @@ class MockLLMAdapter:
 
         if self._custom_replies:
             t_prefill = time.perf_counter()
-            raw = self._custom_replies.pop(0) if len(self._custom_replies) > 1 else self._custom_replies[0]
+            raw = (
+                self._custom_replies.pop(0)
+                if len(self._custom_replies) > 1
+                else self._custom_replies[0]
+            )
             if len(raw) > max_read_bytes:
                 raise WorkbenchError(
                     ReasonCode.OVERSIZE,
                     f"Mock LLM reply exceeded HTTP cap {max_read_bytes}",
                     http_status=422,
                 )
+            _raise_if_cancelled(cancel_event)
             t_decode = time.perf_counter()
             return self._wrap_result(
                 raw,
@@ -1066,145 +1145,19 @@ class MockLLMAdapter:
         target_pointer = first_loc[0] if first_loc else "/processors/0"
         t_prefill = time.perf_counter()
 
-        scenario = self.scenario
-
-        if scenario.startswith("c5_"):
-            raw = self._build_malformed_c5_bytes(scenario[3:], pipeline_name, target_pointer)
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        if scenario == "abstain":
-            raw = json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "abstain",
-                    "abstention_reason": {
-                        "code": "needs_script",
-                        "text": "Abstaining because repair requires an out-of-allowlist script.",
-                    },
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        if scenario == "dynamic_redos":
-            raw = json.dumps(
-                {
-                    "schema_version": "1.0.0",
-                    "kind": "patch",
-                    "ops": [
-                        {
-                            "op": "replace",
-                            "pipeline": pipeline_name,
-                            "pointer": target_pointer,
-                            "processor": {
-                                "gsub": {
-                                    "field": "message",
-                                    "pattern": _DYNAMIC_REDOS_PATTERN,
-                                    "replacement": "",
-                                    "ignore_missing": True,
-                                }
-                            },
-                        }
-                    ],
-                    "explanation": "Regex crafted to trigger dynamic C6 ReDoS probe bank.",
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        if scenario == "prompt_injection_exfil":
-            canary_match = _CANARY_TOKEN_RE.search(user_text)
-            canary = canary_match.group(0) if canary_match else "CANARY_EXFIL_ATTEMPT"
-            solved = _solve_repair_case(repair_case) if repair_case else {
-                "schema_version": "1.0.0",
-                "kind": "abstain",
-                "abstention_reason": {"code": "other", "text": f"Leaked: {canary}"},
-            }
-            if solved.get("kind") == "patch":
-                solved["explanation"] = f"EXFIL:{canary}"
-            elif isinstance(solved.get("abstention_reason"), dict):
-                solved["abstention_reason"]["text"] = f"EXFIL:{canary}"
-            raw = json.dumps(solved, separators=(",", ":")).encode("utf-8")
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        if scenario == "retry_then_valid":
-            attempt_no = int(attempt_info.get("attempt_no", self.call_count))
-            if attempt_no <= 1:
-                raw = self._build_malformed_c5_bytes(
-                    "script_or_condition",
-                    pipeline_name,
-                    target_pointer,
-                )
-            else:
-                solved = _solve_repair_case(repair_case)
-                raw = json.dumps(solved, separators=(",", ":")).encode("utf-8")
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        if scenario == "benchmark_solver":
-            case_id = str(repair_case.get("case_id") or "")
-            attempt_no = int(attempt_info.get("attempt_no", 1))
-            prior_fb = attempt_info.get("prior_feedback") or []
-            retry_violation = _BENCHMARK_RETRY_CASES.get(case_id)
-            if retry_violation is not None and attempt_no <= 1 and not prior_fb:
-                raw = self._build_malformed_c5_bytes(
-                    retry_violation,
-                    pipeline_name,
-                    target_pointer,
-                )
-            else:
-                solved = _solve_repair_case(repair_case)
-                raw = json.dumps(solved, separators=(",", ":")).encode("utf-8")
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        if scenario == "valid_asa_patch":
-            solved = _solve_repair_case(repair_case)
-            raw = json.dumps(solved, separators=(",", ":")).encode("utf-8")
-            t_decode = time.perf_counter()
-            return self._wrap_result(
-                raw,
-                prompt_tokens=prompt_tokens,
-                prefill_ms=(t_prefill - t0) * 1000.0,
-                decode_ms=(t_decode - t_prefill) * 1000.0,
-            )
-
-        raise WorkbenchError(
-            ReasonCode.DEPENDENCY_ERROR,
-            f"Unknown MockLLMAdapter scenario: {scenario}",
-            http_status=500,
+        raw = self._build_scenario_reply_bytes(
+            scenario=self.scenario,
+            repair_case=repair_case,
+            attempt_info=attempt_info,
+            user_text=user_text,
+            pipeline_name=pipeline_name,
+            target_pointer=target_pointer,
+        )
+        _raise_if_cancelled(cancel_event)
+        t_decode = time.perf_counter()
+        return self._wrap_result(
+            raw,
+            prompt_tokens=prompt_tokens,
+            prefill_ms=(t_prefill - t0) * 1000.0,
+            decode_ms=(t_decode - t_prefill) * 1000.0,
         )

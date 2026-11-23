@@ -1,7 +1,7 @@
 {
   "ok": true,
   "strict": true,
-  "generated_at": "2026-11-23T14:32:53Z",
+  "generated_at": "2026-11-23T15:35:34Z",
   "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
   "checks": {
     "docs_specs_immutable": {
@@ -33,12 +33,12 @@
     "mutation_report": {
       "ok": true,
       "kill_rate": 1.0,
-      "total_mutants": 85
+      "total_mutants": 100
     },
     "chaos_report": {
       "ok": true,
-      "passed": 6,
-      "total": 6
+      "passed": 8,
+      "total": 8
     },
     "runs_csv": {
       "ok": true,

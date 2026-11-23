@@ -1,6 +1,8 @@
-"""Lecture 9 'Break the System' 6-Scenario Automated Chaos Fault-Injection Suite.
+"""Lecture 9 'Break the System' 8-Scenario Automated Chaos Fault-Injection Suite.
 
-Executes all 6 deterministic chaos drills from `docs/IMPLEMENTATION_PLAN.md` §4.2:
+Executes all 6 deterministic chaos drills from `docs/IMPLEMENTATION_PLAN.md` §4.2
+plus 2 real OS subprocess hard-kill (`proc.kill()` = Win32 `TerminateProcess` /
+POSIX `SIGKILL`) durability & lock-recovery drills:
 1. Stop `eval-es` -> GET /health returns 503 (`eval_es_ok=false`), job fails closed
    (`dependency_error`), 0 receipts, 0 activations, live `sandbox-es` byte-identical.
 2. Stop LLM service -> `C4` fails closed (`dependency_error` / HTTP 503), while
@@ -16,6 +18,12 @@ Executes all 6 deterministic chaos drills from `docs/IMPLEMENTATION_PLAN.md` §4
 6. Chained `outcome_alarm` monotonic rollback (`P0 -> P1 -> P2`) -> 1st restores `P1`,
    2nd restores `P0` (zero ping-pong!), 3rd refuses safely (`[]` clean targets) with 0
    deleted DB or JSONL rows.
+7. Real OS subprocess hard-kill (`proc.kill()`) mid-SQLite `BEGIN IMMEDIATE` write
+   while holding `worker.lock` -> OS auto-releases lock, SQLite `PRAGMA integrity_check`
+   stays `ok` with uncommitted write atomically rolled back, and fresh worker recovers cleanly.
+8. Real OS subprocess hard-kill (`proc.kill()`) mid-CAS staging `.tmp_*.bin` write ->
+   CAS never exposes partial corrupted bytes, handles & cleans orphan temps cleanly,
+   and atomically publishes canonical `0o444` object with exact SHA-256 verification.
 """
 
 from __future__ import annotations
@@ -26,8 +34,11 @@ import json
 import os
 import secrets
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -48,6 +59,7 @@ from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.platform_io import (
+    FileLock,
     MemorySample,
     make_writable_for_cleanup,
     sample_host_memory,
@@ -974,12 +986,310 @@ def _drill_6_monotonic_outcome_alarm_rollback(project_root: Path) -> ChaosScenar
         env.cleanup()
 
 
+_C7_HARD_KILL_CHILD_SCRIPT: str = (
+    "import sys, time\n"
+    "from pathlib import Path\n"
+    "from parser_repair.core.db import Database\n"
+    "from parser_repair.core.platform_io import FileLock\n"
+    "lock_path, db_path, schema_path, case_id = sys.argv[1:5]\n"
+    "lock = FileLock(Path(lock_path), blocking=False)\n"
+    "lock.acquire()\n"
+    "db = Database(Path(db_path), Path(schema_path))\n"
+    "conn = db.connect()\n"
+    "conn.execute('BEGIN IMMEDIATE')\n"
+    "db.enqueue_job(\n"
+    "    job_id='chaos-job-7-uncommitted',\n"
+    "    stream='cisco-asa',\n"
+    "    case_id=case_id,\n"
+    "    method='b1_v1',\n"
+    "    mode='workflow',\n"
+    "    conn=conn,\n"
+    ")\n"
+    "print('READY_LOCKED_AND_WRITING', flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+_C8_HARD_KILL_CHILD_SCRIPT: str = (
+    "import sys, time\n"
+    "from pathlib import Path\n"
+    "staging = Path(sys.argv[1])\n"
+    "staging.parent.mkdir(parents=True, exist_ok=True)\n"
+    "fh = staging.open('wb')\n"
+    "fh.write(b'{\"schema\":\"ChaosC8Probe\",\"truncated\":')\n"
+    "fh.flush()\n"
+    "print('READY_CAS_STAGING_OPEN', flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+def _child_subprocess_env(project_root: Path) -> dict[str, str]:
+    """Build subprocess environment with repo `src/` prepended to `PYTHONPATH`."""
+    env = os.environ.copy()
+    src_dir = str((project_root / "src").resolve())
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _read_ready_line(proc: subprocess.Popen[str], timeout_s: float = 15.0) -> str:
+    """Read one readiness line from child stdout with cross-platform timeout."""
+    assert proc.stdout is not None
+    lines: list[str] = []
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        lines.append(proc.stdout.readline())
+
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
+    reader_thread.join(timeout=timeout_s)
+    if reader_thread.is_alive():
+        proc.kill()
+        proc.wait(timeout=5)
+        raise TimeoutError(f"Child process did not emit readiness signal within {timeout_s:.1f}s")
+    line = lines[0].strip() if lines else ""
+    if not line:
+        stderr_out = proc.stderr.read() if proc.stderr is not None else ""
+        raise RuntimeError(
+            f"Child process exited before readiness signal (rc={proc.poll()}): {stderr_out.strip()}"
+        )
+    return line
+
+
+def _drill_7_os_hard_kill_sqlite_write_and_lock_recovery(project_root: Path) -> ChaosScenarioResult:
+    """Chaos #7: Real OS proc.kill() mid-SQLite BEGIN IMMEDIATE write + worker.lock recovery."""
+    t0 = time.monotonic()
+    env = _ChaosEnv(project_root)
+    proc: subprocess.Popen[str] | None = None
+    try:
+        env.approve_p0_baseline()
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _C7_HARD_KILL_CHILD_SCRIPT,
+                str(env.config.worker_lock_path),
+                str(env.config.db_path),
+                str(env.config.schema_sql_path),
+                env.bundle.case_id,
+            ],
+            env=_child_subprocess_env(project_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        ready = _read_ready_line(proc, timeout_s=15.0)
+
+        # Confirm OS kernel lock is genuinely held by the live child process.
+        lock_blocked_code: str | None = None
+        try:
+            FileLock(env.config.worker_lock_path, blocking=False).acquire()
+        except WorkbenchError as exc:
+            lock_blocked_code = exc.reason_code.value
+
+        # Immediately hard-kill child (Win32 TerminateProcess / POSIX SIGKILL).
+        child_pid = proc.pid
+        proc.kill()
+        kill_rc = proc.wait(timeout=10)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+        # Verify OS released worker.lock automatically after hard-kill.
+        lock_reacquired = False
+        with FileLock(env.config.worker_lock_path, blocking=False):
+            lock_reacquired = True
+
+        # Verify SQLite PRAGMA integrity_check == ok and uncommitted write rolled back atomically.
+        with env.db.read_conn() as conn:
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            integrity_status = str(row[0]).lower() if row is not None else ""
+        uncommitted_rolled_back = env.db.get_job("chaos-job-7-uncommitted") is None
+
+        # Verify a fresh RepairWorker acquires worker.lock and completes a real workflow job.
+        env.db.enqueue_job(
+            job_id="chaos-job-7-fresh-worker",
+            stream=STREAM_NAME,
+            case_id=env.bundle.case_id,
+            method="b1_v1",
+            mode="workflow",
+        )
+        fresh_job = env.worker.run_job_by_id("chaos-job-7-fresh-worker")
+
+        checks = {
+            "child_pid": child_pid,
+            "child_ready_signal": ready,
+            "lock_blocked_while_alive": lock_blocked_code == ReasonCode.SESSION_LOCKED.value,
+            "child_kill_returncode": kill_rc,
+            "child_killed_nonzero": kill_rc != 0,
+            "lock_auto_released_after_kill": lock_reacquired,
+            "sqlite_integrity_check": integrity_status,
+            "uncommitted_write_rolled_back": uncommitted_rolled_back,
+            "fresh_worker_job_state": fresh_job.state,
+            "fresh_worker_job_reason_code": fresh_job.reason_code,
+        }
+        passed = (
+            ready == "READY_LOCKED_AND_WRITING"
+            and checks["lock_blocked_while_alive"] is True
+            and checks["child_killed_nonzero"] is True
+            and lock_reacquired is True
+            and integrity_status == "ok"
+            and uncommitted_rolled_back is True
+            and fresh_job.state == "awaiting_review"
+            and fresh_job.reason_code is None
+        )
+        return ChaosScenarioResult(
+            scenario_id=7,
+            name="os_hard_kill_sqlite_write_lock_recovery",
+            passed=passed,
+            elapsed_s=round(time.monotonic() - t0, 3),
+            assertions=checks,
+        )
+    except Exception as exc:
+        return ChaosScenarioResult(
+            scenario_id=7,
+            name="os_hard_kill_sqlite_write_lock_recovery",
+            passed=False,
+            elapsed_s=round(time.monotonic() - t0, 3),
+            assertions={},
+            error=repr(exc),
+        )
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        env.cleanup()
+
+
+def _drill_8_os_hard_kill_cas_publish_orphan_cleanup(project_root: Path) -> ChaosScenarioResult:
+    """Chaos #8: Real OS proc.kill() mid-CAS staging write -> orphan cleanup & atomic 0o444 publish."""
+    t0 = time.monotonic()
+    env = _ChaosEnv(project_root)
+    proc: subprocess.Popen[str] | None = None
+    try:
+        canonical_payload = canonical_json_bytes(
+            {
+                "schema": "ChaosC8Probe",
+                "case_id": env.bundle.case_id,
+                "stream": STREAM_NAME,
+                "drill": 8,
+            }
+        )
+        expected_digest = sha256_prefixed(canonical_payload)
+        dst_path = env.cas.object_path(expected_digest)
+        staging_path = dst_path.parent / ".tmp_chaos_c8_partial.bin"
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _C8_HARD_KILL_CHILD_SCRIPT, str(staging_path)],
+            env=_child_subprocess_env(project_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        ready = _read_ready_line(proc, timeout_s=15.0)
+        child_pid = proc.pid
+
+        # Immediately hard-kill child while partial .tmp_* staging file is open and unflushed.
+        proc.kill()
+        kill_rc = proc.wait(timeout=10)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+        orphan_staging_present = staging_path.is_file()
+        canonical_absent_before_publish = not env.cas.exists(expected_digest)
+
+        # CASStore must NOT expose partial content (fail closed with REFUSE_RUN).
+        get_missing_code: str | None = None
+        try:
+            env.cas.get_bytes(expected_digest)
+        except WorkbenchError as exc:
+            get_missing_code = exc.reason_code.value
+
+        # CASStore.verify_all() handles orphan .tmp_* staging temps cleanly without false errors.
+        verify_with_orphan = env.cas.verify_all()
+
+        # Orphan staging temp is unlinked cleanly once OS releases dead child's file handle.
+        orphan_files = sorted(env.cas.cas_dir.rglob(".tmp_*"))
+        for orphan in orphan_files:
+            make_writable_for_cleanup(orphan)
+            orphan.unlink()
+        remaining_orphans = list(env.cas.cas_dir.rglob(".tmp_*"))
+
+        # Atomic publish of canonical object to 0o444 with exact SHA-256 verification.
+        published_digest = env.cas.put_bytes(canonical_payload)
+        readback_bytes = env.cas.get_bytes(published_digest)
+        dst_mode = dst_path.stat().st_mode
+        dst_is_readonly = (dst_mode & stat.S_IWUSR) == 0
+        verify_after_publish = env.cas.verify_all(required_digests={expected_digest})
+
+        checks = {
+            "child_pid": child_pid,
+            "child_ready_signal": ready,
+            "child_kill_returncode": kill_rc,
+            "child_killed_nonzero": kill_rc != 0,
+            "orphan_staging_present_after_kill": orphan_staging_present,
+            "canonical_absent_before_publish": canonical_absent_before_publish,
+            "partial_get_blocked_reason": get_missing_code,
+            "verify_all_ok_with_orphan_tmp": verify_with_orphan.ok,
+            "orphan_temps_cleaned": len(orphan_files),
+            "remaining_orphan_temps": len(remaining_orphans),
+            "published_digest_matches": published_digest == expected_digest,
+            "readback_sha256_exact": (
+                readback_bytes == canonical_payload
+                and sha256_prefixed(readback_bytes) == expected_digest
+            ),
+            "canonical_object_readonly_0444": dst_is_readonly,
+            "verify_all_ok_after_publish": verify_after_publish.ok,
+        }
+        passed = (
+            ready == "READY_CAS_STAGING_OPEN"
+            and checks["child_killed_nonzero"] is True
+            and orphan_staging_present is True
+            and canonical_absent_before_publish is True
+            and get_missing_code == ReasonCode.REFUSE_RUN.value
+            and verify_with_orphan.ok is True
+            and len(orphan_files) >= 1
+            and len(remaining_orphans) == 0
+            and checks["published_digest_matches"] is True
+            and checks["readback_sha256_exact"] is True
+            and dst_is_readonly is True
+            and verify_after_publish.ok is True
+        )
+        return ChaosScenarioResult(
+            scenario_id=8,
+            name="os_hard_kill_cas_publish_orphan_cleanup",
+            passed=passed,
+            elapsed_s=round(time.monotonic() - t0, 3),
+            assertions=checks,
+        )
+    except Exception as exc:
+        return ChaosScenarioResult(
+            scenario_id=8,
+            name="os_hard_kill_cas_publish_orphan_cleanup",
+            passed=False,
+            elapsed_s=round(time.monotonic() - t0, 3),
+            assertions={},
+            error=repr(exc),
+        )
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        env.cleanup()
+
+
 def run_all_chaos_drills(
     project_root: Path = PROJECT_ROOT,
     *,
     live_narration: bool = False,
 ) -> dict[str, Any]:
-    """Execute all 6 Lecture 9 Chaos drills and return structured report."""
+    """Execute all 8 Lecture 9 Chaos drills (incl. 2 real OS hard-kills) and return report."""
     drills = (
         ("Chaos #1: Stop eval-es -> HTTP 503 + dependency_error", _drill_1_eval_es_down),
         ("Chaos #2: Stop LLM -> HTTP 503 + B1 v1 deterministic fallback", _drill_2_llm_down_b1_fallback),
@@ -987,6 +1297,14 @@ def run_all_chaos_drills(
         ("Chaos #4: OOB sandbox-es write -> unapproved_write -> restore -> ack", _drill_4_oob_write_reconcile_restore_ack),
         ("Chaos #5: T12b readback_mismatch -> resolve ok=0 + reinstall ok=1", _drill_5_readback_mismatch_reinstall),
         ("Chaos #6: Double outcome_alarm -> monotonic P2 -> P1 -> P0 -> []", _drill_6_monotonic_outcome_alarm_rollback),
+        (
+            "Chaos #7: Real OS hard-kill mid-SQLite write & worker.lock recovery",
+            _drill_7_os_hard_kill_sqlite_write_and_lock_recovery,
+        ),
+        (
+            "Chaos #8: Real OS hard-kill mid-CAS publish & orphan temp cleanup",
+            _drill_8_os_hard_kill_cas_publish_orphan_cleanup,
+        ),
     )
 
     t_all = time.monotonic()
@@ -1008,7 +1326,7 @@ def run_all_chaos_drills(
         "ok": passed_count == total_count,
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "adapter_mode": "mock",
-        "banner": "[TIER 1 SANDBOX CHAOS SUITE — MOCKED ADAPTERS]",
+        "banner": "[TIER 1 SANDBOX CHAOS SUITE — MOCKED ADAPTERS + REAL OS HARD-KILL DRILLS]",
         "passed": passed_count,
         "total": total_count,
         "elapsed_s": round(time.monotonic() - t_all, 3),
@@ -1017,7 +1335,9 @@ def run_all_chaos_drills(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Lecture 9 6-scenario Chaos fault-injection suite.")
+    parser = argparse.ArgumentParser(
+        description="Run Lecture 9 8-scenario Chaos fault-injection suite (incl. 2 real OS hard-kills)."
+    )
     parser.add_argument(
         "--output",
         type=Path,

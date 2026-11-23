@@ -81,6 +81,7 @@ class _MemoryWatchdog:
         self._job_id: str = job_id
         self._stop_event: threading.Event = threading.Event()
         self._breach_event: threading.Event = threading.Event()
+        self.breached_event: threading.Event = self._breach_event
         self._lock: threading.Lock = threading.Lock()
         self._peak_bytes: int = 0
         self._poll_count: int = 0
@@ -129,11 +130,9 @@ class _MemoryWatchdog:
         with self._lock:
             return self._poll_count
 
-    def check(self) -> None:
-        """Raise `WorkbenchError(MEMORY_CEILING)` if breached now or asynchronously."""
-        if not self._breach_event.is_set():
-            self._poll_once()
-        if self._breach_event.is_set():
+    def check_or_raise(self) -> None:
+        """Raise `WorkbenchError(MEMORY_CEILING)` immediately when `breached_event` is set."""
+        if self.breached_event.is_set():
             peak = self.peak_bytes
             raise WorkbenchError(
                 ReasonCode.MEMORY_CEILING,
@@ -144,6 +143,12 @@ class _MemoryWatchdog:
                     "ceiling_bytes": self._ceiling_bytes,
                 },
             )
+
+    def check(self) -> None:
+        """Raise `WorkbenchError(MEMORY_CEILING)` if breached now or asynchronously."""
+        if not self._breach_event.is_set():
+            self._poll_once()
+        self.check_or_raise()
 
     def __enter__(self) -> _MemoryWatchdog:
         """Start the background daemon polling thread."""
@@ -193,9 +198,10 @@ class OfflineTokenizerAdapter:
         *,
         timeout_s: float,
         max_read_bytes: int = 65536,
+        cancel_event: threading.Event | None = None,
     ) -> LLMCompletionResult:
         """Reject inference calls because B1 v1 never calls an LLM."""
-        _ = (request_payload, timeout_s, max_read_bytes)
+        _ = (request_payload, timeout_s, max_read_bytes, cancel_event)
         raise WorkbenchError(
             ReasonCode.ILLEGAL_TRANSITION,
             "Offline B1 tokenizer does not support chat_completions",
@@ -1230,82 +1236,19 @@ class RepairWorker:
             watchdog=watchdog,
         )
 
-    def _run_b1_job(
+    def _finalize_b1_lint_result(
         self,
         *,
         ctx: _RunContext,
+        attempt_no: int,
         bundle: c2_store.CaseBundle,
         base_pipeline_body: dict[str, Any],
-        c3_res: c3_localizer.LocalizationResult,
-        system_prompt_text: str,
-        model_profile: dict[str, Any],
-        start_attempt_no: int,
+        b1_res: b1_baseline.B1SearchResult,
+        repair_case_sha256: str,
+        b1_mock_flag: bool,
         watchdog: _MemoryWatchdog,
     ) -> JobRow:
-        """Execute deterministic B1 v1 search and single held-out gate evaluation."""
-        b1_mock_flag = ctx.adapter_is_mock if ctx.is_benchmark else self.es_read.meta.is_mock
-        max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
-        offline_tok = OfflineTokenizerAdapter()
-        built = repair_case.build_and_check_budget(
-            job_id=ctx.job.job_id,
-            bundle=cast(Any, bundle),
-            base_pipeline_body=base_pipeline_body,
-            suspects=c3_res.suspects,
-            hints=c3_res.hints,
-            system_prompt_text=system_prompt_text,
-            llm=offline_tok,
-            max_input_tokens=max_input_tokens,
-            schemas=self.schemas,
-            cas=self.cas,
-            config=self.config,
-            attempt_no=start_attempt_no,
-            raise_on_exceeded=False,
-        )
-        ctx.cas_digests.append(built.repair_case_sha256)
-        attempt_no = start_attempt_no
-        ctx.attempts_used = attempt_no
-        self.db.charge_attempt(ctx.job.job_id, attempt_no)
-
-        remaining_s = max(0.0, ctx.deadline - time.perf_counter())
-        try:
-            b1_res = b1_baseline.run_b1_search(
-                job_id=ctx.job.job_id,
-                attempt_no=attempt_no,
-                bundle=bundle,
-                repair_case=built.repair_case,
-                base_pipeline_body=base_pipeline_body,
-                es_read=self.es_read,
-                rsigma=self.rsigma,
-                schemas=self.schemas,
-                cas=self.cas,
-                config=self.config,
-                max_evals=200,
-                deadline_monotonic=time.monotonic() + remaining_s,
-            )
-        except WorkbenchError as exc:
-            return self._finish_job(
-                job=ctx.job,
-                to_state="failed",
-                reason_code=_resolve_failed_reason_code(exc),
-                step="b1_failed",
-                outcome="failed",
-                env_sha=ctx.env_sha,
-                bun_sha=ctx.bun_sha,
-                cas_digests=ctx.cas_digests,
-                timings_ms=_build_consistent_timings_ms(
-                    ctx.job_t0, c2_ms=ctx.c2_ms, c3_ms=ctx.c3_ms
-                ),
-                metrics={"adapter_is_mock": b1_mock_flag},
-                run_ctx=ctx,
-            )
-
-        ctx.b1_evals_used = b1_res.evaluations_used
-        ctx.c5_ms = round(b1_res.elapsed_ms, 3)
-
-        limit_rc = self._check_limits(watchdog, ctx.deadline)
-        if limit_rc is not None:
-            return self._finish_limit_exceeded(ctx, limit_rc)
-
+        """Finalize B1 search lint outcome via reject, abstain, or held-out evaluation."""
         lint_res = b1_res.lint_result
         if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
             ctx.c5_failed = True
@@ -1382,7 +1325,97 @@ class RepairWorker:
             prompt_sha=None,
             adapter_is_mock=b1_mock_flag,
             watchdog=watchdog,
-            extra_cas_digests=[built.repair_case_sha256],
+            extra_cas_digests=[repair_case_sha256],
+        )
+
+    def _run_b1_job(
+        self,
+        *,
+        ctx: _RunContext,
+        bundle: c2_store.CaseBundle,
+        base_pipeline_body: dict[str, Any],
+        c3_res: c3_localizer.LocalizationResult,
+        system_prompt_text: str,
+        model_profile: dict[str, Any],
+        start_attempt_no: int,
+        watchdog: _MemoryWatchdog,
+    ) -> JobRow:
+        """Execute deterministic B1 v1 search and single held-out gate evaluation."""
+        b1_mock_flag = ctx.adapter_is_mock if ctx.is_benchmark else self.es_read.meta.is_mock
+        max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
+        offline_tok = OfflineTokenizerAdapter()
+        built = repair_case.build_and_check_budget(
+            job_id=ctx.job.job_id,
+            bundle=cast(Any, bundle),
+            base_pipeline_body=base_pipeline_body,
+            suspects=c3_res.suspects,
+            hints=c3_res.hints,
+            system_prompt_text=system_prompt_text,
+            llm=offline_tok,
+            max_input_tokens=max_input_tokens,
+            schemas=self.schemas,
+            cas=self.cas,
+            config=self.config,
+            attempt_no=start_attempt_no,
+            raise_on_exceeded=False,
+        )
+        ctx.cas_digests.append(built.repair_case_sha256)
+        attempt_no = start_attempt_no
+        ctx.attempts_used = attempt_no
+        self.db.charge_attempt(ctx.job.job_id, attempt_no)
+
+        remaining_s = max(0.0, ctx.deadline - time.perf_counter())
+        try:
+            b1_res = b1_baseline.run_b1_search(
+                job_id=ctx.job.job_id,
+                attempt_no=attempt_no,
+                bundle=bundle,
+                repair_case=built.repair_case,
+                base_pipeline_body=base_pipeline_body,
+                es_read=self.es_read,
+                rsigma=self.rsigma,
+                schemas=self.schemas,
+                cas=self.cas,
+                config=self.config,
+                max_evals=200,
+                deadline_monotonic=time.monotonic() + remaining_s,
+                cancel_check=watchdog.check_or_raise,
+            )
+        except WorkbenchError as exc:
+            if exc.reason_code == ReasonCode.MEMORY_CEILING:
+                return self._finish_limit_exceeded(ctx, ReasonCode.MEMORY_CEILING)
+            return self._finish_job(
+                job=ctx.job,
+                to_state="failed",
+                reason_code=_resolve_failed_reason_code(exc),
+                step="b1_failed",
+                outcome="failed",
+                env_sha=ctx.env_sha,
+                bun_sha=ctx.bun_sha,
+                cas_digests=ctx.cas_digests,
+                timings_ms=_build_consistent_timings_ms(
+                    ctx.job_t0, c2_ms=ctx.c2_ms, c3_ms=ctx.c3_ms
+                ),
+                metrics={"adapter_is_mock": b1_mock_flag},
+                run_ctx=ctx,
+            )
+
+        ctx.b1_evals_used = b1_res.evaluations_used
+        ctx.c5_ms = round(b1_res.elapsed_ms, 3)
+
+        limit_rc = self._check_limits(watchdog, ctx.deadline)
+        if limit_rc is not None:
+            return self._finish_limit_exceeded(ctx, limit_rc)
+
+        return self._finalize_b1_lint_result(
+            ctx=ctx,
+            attempt_no=attempt_no,
+            bundle=bundle,
+            base_pipeline_body=base_pipeline_body,
+            b1_res=b1_res,
+            repair_case_sha256=built.repair_case_sha256,
+            b1_mock_flag=b1_mock_flag,
+            watchdog=watchdog,
         )
 
     def _prepare_c4_attempt(
@@ -1512,10 +1545,13 @@ class RepairWorker:
                 schemas=self.schemas,
                 config=self.config,
                 model_profile=model_profile,
+                cancel_event=watchdog.breached_event,
             )
         except WorkbenchError as exc:
             if exc.reason_code == ReasonCode.OVERSIZE:
                 c4_out = _make_oversize_c4_outcome(exc, built, model_profile, default_prompt_sha)
+            elif exc.reason_code == ReasonCode.MEMORY_CEILING:
+                return (None, self._finish_limit_exceeded(ctx, ReasonCode.MEMORY_CEILING))
             else:
                 return (
                     None,
@@ -1549,6 +1585,70 @@ class RepairWorker:
         if limit_rc is not None:
             return (None, self._finish_limit_exceeded(ctx, limit_rc))
         return (c4_out, None)
+
+    def _log_c4_search_failure_and_feedback(
+        self,
+        *,
+        ctx: _RunContext,
+        search_res: c6_c7_gates.GateEvalResult,
+        proposal_sha256: str,
+        c4_out: c4_adapter.C4CallOutcome,
+        built: repair_case.BuiltRepairCase,
+        attempt_no: int,
+        attempt_c5_ms: float,
+    ) -> list[tuple[str, str]]:
+        """Log failed C4 search-pass telemetry and build sanitized retry feedback."""
+        comp = c4_out.completion
+        tokens_obj = {
+            "prompt_tokens": int(comp.prompt_tokens),
+            "completion_tokens": int(comp.completion_tokens),
+            "total_tokens": int(comp.total_tokens),
+        }
+        ttft_ms = round(float(comp.prefill_ms), 3)
+        itl_ms = round(float(comp.decode_ms) / max(1, int(comp.completion_tokens)), 3)
+        step_rc = ReasonCode.REDOS_RISK if search_res.redos_timed_out else None
+        search_timings = _build_consistent_timings_ms(
+            ctx.job_t0,
+            c2_ms=ctx.c2_ms,
+            c3_ms=ctx.c3_ms,
+            c4_prefill_ms=comp.prefill_ms,
+            c4_decode_ms=comp.decode_ms,
+            c5_ms=attempt_c5_ms,
+            c6_sim_ms=search_res.timings_ms.get("c6_sim_ms"),
+            c6_g5_ms=search_res.timings_ms.get("c6_g5_ms"),
+            c6_rsigma_ms=search_res.timings_ms.get("c6_rsigma_ms"),
+        )
+        self._log_step(
+            ctx=ctx,
+            step="gates_failed_attempt",
+            outcome="gates_failed",
+            reason_code=step_rc,
+            model_sha=c4_out.model_sha256,
+            cas_digests=[
+                built.repair_case_sha256,
+                proposal_sha256,
+                search_res.replay_report_sha256,
+                search_res.gate_report_sha256,
+            ],
+            tokens=tokens_obj,
+            timings_ms=search_timings,
+            metrics={
+                "adapter_is_mock": ctx.adapter_is_mock,
+                "rsigma_is_mock": search_res.rsigma_is_mock,
+                "attempt_no": attempt_no,
+                "ttft_ms": ttft_ms,
+                "itl_ms": itl_ms,
+                "overall_pass": False,
+            },
+        )
+        if search_res.redos_timed_out:
+            return [(ReasonCode.REDOS_RISK.value, "/ops/0")]
+        failed_gates = [
+            (f"gate_{gk}_failed", f"/gates/{gk}")
+            for gk, gval in search_res.gate_report.get("gates", {}).items()
+            if isinstance(gval, dict) and gval.get("status") == "False"
+        ]
+        return failed_gates or [("schema_violation", "/ops/0")]
 
     def _run_c4_search_pass(
         self,
@@ -1654,58 +1754,15 @@ class RepairWorker:
             )
             return (winner, None, None)
 
-        comp = c4_out.completion
-        tokens_obj = {
-            "prompt_tokens": int(comp.prompt_tokens),
-            "completion_tokens": int(comp.completion_tokens),
-            "total_tokens": int(comp.total_tokens),
-        }
-        ttft_ms = round(float(comp.prefill_ms), 3)
-        itl_ms = round(float(comp.decode_ms) / max(1, int(comp.completion_tokens)), 3)
-        step_rc = ReasonCode.REDOS_RISK if search_res.redos_timed_out else None
-        search_timings = _build_consistent_timings_ms(
-            ctx.job_t0,
-            c2_ms=ctx.c2_ms,
-            c3_ms=ctx.c3_ms,
-            c4_prefill_ms=comp.prefill_ms,
-            c4_decode_ms=comp.decode_ms,
-            c5_ms=attempt_c5_ms,
-            c6_sim_ms=search_res.timings_ms.get("c6_sim_ms"),
-            c6_g5_ms=search_res.timings_ms.get("c6_g5_ms"),
-            c6_rsigma_ms=search_res.timings_ms.get("c6_rsigma_ms"),
-        )
-        self._log_step(
+        next_feedback = self._log_c4_search_failure_and_feedback(
             ctx=ctx,
-            step="gates_failed_attempt",
-            outcome="gates_failed",
-            reason_code=step_rc,
-            model_sha=c4_out.model_sha256,
-            cas_digests=[
-                built.repair_case_sha256,
-                proposal_sha256,
-                search_res.replay_report_sha256,
-                search_res.gate_report_sha256,
-            ],
-            tokens=tokens_obj,
-            timings_ms=search_timings,
-            metrics={
-                "adapter_is_mock": ctx.adapter_is_mock,
-                "rsigma_is_mock": search_res.rsigma_is_mock,
-                "attempt_no": attempt_no,
-                "ttft_ms": ttft_ms,
-                "itl_ms": itl_ms,
-                "overall_pass": False,
-            },
+            search_res=search_res,
+            proposal_sha256=proposal_sha256,
+            c4_out=c4_out,
+            built=built,
+            attempt_no=attempt_no,
+            attempt_c5_ms=attempt_c5_ms,
         )
-        if search_res.redos_timed_out:
-            next_feedback = [(ReasonCode.REDOS_RISK.value, "/ops/0")]
-        else:
-            failed_gates = [
-                (f"gate_{gk}_failed", f"/gates/{gk}")
-                for gk, gval in search_res.gate_report.get("gates", {}).items()
-                if isinstance(gval, dict) and gval.get("status") == "False"
-            ]
-            next_feedback = failed_gates or [("schema_violation", "/ops/0")]
         return (None, next_feedback, None)
 
     def _finalize_c4_winner(
@@ -1833,161 +1890,40 @@ class RepairWorker:
         )
         return list(lint_res.retry_feedback)
 
-    def _run_c4_job(
+    def _finish_c4_abstain(
         self,
         *,
         ctx: _RunContext,
-        bundle: c2_store.CaseBundle,
-        base_pipeline_body: dict[str, Any],
-        c3_res: c3_localizer.LocalizationResult,
-        system_prompt_text: str,
-        default_prompt_sha: str,
-        model_profile: dict[str, Any],
-        start_attempt_no: int,
-        watchdog: _MemoryWatchdog,
+        c4_out: c4_adapter.C4CallOutcome,
+        attempt_no: int,
     ) -> JobRow:
-        """Execute up to 3 C4 attempts (or 1 under `ablation_disable_retry`) and held-out gates."""
-        prior_feedback: list[tuple[str, str]] | None = None
-        max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
-        max_attempt_no = start_attempt_no if self.ablation_disable_retry else 3
-        winning_candidate: _C4Winner | None = None
+        """Finalize a C4 job when the proposer submits a valid `abstain` proposal."""
+        comp = c4_out.completion
+        return self._finish_job(
+            job=ctx.job,
+            to_state="abstained",
+            reason_code=None,
+            step="abstained",
+            outcome="abstained",
+            env_sha=ctx.env_sha,
+            bun_sha=ctx.bun_sha,
+            model_sha=c4_out.model_sha256,
+            cas_digests=ctx.cas_digests,
+            tokens=ctx.accumulated_tokens(),
+            timings_ms=ctx.accumulated_timings(),
+            metrics={
+                "adapter_is_mock": ctx.adapter_is_mock,
+                "attempt_no": attempt_no,
+                "ttft_ms": round(float(comp.prefill_ms), 3),
+                "itl_ms": round(
+                    float(comp.decode_ms) / max(1, int(comp.completion_tokens)), 3
+                ),
+            },
+            run_ctx=ctx,
+        )
 
-        for attempt_no in range(start_attempt_no, max_attempt_no + 1):
-            limit_rc = self._check_limits(watchdog, ctx.deadline)
-            if limit_rc is not None:
-                return self._finish_limit_exceeded(ctx, limit_rc)
-
-            built, prep_done = self._prepare_c4_attempt(
-                ctx=ctx,
-                bundle=bundle,
-                base_pipeline_body=base_pipeline_body,
-                c3_res=c3_res,
-                system_prompt_text=system_prompt_text,
-                max_input_tokens=max_input_tokens,
-                prior_feedback=prior_feedback,
-                attempt_no=attempt_no,
-            )
-            if prep_done is not None:
-                return prep_done
-            if built is None:
-                raise WorkbenchError(
-                    ReasonCode.DEPENDENCY_ERROR,
-                    "RepairCase preparation returned empty result",
-                    http_status=500,
-                )
-
-            c4_out, call_done = self._invoke_c4_attempt(
-                ctx=ctx,
-                built=built,
-                attempt_no=attempt_no,
-                prior_feedback=prior_feedback,
-                model_profile=model_profile,
-                default_prompt_sha=default_prompt_sha,
-                watchdog=watchdog,
-            )
-            if call_done is not None:
-                return call_done
-            if c4_out is None:
-                raise WorkbenchError(
-                    ReasonCode.DEPENDENCY_ERROR,
-                    "C4 attempt returned empty result",
-                    http_status=500,
-                )
-
-            t_c5 = time.perf_counter()
-            lint_res = c5_linter.lint_raw_reply(
-                c4_out.raw_bytes,
-                job_id=ctx.job.job_id,
-                case_id=ctx.job.case_id,
-                attempt=attempt_no,
-                producer="C4 Proposer",
-                repairer="c4",
-                model_id=c4_out.model_id,
-                request_digest=c4_out.request_digest,
-                base_pipelines={bundle.base_pipeline: base_pipeline_body},
-                schemas=self.schemas,
-                cas=self.cas,
-            )
-            attempt_c5_ms = round((time.perf_counter() - t_c5) * 1000.0, 3)
-            ctx.c5_ms = round(ctx.c5_ms + attempt_c5_ms, 3)
-
-            if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
-                prior_feedback = self._record_c4_c5_rejection(
-                    ctx=ctx,
-                    lint_res=lint_res,
-                    c4_out=c4_out,
-                    built=built,
-                    attempt_no=attempt_no,
-                    attempt_c5_ms=attempt_c5_ms,
-                )
-                continue
-
-            ctx.cas_digests.append(lint_res.proposal_sha256)
-            self.db.record_proposal(lint_res.proposal_sha256, ctx.job.job_id, attempt_no)
-
-            if lint_res.proposal.get("kind") == "abstain":
-                comp = c4_out.completion
-                return self._finish_job(
-                    job=ctx.job,
-                    to_state="abstained",
-                    reason_code=None,
-                    step="abstained",
-                    outcome="abstained",
-                    env_sha=ctx.env_sha,
-                    bun_sha=ctx.bun_sha,
-                    model_sha=c4_out.model_sha256,
-                    cas_digests=ctx.cas_digests,
-                    tokens=ctx.accumulated_tokens(),
-                    timings_ms=ctx.accumulated_timings(),
-                    metrics={
-                        "adapter_is_mock": ctx.adapter_is_mock,
-                        "attempt_no": attempt_no,
-                        "ttft_ms": round(float(comp.prefill_ms), 3),
-                        "itl_ms": round(
-                            float(comp.decode_ms) / max(1, int(comp.completion_tokens)), 3
-                        ),
-                    },
-                    run_ctx=ctx,
-                )
-
-            if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "C5 passed patch proposal without candidate pipeline",
-                    http_status=500,
-                )
-            cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
-            winner, next_feedback, search_done = self._run_c4_search_pass(
-                ctx=ctx,
-                bundle=bundle,
-                proposal=lint_res.proposal,
-                proposal_sha256=lint_res.proposal_sha256,
-                cand_pipe=cand_pipe,
-                candidate_sha256=lint_res.candidate_sha256,
-                c4_out=c4_out,
-                built=built,
-                attempt_no=attempt_no,
-                attempt_c5_ms=attempt_c5_ms,
-                default_prompt_sha=default_prompt_sha,
-                watchdog=watchdog,
-            )
-            if search_done is not None:
-                return search_done
-            if winner is not None:
-                winning_candidate = winner
-                break
-            prior_feedback = next_feedback
-
-        if winning_candidate is not None:
-            return self._finalize_c4_winner(
-                ctx=ctx,
-                bundle=bundle,
-                base_pipeline_body=base_pipeline_body,
-                winner=winning_candidate,
-                default_prompt_sha=default_prompt_sha,
-                watchdog=watchdog,
-            )
-
+    def _finish_c4_exhausted(self, ctx: _RunContext) -> JobRow:
+        """Finalize a C4 job as `gates_failed` after all retry attempts are exhausted."""
         exhausted_rc: ReasonCode | None = None
         if ctx.last_redos_timed_out:
             exhausted_rc = ReasonCode.REDOS_RISK
@@ -2015,6 +1951,176 @@ class RepairWorker:
             },
             run_ctx=ctx,
         )
+
+    def _execute_single_c4_attempt(
+        self,
+        *,
+        ctx: _RunContext,
+        bundle: c2_store.CaseBundle,
+        base_pipeline_body: dict[str, Any],
+        c3_res: c3_localizer.LocalizationResult,
+        system_prompt_text: str,
+        default_prompt_sha: str,
+        model_profile: dict[str, Any],
+        max_input_tokens: int,
+        attempt_no: int,
+        prior_feedback: list[tuple[str, str]] | None,
+        watchdog: _MemoryWatchdog,
+    ) -> tuple[_C4Winner | None, list[tuple[str, str]] | None, JobRow | None]:
+        """Run one C4 prepare -> propose -> lint -> search_pass attempt iteration."""
+        limit_rc = self._check_limits(watchdog, ctx.deadline)
+        if limit_rc is not None:
+            return (None, None, self._finish_limit_exceeded(ctx, limit_rc))
+
+        built, prep_done = self._prepare_c4_attempt(
+            ctx=ctx,
+            bundle=bundle,
+            base_pipeline_body=base_pipeline_body,
+            c3_res=c3_res,
+            system_prompt_text=system_prompt_text,
+            max_input_tokens=max_input_tokens,
+            prior_feedback=prior_feedback,
+            attempt_no=attempt_no,
+        )
+        if prep_done is not None:
+            return (None, None, prep_done)
+        if built is None:
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                "RepairCase preparation returned empty result",
+                http_status=500,
+            )
+
+        c4_out, call_done = self._invoke_c4_attempt(
+            ctx=ctx,
+            built=built,
+            attempt_no=attempt_no,
+            prior_feedback=prior_feedback,
+            model_profile=model_profile,
+            default_prompt_sha=default_prompt_sha,
+            watchdog=watchdog,
+        )
+        if call_done is not None:
+            return (None, None, call_done)
+        if c4_out is None:
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                "C4 attempt returned empty result",
+                http_status=500,
+            )
+
+        t_c5 = time.perf_counter()
+        lint_res = c5_linter.lint_raw_reply(
+            c4_out.raw_bytes,
+            job_id=ctx.job.job_id,
+            case_id=ctx.job.case_id,
+            attempt=attempt_no,
+            producer="C4 Proposer",
+            repairer="c4",
+            model_id=c4_out.model_id,
+            request_digest=c4_out.request_digest,
+            base_pipelines={bundle.base_pipeline: base_pipeline_body},
+            schemas=self.schemas,
+            cas=self.cas,
+        )
+        attempt_c5_ms = round((time.perf_counter() - t_c5) * 1000.0, 3)
+        ctx.c5_ms = round(ctx.c5_ms + attempt_c5_ms, 3)
+
+        if not lint_res.ok or lint_res.proposal is None or lint_res.proposal_sha256 is None:
+            next_fb = self._record_c4_c5_rejection(
+                ctx=ctx,
+                lint_res=lint_res,
+                c4_out=c4_out,
+                built=built,
+                attempt_no=attempt_no,
+                attempt_c5_ms=attempt_c5_ms,
+            )
+            return (None, next_fb, None)
+
+        ctx.cas_digests.append(lint_res.proposal_sha256)
+        self.db.record_proposal(lint_res.proposal_sha256, ctx.job.job_id, attempt_no)
+
+        if lint_res.proposal.get("kind") == "abstain":
+            abstain_job = self._finish_c4_abstain(
+                ctx=ctx,
+                c4_out=c4_out,
+                attempt_no=attempt_no,
+            )
+            return (None, None, abstain_job)
+
+        if lint_res.candidate_pipelines is None or lint_res.candidate_sha256 is None:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "C5 passed patch proposal without candidate pipeline",
+                http_status=500,
+            )
+        cand_pipe = lint_res.candidate_pipelines[bundle.base_pipeline]
+        return self._run_c4_search_pass(
+            ctx=ctx,
+            bundle=bundle,
+            proposal=lint_res.proposal,
+            proposal_sha256=lint_res.proposal_sha256,
+            cand_pipe=cand_pipe,
+            candidate_sha256=lint_res.candidate_sha256,
+            c4_out=c4_out,
+            built=built,
+            attempt_no=attempt_no,
+            attempt_c5_ms=attempt_c5_ms,
+            default_prompt_sha=default_prompt_sha,
+            watchdog=watchdog,
+        )
+
+    def _run_c4_job(
+        self,
+        *,
+        ctx: _RunContext,
+        bundle: c2_store.CaseBundle,
+        base_pipeline_body: dict[str, Any],
+        c3_res: c3_localizer.LocalizationResult,
+        system_prompt_text: str,
+        default_prompt_sha: str,
+        model_profile: dict[str, Any],
+        start_attempt_no: int,
+        watchdog: _MemoryWatchdog,
+    ) -> JobRow:
+        """Execute up to 3 C4 attempts (or 1 under `ablation_disable_retry`) and held-out gates."""
+        prior_feedback: list[tuple[str, str]] | None = None
+        max_input_tokens = int(model_profile.get("max_input_tokens", 14336))
+        max_attempt_no = start_attempt_no if self.ablation_disable_retry else 3
+        winning_candidate: _C4Winner | None = None
+
+        for attempt_no in range(start_attempt_no, max_attempt_no + 1):
+            winner, next_feedback, done_job = self._execute_single_c4_attempt(
+                ctx=ctx,
+                bundle=bundle,
+                base_pipeline_body=base_pipeline_body,
+                c3_res=c3_res,
+                system_prompt_text=system_prompt_text,
+                default_prompt_sha=default_prompt_sha,
+                model_profile=model_profile,
+                max_input_tokens=max_input_tokens,
+                attempt_no=attempt_no,
+                prior_feedback=prior_feedback,
+                watchdog=watchdog,
+            )
+            if done_job is not None:
+                return done_job
+            if winner is not None:
+                winning_candidate = winner
+                break
+            prior_feedback = next_feedback
+
+        if winning_candidate is not None:
+            return self._finalize_c4_winner(
+                ctx=ctx,
+                bundle=bundle,
+                base_pipeline_body=base_pipeline_body,
+                winner=winning_candidate,
+                default_prompt_sha=default_prompt_sha,
+                watchdog=watchdog,
+            )
+
+        return self._finish_c4_exhausted(ctx)
 
     def _resolve_case_and_base_pipeline(
         self,

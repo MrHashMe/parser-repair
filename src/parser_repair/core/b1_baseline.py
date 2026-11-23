@@ -11,6 +11,7 @@ import copy
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -477,6 +478,7 @@ def _generate_single_ops(
     pipeline_name: str,
     repair_case: dict[str, Any],
     base_pipeline_body: dict[str, Any],
+    cancel_check: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate deterministic single-op candidate edits strictly from visible RepairCase v1."""
     shown_failing = list(repair_case.get("shown_failing") or [])
@@ -505,6 +507,8 @@ def _generate_single_ops(
     seen_op_keys: set[bytes] = set()
 
     for idx in ordered_indices:
+        if cancel_check is not None:
+            cancel_check()
         raw_proc = base_procs[idx]
         if not isinstance(raw_proc, dict) or len(raw_proc) != 1:
             continue
@@ -544,6 +548,8 @@ def _generate_single_ops(
 def _build_candidate_op_lists(
     single_ops: list[dict[str, Any]],
     max_candidates: int,
+    *,
+    cancel_check: Callable[[], None] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Assemble deterministic 1-op and strictly-ordered 2-op candidate op lists."""
     candidates: list[list[dict[str, Any]]] = []
@@ -560,11 +566,15 @@ def _build_candidate_op_lists(
 
     # All 1-op candidates first
     for op in single_ops:
+        if cancel_check is not None:
+            cancel_check()
         _add([op])
 
     # 2-op combinations on distinct pointers (enforcing strictly descending order on insert/delete!)
     pool = single_ops[:16]
     for i in range(len(pool)):
+        if cancel_check is not None:
+            cancel_check()
         for j in range(i + 1, len(pool)):
             op_a = pool[i]
             op_b = pool[j]
@@ -636,6 +646,139 @@ def _cache_baseline_old_outputs(
     return cached
 
 
+def _evaluate_b1_candidate(
+    ops: list[dict[str, Any]],
+    *,
+    job_id: str,
+    attempt_no: int,
+    pipeline_name: str,
+    bundle: CaseBundleLike,
+    base_pipeline_body: dict[str, Any],
+    shown_failing: list[dict[str, Any]],
+    critical_fields: set[str],
+    cached_old_outputs: dict[str, dict[str, Any]],
+    es_read: ESReadClient,
+    rsigma: RSigmaRunner,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+    config: WorkbenchConfig,
+    cancel_check: Callable[[], None] | None = None,
+) -> C5LintResult | None:
+    """Run fast-fail Tiers A, B, and C for a single B1 v1 candidate op list."""
+    raw_payload = {
+        "schema_version": "1.0.0",
+        "kind": "patch",
+        "ops": ops,
+        "explanation": "B1 v1 deterministic bounded search candidate.",
+    }
+    raw_bytes = canonical_json_bytes(raw_payload)
+
+    # Tier A: In-process C5 lint + G6 static overfit check (in-memory: 0 CAS blobs on rejects!)
+    lint_res = lint_raw_reply(
+        raw_bytes,
+        job_id=job_id,
+        case_id=bundle.case_id,
+        attempt=attempt_no,
+        producer="B1 v1 baseline",
+        repairer="b1_v1",
+        model_id=None,
+        request_digest=None,
+        base_pipelines={pipeline_name: base_pipeline_body},
+        schemas=schemas,
+        cas=cas,
+        persist_to_cas=False,
+    )
+    if (
+        not lint_res.ok
+        or lint_res.proposal is None
+        or lint_res.proposal_sha256 is None
+        or lint_res.candidate_pipelines is None
+        or lint_res.candidate_sha256 is None
+    ):
+        return None
+
+    cand_pipeline = lint_res.candidate_pipelines[pipeline_name]
+    copied_lits, broadened_caps = check_g6_static(
+        proposal=lint_res.proposal,
+        candidate_pipeline=cand_pipeline,
+        shown_failing=shown_failing,
+        critical_fields=critical_fields,
+    )
+    if copied_lits or broadened_caps:
+        return None
+
+    # Tier B: Non-verbose _simulate on <= 5 visible shown_failing lines (0 CAS writes!)
+    if not _passes_tier_b_shown(cand_pipeline, shown_failing, es_read):
+        return None
+
+    if cancel_check is not None:
+        cancel_check()
+
+    # Persist candidate & proposal blobs to CAS ONLY once Tier A + Tier B pass into Tier C!
+    persisted_prop_sha = cas.put_json(lint_res.proposal)
+    persisted_cand_sha = cas.put_json(strip_es_pipeline_timestamps(cand_pipeline))
+
+    # Tier C: Cached G1 + full search_pass gates (G1/G2/G4/G5/G6; distinct_heldout_count == 0!)
+    gate_res = evaluate_candidate(
+        job_id=job_id,
+        attempt_no=attempt_no,
+        method="b1_v1",
+        scope="search_pass",
+        bundle=bundle,
+        proposal=lint_res.proposal,
+        proposal_sha256=persisted_prop_sha,
+        candidate_pipeline=cand_pipeline,
+        candidate_sha256=persisted_cand_sha,
+        es_read=es_read,
+        rsigma=rsigma,
+        schemas=schemas,
+        cas=cas,
+        config=config,
+        model_sha256=None,
+        prompt_sha256=None,
+        cached_old_outputs=cached_old_outputs,
+    )
+    return lint_res if gate_res.overall_pass else None
+
+
+def _build_b1_abstention(
+    *,
+    job_id: str,
+    attempt_no: int,
+    pipeline_name: str,
+    bundle: CaseBundleLike,
+    base_pipeline_body: dict[str, Any],
+    evaluations_used: int,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> C5LintResult:
+    """Emit a schema-valid B1 v1 abstention proposal after search space exhaustion."""
+    abstain_payload = {
+        "schema_version": "1.0.0",
+        "kind": "abstain",
+        "abstention_reason": {
+            "code": "insufficient_evidence",
+            "text": (
+                f"B1 v1 bounded search exhausted {evaluations_used} evaluation(s) "
+                "without finding a candidate passing search_pass gates."
+            ),
+        },
+    }
+    return lint_raw_reply(
+        canonical_json_bytes(abstain_payload),
+        job_id=job_id,
+        case_id=bundle.case_id,
+        attempt=attempt_no,
+        producer="B1 v1 baseline",
+        repairer="b1_v1",
+        model_id=None,
+        request_digest=None,
+        base_pipelines={pipeline_name: base_pipeline_body},
+        schemas=schemas,
+        cas=cas,
+    )
+
+
 def run_b1_search(
     *,
     job_id: str,
@@ -650,9 +793,13 @@ def run_b1_search(
     config: WorkbenchConfig,
     max_evals: int = 200,
     deadline_monotonic: float | None = None,
+    cancel_check: Callable[[], None] | None = None,
 ) -> B1SearchResult:
     """Execute bounded fast-fail 3-tier B1 v1 search strictly on visible `RepairCase v1`."""
     t_start = time.perf_counter()
+    if cancel_check is not None:
+        cancel_check()
+
     pipeline_name = str(repair_case.get("base_pipeline") or bundle.base_pipeline)
     shown_failing = list(repair_case.get("shown_failing") or [])
     oracle = bundle.oracle if isinstance(bundle.oracle, dict) else {}
@@ -665,90 +812,42 @@ def run_b1_search(
         pipeline_name=pipeline_name,
         repair_case=repair_case,
         base_pipeline_body=base_pipeline_body,
+        cancel_check=cancel_check,
     )
-    candidate_op_lists = _build_candidate_op_lists(single_ops, max_candidates=max(0, max_evals))
+    candidate_op_lists = _build_candidate_op_lists(
+        single_ops,
+        max_candidates=max(0, max_evals),
+        cancel_check=cancel_check,
+    )
 
     evaluations_used = 0
-
     for ops in candidate_op_lists:
+        if cancel_check is not None:
+            cancel_check()
         if evaluations_used >= max_evals:
             break
         if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
             break
 
         evaluations_used += 1
-
-        raw_payload = {
-            "schema_version": "1.0.0",
-            "kind": "patch",
-            "ops": ops,
-            "explanation": "B1 v1 deterministic bounded search candidate.",
-        }
-        raw_bytes = canonical_json_bytes(raw_payload)
-
-        # Tier A: In-process C5 lint + G6 static overfit check (in-memory: 0 CAS blobs on rejects!)
-        lint_res = lint_raw_reply(
-            raw_bytes,
-            job_id=job_id,
-            case_id=bundle.case_id,
-            attempt=attempt_no,
-            producer="B1 v1 baseline",
-            repairer="b1_v1",
-            model_id=None,
-            request_digest=None,
-            base_pipelines={pipeline_name: base_pipeline_body},
-            schemas=schemas,
-            cas=cas,
-            persist_to_cas=False,
-        )
-        if (
-            not lint_res.ok
-            or lint_res.proposal is None
-            or lint_res.proposal_sha256 is None
-            or lint_res.candidate_pipelines is None
-            or lint_res.candidate_sha256 is None
-        ):
-            continue
-
-        cand_pipeline = lint_res.candidate_pipelines[pipeline_name]
-        copied_lits, broadened_caps = check_g6_static(
-            proposal=lint_res.proposal,
-            candidate_pipeline=cand_pipeline,
-            shown_failing=shown_failing,
-            critical_fields=critical_fields,
-        )
-        if copied_lits or broadened_caps:
-            continue
-
-        # Tier B: Non-verbose _simulate on <= 5 visible shown_failing lines (0 CAS writes!)
-        if not _passes_tier_b_shown(cand_pipeline, shown_failing, es_read):
-            continue
-
-        # Persist candidate & proposal blobs to CAS ONLY once Tier A + Tier B pass into Tier C!
-        persisted_prop_sha = cas.put_json(lint_res.proposal)
-        persisted_cand_sha = cas.put_json(strip_es_pipeline_timestamps(cand_pipeline))
-
-        # Tier C: Cached G1 + full search_pass gates (G1/G2/G4/G5/G6; distinct_heldout_count == 0!)
-        gate_res = evaluate_candidate(
+        matched_lint = _evaluate_b1_candidate(
+            ops,
             job_id=job_id,
             attempt_no=attempt_no,
-            method="b1_v1",
-            scope="search_pass",
+            pipeline_name=pipeline_name,
             bundle=bundle,
-            proposal=lint_res.proposal,
-            proposal_sha256=persisted_prop_sha,
-            candidate_pipeline=cand_pipeline,
-            candidate_sha256=persisted_cand_sha,
+            base_pipeline_body=base_pipeline_body,
+            shown_failing=shown_failing,
+            critical_fields=critical_fields,
+            cached_old_outputs=cached_old_outputs,
             es_read=es_read,
             rsigma=rsigma,
             schemas=schemas,
             cas=cas,
             config=config,
-            model_sha256=None,
-            prompt_sha256=None,
-            cached_old_outputs=cached_old_outputs,
+            cancel_check=cancel_check,
         )
-        if gate_res.overall_pass:
+        if matched_lint is not None:
             elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
             logger.debug(
                 "B1 search succeeded for job=%s after %d eval(s) in %.2f ms",
@@ -757,33 +856,18 @@ def run_b1_search(
                 elapsed_ms,
             )
             return B1SearchResult(
-                lint_result=lint_res,
+                lint_result=matched_lint,
                 evaluations_used=evaluations_used,
                 elapsed_ms=elapsed_ms,
             )
 
-    # Budget or candidate space exhausted -> emit clean schema-valid B1 v1 abstention
-    abstain_payload = {
-        "schema_version": "1.0.0",
-        "kind": "abstain",
-        "abstention_reason": {
-            "code": "insufficient_evidence",
-            "text": (
-                f"B1 v1 bounded search exhausted {evaluations_used} evaluation(s) "
-                "without finding a candidate passing search_pass gates."
-            ),
-        },
-    }
-    abstain_lint = lint_raw_reply(
-        canonical_json_bytes(abstain_payload),
+    abstain_lint = _build_b1_abstention(
         job_id=job_id,
-        case_id=bundle.case_id,
-        attempt=attempt_no,
-        producer="B1 v1 baseline",
-        repairer="b1_v1",
-        model_id=None,
-        request_digest=None,
-        base_pipelines={pipeline_name: base_pipeline_body},
+        attempt_no=attempt_no,
+        pipeline_name=pipeline_name,
+        bundle=bundle,
+        base_pipeline_body=base_pipeline_body,
+        evaluations_used=evaluations_used,
         schemas=schemas,
         cas=cas,
     )

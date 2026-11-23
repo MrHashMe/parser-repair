@@ -75,38 +75,16 @@ class DockerESAdapter:
                 http_status=403,
             )
 
-    def _exec_curl(
+    def _build_curl_command(
         self,
         node: Literal["eval-es", "sandbox-es"],
         role: str,
         method: str,
         api_path: str,
-        payload: dict[str, Any] | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        """Execute an authenticated container-local HTTPS request via `docker exec -i curl`."""
-        self._validate_role(role)
-        if self._ca_cert_path is not None:
-            tls_args = ["--cacert", self._ca_cert_path]
-        elif self._allow_insecure_tls:
-            logger.warning(
-                "DockerESAdapter using insecure TLS (-k) for %s %s on %s (allow_insecure_tls=True)",
-                method,
-                api_path,
-                node,
-            )
-            tls_args = ["-k"]
-        else:
-            logger.error(
-                "DockerESAdapter refusing HTTPS request to %s without CA cert or allow_insecure_tls=True",
-                node,
-            )
-            raise WorkbenchError(
-                ReasonCode.DEPENDENCY_ERROR,
-                "TLS CA certificate required (set ES_CA_CERT_PATH or explicit allow_insecure_tls=True)",
-                http_status=503,
-                context={"node": node},
-            )
-
+        tls_args: list[str],
+        payload: dict[str, Any] | None,
+    ) -> tuple[list[str], bytes | None]:
+        """Build container-local `docker exec -i curl` command and optional JSON stdin bytes."""
         docker_bin = shutil.which("docker")
         if docker_bin is None:
             logger.error("docker CLI binary not found on PATH for ES node %s", node)
@@ -144,11 +122,21 @@ class DockerESAdapter:
         stdin_bytes: bytes | None = None
         if payload is not None:
             cmd.extend(["--data-binary", "@-"])
-            stdin_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode(
-                "utf-8"
-            )
+            stdin_bytes = json.dumps(
+                payload, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
         cmd.append(f"https://127.0.0.1:9200{api_path}")
+        return cmd, stdin_bytes
 
+    def _run_docker_curl(
+        self,
+        node: Literal["eval-es", "sandbox-es"],
+        method: str,
+        api_path: str,
+        cmd: list[str],
+        stdin_bytes: bytes | None,
+    ) -> bytes:
+        """Execute `docker exec -i curl` subprocess and return raw stdout bytes."""
         try:
             proc = subprocess.run(  # noqa: S603
                 cmd,
@@ -188,8 +176,12 @@ class DockerESAdapter:
                 http_status=503,
                 context={"node": node, "returncode": proc.returncode},
             )
+        return proc.stdout
 
-        raw = proc.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    @staticmethod
+    def _parse_curl_stdout(node: str, raw_stdout: bytes) -> tuple[str, int]:
+        """Split raw curl stdout into response body text and integer HTTP status code."""
+        raw = raw_stdout.decode("utf-8", errors="replace").rstrip("\r\n")
         body_text, _, code_text = raw.rpartition("\n")
         try:
             http_status = int(code_text.strip())
@@ -199,6 +191,70 @@ class DockerESAdapter:
                 f"Malformed HTTP status from ES curl on {node}",
                 http_status=503,
             ) from exc
+        return body_text, http_status
+
+    @staticmethod
+    def _decode_json_body(node: str, body_text: str) -> dict[str, Any]:
+        """Decode optional JSON object response body from ES curl output."""
+        if not body_text.strip():
+            return {}
+        try:
+            loaded = json.loads(body_text)
+        except json.JSONDecodeError as exc:
+            raise WorkbenchError(
+                ReasonCode.ES_ERROR,
+                f"ES returned non-JSON body on {node}",
+                http_status=503,
+            ) from exc
+        if not isinstance(loaded, dict):
+            raise WorkbenchError(
+                ReasonCode.ES_ERROR,
+                f"ES returned non-object JSON body on {node}",
+                http_status=503,
+            )
+        return loaded
+
+    def _exec_curl(
+        self,
+        node: Literal["eval-es", "sandbox-es"],
+        role: str,
+        method: str,
+        api_path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Execute an authenticated container-local HTTPS request via `docker exec -i curl`."""
+        self._validate_role(role)
+        if self._ca_cert_path is not None:
+            tls_args = ["--cacert", self._ca_cert_path]
+        elif self._allow_insecure_tls:
+            logger.warning(
+                "DockerESAdapter using insecure TLS (-k) for %s %s on %s (allow_insecure_tls=True)",
+                method,
+                api_path,
+                node,
+            )
+            tls_args = ["-k"]
+        else:
+            logger.error(
+                "DockerESAdapter refusing HTTPS request to %s without CA cert "
+                "or allow_insecure_tls=True",
+                node,
+            )
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                (
+                    "TLS CA certificate required "
+                    "(set ES_CA_CERT_PATH or explicit allow_insecure_tls=True)"
+                ),
+                http_status=503,
+                context={"node": node},
+            )
+
+        cmd, stdin_bytes = self._build_curl_command(
+            node, role, method, api_path, tls_args, payload
+        )
+        raw_stdout = self._run_docker_curl(node, method, api_path, cmd, stdin_bytes)
+        body_text, http_status = self._parse_curl_stdout(node, raw_stdout)
 
         if http_status in (401, 403):
             raise WorkbenchError(
@@ -227,24 +283,7 @@ class DockerESAdapter:
                 context={"node": node, "http_status": http_status},
             )
 
-        parsed: dict[str, Any] = {}
-        if body_text.strip():
-            try:
-                loaded = json.loads(body_text)
-            except json.JSONDecodeError as exc:
-                raise WorkbenchError(
-                    ReasonCode.ES_ERROR,
-                    f"ES returned non-JSON body on {node}",
-                    http_status=503,
-                ) from exc
-            if not isinstance(loaded, dict):
-                raise WorkbenchError(
-                    ReasonCode.ES_ERROR,
-                    f"ES returned non-object JSON body on {node}",
-                    http_status=503,
-                )
-            parsed = loaded
-        return http_status, parsed
+        return http_status, self._decode_json_body(node, body_text)
 
     def health(self, node: Literal["eval-es", "sandbox-es"]) -> bool:
         """Return True iff target ES node reports cluster health `green` or `yellow`."""

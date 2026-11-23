@@ -1550,42 +1550,41 @@ def _emit_evidence_receipt(
     return (receipt, cas.put_json(receipt))
 
 
-def evaluate_candidate(
+@dataclass(frozen=True)
+class _GateSuiteOutcome:
+    """Intermediate per-gate outputs and timings produced inside `evaluate_candidate`."""
+
+    g1: dict[str, Any]
+    g2: dict[str, Any]
+    g3: dict[str, Any]
+    g4: dict[str, Any]
+    g5: dict[str, Any]
+    g6: dict[str, Any]
+    old_events: list[dict[str, Any]]
+    old_sim_docs: list[dict[str, Any]]
+    target_events: list[dict[str, Any]]
+    target_sim_docs: list[dict[str, Any]]
+    inconclusive: bool
+    redos_timed_out: bool
+    rsigma_is_mock: bool
+    c6_sim_ms: float
+    c6_g5_ms: float
+    c6_rsigma_ms: float
+    c6_g6_ms: float
+
+
+def _run_gate_suite(
     *,
-    job_id: str,
-    attempt_no: int,
-    method: str,
     scope: Literal["search_pass", "held_out"],
     bundle: CaseBundleLike,
     proposal: dict[str, Any],
-    proposal_sha256: str,
     candidate_pipeline: dict[str, Any],
-    candidate_sha256: str,
     es_read: ESReadClient,
     rsigma: RSigmaRunner,
-    schemas: SchemaRegistry,
-    cas: CASStore,
     config: WorkbenchConfig,
-    model_sha256: str | None = None,
-    prompt_sha256: str | None = None,
-    cached_old_outputs: dict[str, dict[str, Any]] | None = None,
-    environment_sha256: str | None = None,
-    bundle_sha256: str | None = None,
-) -> GateEvalResult:
-    """Execute deterministic C6 gates G1–G6 on `eval-es` and emit CAS-pinned artifacts.
-
-    - `scope == "search_pass"`: evaluates `shown_failing` ONLY (`distinct_heldout_count == 0`).
-    - `scope == "held_out"`: evaluates `heldout_lines` (requiring `>= 3` distinct lines,
-      else `g2.status = "Inconclusive"`, `overall_pass = False`, `inconclusive = True`).
-    """
-    if scope not in ("search_pass", "held_out"):
-        raise WorkbenchError(
-            ReasonCode.SCHEMA_VIOLATION,
-            f"Unsupported gate evaluation scope: {scope!r}",
-            http_status=422,
-        )
-
-    t_total_start = time.perf_counter()
+    cached_old_outputs: dict[str, dict[str, Any]] | None,
+) -> _GateSuiteOutcome:
+    """Execute deterministic G1–G6 checks on `eval-es` and collect per-gate timings."""
     oracle = bundle.oracle if isinstance(bundle.oracle, dict) else {}
     raw_crit = oracle.get("critical_fields")
     critical_fields = (
@@ -1646,20 +1645,46 @@ def evaluate_candidate(
         candidate_pipeline=candidate_pipeline,
         critical_fields=critical_fields,
     )
-
-    overall_pass = (
-        g1_obj["status"] == "True"
-        and g2_obj["status"] == "True"
-        and g3_obj["status"] in ("True", "N/A")
-        and g4_obj["status"] in ("True", "N/A")
-        and g5_obj["status"] == "True"
-        and g6_obj["status"] in ("True", "Flagged")
+    return _GateSuiteOutcome(
+        g1=g1_obj,
+        g2=g2_obj,
+        g3=g3_obj,
+        g4=g4_obj,
+        g5=g5_obj,
+        g6=g6_obj,
+        old_events=old_events,
+        old_sim_docs=old_sim_docs,
+        target_events=target_events,
+        target_sim_docs=target_sim_docs,
+        inconclusive=inconclusive,
+        redos_timed_out=redos_timed_out,
+        rsigma_is_mock=rsigma_is_mock,
+        c6_sim_ms=c6_sim_ms,
+        c6_g5_ms=c6_g5_ms,
+        c6_rsigma_ms=c6_rsigma_ms,
+        c6_g6_ms=c6_g6_ms,
     )
 
-    old_replay_entries, old_errs = _build_replay_events(old_events, old_sim_docs)
-    target_replay_entries, target_errs = _build_replay_events(target_events, target_sim_docs)
+
+def _persist_replay_and_gate_reports(
+    *,
+    job_id: str,
+    scope: Literal["search_pass", "held_out"],
+    now_iso: str,
+    bundle: CaseBundleLike,
+    proposal_sha256: str,
+    candidate_sha256: str,
+    overall_pass: bool,
+    suite: _GateSuiteOutcome,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+) -> tuple[dict[str, Any], str, dict[str, Any], str]:
+    """Validate and persist `ReplayReport v1` and `GateReport v2` blobs in CAS."""
+    old_replay_entries, old_errs = _build_replay_events(suite.old_events, suite.old_sim_docs)
+    target_replay_entries, target_errs = _build_replay_events(
+        suite.target_events, suite.target_sim_docs
+    )
     all_replay_entries = old_replay_entries + target_replay_entries
-    now_iso = utc_now_iso()
 
     replay_report: dict[str, Any] = {
         "schema": "ReplayReport v1",
@@ -1690,16 +1715,90 @@ def evaluate_candidate(
         "scope": scope,
         "overall_pass": overall_pass,
         "gates": {
-            "g1": g1_obj,
-            "g2": g2_obj,
-            "g3": g3_obj,
-            "g4": g4_obj,
-            "g5": g5_obj,
-            "g6": g6_obj,
+            "g1": suite.g1,
+            "g2": suite.g2,
+            "g3": suite.g3,
+            "g4": suite.g4,
+            "g5": suite.g5,
+            "g6": suite.g6,
         },
     }
     schemas.validate("GateReport v2", gate_report)
     gate_report_sha256 = cas.put_json(gate_report)
+    return (replay_report, replay_report_sha256, gate_report, gate_report_sha256)
+
+
+def evaluate_candidate(
+    *,
+    job_id: str,
+    attempt_no: int,
+    method: str,
+    scope: Literal["search_pass", "held_out"],
+    bundle: CaseBundleLike,
+    proposal: dict[str, Any],
+    proposal_sha256: str,
+    candidate_pipeline: dict[str, Any],
+    candidate_sha256: str,
+    es_read: ESReadClient,
+    rsigma: RSigmaRunner,
+    schemas: SchemaRegistry,
+    cas: CASStore,
+    config: WorkbenchConfig,
+    model_sha256: str | None = None,
+    prompt_sha256: str | None = None,
+    cached_old_outputs: dict[str, dict[str, Any]] | None = None,
+    environment_sha256: str | None = None,
+    bundle_sha256: str | None = None,
+) -> GateEvalResult:
+    """Execute deterministic C6 gates G1–G6 on `eval-es` and emit CAS-pinned artifacts.
+
+    - `scope == "search_pass"`: evaluates `shown_failing` ONLY (`distinct_heldout_count == 0`).
+    - `scope == "held_out"`: evaluates `heldout_lines` (requiring `>= 3` distinct lines,
+      else `g2.status = "Inconclusive"`, `overall_pass = False`, `inconclusive = True`).
+    """
+    if scope not in ("search_pass", "held_out"):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Unsupported gate evaluation scope: {scope!r}",
+            http_status=422,
+        )
+
+    t_total_start = time.perf_counter()
+    suite = _run_gate_suite(
+        scope=scope,
+        bundle=bundle,
+        proposal=proposal,
+        candidate_pipeline=candidate_pipeline,
+        es_read=es_read,
+        rsigma=rsigma,
+        config=config,
+        cached_old_outputs=cached_old_outputs,
+    )
+
+    overall_pass = (
+        suite.g1["status"] == "True"
+        and suite.g2["status"] == "True"
+        and suite.g3["status"] in ("True", "N/A")
+        and suite.g4["status"] in ("True", "N/A")
+        and suite.g5["status"] == "True"
+        and suite.g6["status"] in ("True", "Flagged")
+    )
+
+    now_iso = utc_now_iso()
+    replay_report, replay_report_sha256, gate_report, gate_report_sha256 = (
+        _persist_replay_and_gate_reports(
+            job_id=job_id,
+            scope=scope,
+            now_iso=now_iso,
+            bundle=bundle,
+            proposal_sha256=proposal_sha256,
+            candidate_sha256=candidate_sha256,
+            overall_pass=overall_pass,
+            suite=suite,
+            schemas=schemas,
+            cas=cas,
+        )
+    )
 
     receipt: dict[str, Any] | None = None
     receipt_sha256: str | None = None
@@ -1731,14 +1830,14 @@ def evaluate_candidate(
         receipt=receipt,
         receipt_sha256=receipt_sha256,
         overall_pass=overall_pass,
-        inconclusive=inconclusive,
-        redos_timed_out=redos_timed_out,
-        rsigma_is_mock=rsigma_is_mock,
+        inconclusive=suite.inconclusive,
+        redos_timed_out=suite.redos_timed_out,
+        rsigma_is_mock=suite.rsigma_is_mock,
         timings_ms={
-            "c6_sim_ms": c6_sim_ms,
-            "c6_g5_ms": c6_g5_ms,
-            "c6_rsigma_ms": c6_rsigma_ms,
-            "c6_g6_ms": c6_g6_ms,
+            "c6_sim_ms": suite.c6_sim_ms,
+            "c6_g5_ms": suite.c6_g5_ms,
+            "c6_rsigma_ms": suite.c6_rsigma_ms,
+            "c6_g6_ms": suite.c6_g6_ms,
             "c6_total_ms": c6_total_ms,
         },
     )

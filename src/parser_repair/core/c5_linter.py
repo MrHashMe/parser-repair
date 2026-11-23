@@ -1389,23 +1389,12 @@ class _EnvelopeResult:
     enriched: dict[str, Any]
 
 
-def _parse_and_validate_envelope(
+def _decode_strict_json_object(
     raw_bytes: bytes,
     *,
-    job_id: str,
-    case_id: str,
-    attempt: int,
-    producer: Literal["C4 Proposer", "B1 v1 baseline", "CLI manual"],
-    repairer: Literal["c4", "b1_v1", "manual"],
-    model_id: str | None,
-    request_digest: str | None,
-    reply_digest: str,
-    ts: str,
     max_reply_bytes: int,
-    banned_procs: set[str],
-) -> tuple[_EnvelopeResult | None, list[dict[str, str]]]:
-    """Run C5 Checks #1-#4 (size, controls, strict JSON, schema_version) and enrich envelope."""
-    # Check #1: oversize (> 8192 bytes)
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Run C5 Checks #1, #2A, and #3 (size, raw controls, strict JSON object)."""
     if len(raw_bytes) > max_reply_bytes:
         return (
             None,
@@ -1418,7 +1407,6 @@ def _parse_and_validate_envelope(
             ],
         )
 
-    # UTF-8 decode (invalid UTF-8 -> Check #3 not_json)
     try:
         raw_text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -1433,7 +1421,6 @@ def _parse_and_validate_envelope(
             ],
         )
 
-    # Check #2 (Phase A): raw unescaped 0x00..0x1F in strings or disallowed Unicode controls
     if _scan_raw_text_controls(raw_text):
         return (
             None,
@@ -1446,7 +1433,6 @@ def _parse_and_validate_envelope(
             ],
         )
 
-    # Check #3: strict JSON parsing (reject deep nesting, NaN/Inf/1e400 & duplicate keys)
     if _exceeds_json_nesting_depth(raw_bytes, MAX_JSON_NESTING_DEPTH):
         return (
             None,
@@ -1489,38 +1475,24 @@ def _parse_and_validate_envelope(
                 }
             ],
         )
+    return (parsed, [])
 
-    # Check #2 (Phase B): decoded escaped Unicode control/format chars (e.g. \u202e, \u0007)
-    ctrl_findings: list[dict[str, str]] = []
-    _scan_decoded_controls(parsed, [], ctrl_findings, banned_procs=banned_procs)
-    if ctrl_findings:
-        return (None, ctrl_findings)
 
-    # Check #4: wrong_schema_version
-    if parsed.get("schema_version") != "1.0.0":
-        return (
-            None,
-            [
-                {
-                    "code": ReasonCode.WRONG_SCHEMA_VERSION.value,
-                    "path": "/schema_version",
-                    "detail": "Unsupported or missing schema_version; expected 1.0.0.",
-                }
-            ],
-        )
-    if "schema" in parsed and parsed.get("schema") != "PatchProposal v1":
-        return (
-            None,
-            [
-                {
-                    "code": ReasonCode.WRONG_SCHEMA_VERSION.value,
-                    "path": "/schema",
-                    "detail": "Unsupported schema identifier; expected PatchProposal v1.",
-                }
-            ],
-        )
-
-    # Enrich raw reply into PatchProposal v1 (strict producer <-> repairer provenance)
+def _enrich_proposal_envelope(
+    parsed: dict[str, Any],
+    *,
+    job_id: str,
+    case_id: str,
+    attempt: int,
+    producer: Literal["C4 Proposer", "B1 v1 baseline", "CLI manual"],
+    repairer: Literal["c4", "b1_v1", "manual"],
+    model_id: str | None,
+    request_digest: str | None,
+    reply_digest: str,
+    ts: str,
+    banned_procs: set[str],
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Enrich a parsed reply into a `PatchProposal v1` envelope and flag unknown keys."""
     proposal_id = "prop-" + sha256_hex(f"{job_id}:{attempt}:{reply_digest}".encode())[:16]
     enriched: dict[str, Any] = {
         "schema": "PatchProposal v1",
@@ -1577,7 +1549,75 @@ def _parse_and_validate_envelope(
                         "detail": "Unknown key in abstention_reason object.",
                     }
                 )
+    return (enriched, findings)
 
+
+def _parse_and_validate_envelope(
+    raw_bytes: bytes,
+    *,
+    job_id: str,
+    case_id: str,
+    attempt: int,
+    producer: Literal["C4 Proposer", "B1 v1 baseline", "CLI manual"],
+    repairer: Literal["c4", "b1_v1", "manual"],
+    model_id: str | None,
+    request_digest: str | None,
+    reply_digest: str,
+    ts: str,
+    max_reply_bytes: int,
+    banned_procs: set[str],
+) -> tuple[_EnvelopeResult | None, list[dict[str, str]]]:
+    """Run C5 Checks #1-#4 (size, controls, strict JSON, schema_version) and enrich envelope."""
+    parsed, parse_findings = _decode_strict_json_object(
+        raw_bytes,
+        max_reply_bytes=max_reply_bytes,
+    )
+    if parsed is None:
+        return (None, parse_findings)
+
+    # Check #2 (Phase B): decoded escaped Unicode control/format chars (e.g. \u202e, \u0007)
+    ctrl_findings: list[dict[str, str]] = []
+    _scan_decoded_controls(parsed, [], ctrl_findings, banned_procs=banned_procs)
+    if ctrl_findings:
+        return (None, ctrl_findings)
+
+    # Check #4: wrong_schema_version
+    if parsed.get("schema_version") != "1.0.0":
+        return (
+            None,
+            [
+                {
+                    "code": ReasonCode.WRONG_SCHEMA_VERSION.value,
+                    "path": "/schema_version",
+                    "detail": "Unsupported or missing schema_version; expected 1.0.0.",
+                }
+            ],
+        )
+    if "schema" in parsed and parsed.get("schema") != "PatchProposal v1":
+        return (
+            None,
+            [
+                {
+                    "code": ReasonCode.WRONG_SCHEMA_VERSION.value,
+                    "path": "/schema",
+                    "detail": "Unsupported schema identifier; expected PatchProposal v1.",
+                }
+            ],
+        )
+
+    enriched, findings = _enrich_proposal_envelope(
+        parsed,
+        job_id=job_id,
+        case_id=case_id,
+        attempt=attempt,
+        producer=producer,
+        repairer=repairer,
+        model_id=model_id,
+        request_digest=request_digest,
+        reply_digest=reply_digest,
+        ts=ts,
+        banned_procs=banned_procs,
+    )
     return (_EnvelopeResult(parsed=parsed, enriched=enriched), findings)
 
 
@@ -1959,6 +1999,54 @@ def _validate_patch_ops_phase(
     )
 
 
+def _validate_pipeline_op_ordering_and_count(
+    per_pipeline_ops: dict[str, list[tuple[int, str, int]]],
+    *,
+    base_pipelines: dict[str, dict[str, Any]],
+    banned_procs: set[str],
+    findings: list[dict[str, str]],
+) -> None:
+    """Validate descending insert/delete pointer order and non-empty resulting pipeline."""
+    for pname_check, pipe_entries in per_pipeline_ops.items():
+        if len(pipe_entries) > 1 and any(
+            entry_op in ("insert", "delete") for _, entry_op, _ in pipe_entries
+        ):
+            for pos in range(1, len(pipe_entries)):
+                prev_idx = pipe_entries[pos - 1][2]
+                cur_op_idx, _, cur_idx = pipe_entries[pos]
+                if cur_idx >= prev_idx:
+                    findings.append(
+                        {
+                            "code": ReasonCode.BAD_POINTER.value,
+                            "path": _format_path(
+                                ["ops", str(cur_op_idx), "pointer"],
+                                allow_banned_proc=banned_procs,
+                            ),
+                            "detail": (
+                                "Multi-op patch with insert/delete on same pipeline must "
+                                "order pointers strictly descending."
+                            ),
+                        }
+                    )
+        orig_procs = base_pipelines[pname_check].get("processors", [])
+        orig_count = len(orig_procs) if isinstance(orig_procs, list) else 0
+        net_delta = sum(1 for _, op_k, _ in pipe_entries if op_k == "insert") - sum(
+            1 for _, op_k, _ in pipe_entries if op_k == "delete"
+        )
+        if orig_count + net_delta <= 0:
+            last_op_idx = pipe_entries[-1][0]
+            findings.append(
+                {
+                    "code": ReasonCode.BAD_POINTER.value,
+                    "path": _format_path(
+                        ["ops", str(last_op_idx), "pointer"],
+                        allow_banned_proc=banned_procs,
+                    ),
+                    "detail": "Patch would leave target pipeline with zero processors.",
+                }
+            )
+
+
 def _validate_pointers_phase(
     ops: Any,
     kind: Any,
@@ -2064,44 +2152,12 @@ def _validate_pointers_phase(
         seen_targets.add(target_key)
         per_pipeline_ops.setdefault(pname, []).append((op_idx, op_kind, idx))
 
-    for pname_check, pipe_entries in per_pipeline_ops.items():
-        if len(pipe_entries) > 1 and any(
-            entry_op in ("insert", "delete") for _, entry_op, _ in pipe_entries
-        ):
-            for pos in range(1, len(pipe_entries)):
-                prev_idx = pipe_entries[pos - 1][2]
-                cur_op_idx, _, cur_idx = pipe_entries[pos]
-                if cur_idx >= prev_idx:
-                    findings.append(
-                        {
-                            "code": ReasonCode.BAD_POINTER.value,
-                            "path": _format_path(
-                                ["ops", str(cur_op_idx), "pointer"],
-                                allow_banned_proc=banned_procs,
-                            ),
-                            "detail": (
-                                "Multi-op patch with insert/delete on same pipeline must "
-                                "order pointers strictly descending."
-                            ),
-                        }
-                    )
-        orig_procs = base_pipelines[pname_check].get("processors", [])
-        orig_count = len(orig_procs) if isinstance(orig_procs, list) else 0
-        net_delta = sum(1 for _, op_k, _ in pipe_entries if op_k == "insert") - sum(
-            1 for _, op_k, _ in pipe_entries if op_k == "delete"
-        )
-        if orig_count + net_delta <= 0:
-            last_op_idx = pipe_entries[-1][0]
-            findings.append(
-                {
-                    "code": ReasonCode.BAD_POINTER.value,
-                    "path": _format_path(
-                        ["ops", str(last_op_idx), "pointer"],
-                        allow_banned_proc=banned_procs,
-                    ),
-                    "detail": "Patch would leave target pipeline with zero processors.",
-                }
-            )
+    _validate_pipeline_op_ordering_and_count(
+        per_pipeline_ops,
+        base_pipelines=base_pipelines,
+        banned_procs=banned_procs,
+        findings=findings,
+    )
 
 
 def _validate_grok_redos(

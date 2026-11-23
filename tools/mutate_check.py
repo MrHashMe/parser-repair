@@ -2,13 +2,13 @@
 
 NEVER modifies `src/` in-place! Copies `src/parser_repair/` into an isolated
 `tempfile.TemporaryDirectory()`, applies curated high-value decision mutations
-(`34` balanced core FSM/gate/persistence mutants + `51` surgical security,
-concurrency, and pipeline guard mutants = `85` total mutants across all 34
-functional non-init modules), runs targeted fast pytest suites in parallel
-subprocesses (`timeout=45 s`) with `PYTHONPATH` + pytest `pythonpath` override
-pointing strictly to the mutated copy, writes `artifacts/mutation_report.json`,
-and exits `0` iff `timed_out == 0` AND strict `kill_rate = killed / total >= --min-kill`
-(default `0.85`).
+(`34` balanced core FSM/gate/persistence mutants + `66` surgical security,
+concurrency, and pipeline guard mutants = `100` total mutants across all 34
+functional non-init modules, with `>= 2` mutants per module), runs targeted fast
+pytest suites in parallel subprocesses (`timeout=45 s`) with `PYTHONPATH` +
+pytest `pythonpath` override pointing strictly to the mutated copy, writes
+`artifacts/mutation_report.json`, and exits `0` iff `timed_out == 0` AND strict
+`kill_rate = killed / total >= --min-kill` (default `0.85`).
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ class TargetedGuardSpec:
     test_files: tuple[str, ...]
 
 
-# 51 surgical AST mutants covering critical security, concurrency, and pipeline guards across all 34 functional modules
+# 66 surgical AST mutants covering critical security, concurrency, and pipeline guards across all 34 functional modules
 TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
     TargetedGuardSpec(
         guard_key="c5_underscore_prefix",
@@ -733,6 +733,186 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
             "tests/integration/test_api_fastapi.py::test_cli_timeout_manual_utf8_streams_map_and_branch_coverage",
         ),
     ),
+    TargetedGuardSpec(
+        guard_key="b1_kv_char_class_dash_ordering_guard",
+        rel_module="core/b1_baseline.py",
+        function_name="_build_kv_char_class",
+        mode="disable_if",
+        test_substr="tok == '-'",
+        body_substr="has_dash = True",
+        description="guard: disable B1 kv char-class trailing-dash range prevention (if tok == '-' -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_pipeline_eval.py::test_med4_b1_kv_char_class_dash_ordering_and_escaped_pipe",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="b1_tier_b_zero_cas_gate_guard",
+        rel_module="core/b1_baseline.py",
+        function_name="_evaluate_b1_candidate",
+        mode="disable_if",
+        test_substr="_passes_tier_b_shown",
+        body_substr="return None",
+        description="guard: disable B1 Tier-B fast-fail filter before CAS persistence (if -> False)",
+        test_files=(
+            "tests/unit/test_gates_c6_c7.py::test_b1_rejected_tier_b_candidates_write_zero_cas_blobs",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c1_no_input_infra_guard",
+        rel_module="core/c1_monitor.py",
+        function_name="_simulate_batch_on_sandbox",
+        mode="disable_if",
+        test_substr="len(events) == 0",
+        body_substr="ReasonCode.NO_INPUT",
+        description="guard: disable C1 empty-batch fail-closed NO_INPUT incident guard (if -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_c1_scan_batch_no_input_and_db_fallback_sha",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c1_spurious_critical_field_guard",
+        rel_module="core/c1_monitor.py",
+        function_name="_check_expected_output_divergence",
+        mode="disable_if",
+        test_substr="act_key in crit_guard",
+        body_substr="oracle_value_mismatch = True",
+        description="guard: disable C1 spurious unexpected critical-field drift detection (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_pipeline_eval.py::test_med1_c1_and_c3_flag_spurious_extra_critical_fields",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c2_empty_failing_no_input_guard",
+        rel_module="core/c2_store.py",
+        function_name="create_case_bundle",
+        mode="disable_if",
+        test_substr="not failing_events",
+        body_substr="ReasonCode.NO_INPUT",
+        description="guard: disable C2 empty failing_events NO_INPUT refusal guard (if -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_c2_seeded_variant_fallback_for_small_cases",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c2_rewrite_exact_port_str_guard",
+        rel_module="core/c2_store.py",
+        function_name="_rewrite_expected_values",
+        mode="disable_if",
+        test_substr="exact_str_map and obj in exact_str_map",
+        body_substr="return exact_str_map[obj]",
+        description="guard: disable C2 exact-only port string rewrite preventing substring corruption (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_pipeline_eval.py::test_high10_c2_seeded_variants_preserve_iso_dates_and_non_port_substrings",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c3_spurious_critical_field_guard",
+        rel_module="core/c3_localizer.py",
+        function_name="_trace_changed_keys",
+        mode="disable_if",
+        test_substr="k in final_spurious_critical_keys",
+        body_substr="value_divergence",
+        description="guard: disable C3 localization of unexpected critical ECS fields (if -> False)",
+        test_files=(
+            "tests/adversarial/test_rt3_pipeline_eval.py::test_med1_c1_and_c3_flag_spurious_extra_critical_fields",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="c3_upstream_setter_fatal_error_guard",
+        rel_module="core/c3_localizer.py",
+        function_name="_trace_fatal_processor_error",
+        mode="disable_if",
+        test_substr="rf != 'message' and rf in field_last_writer",
+        body_substr="upstream_setter",
+        description="guard: disable C3 upstream-setter attribution on fatal processor errors (if -> False)",
+        test_files=(
+            "tests/unit/test_c1_c3_repair_case.py::test_c3_localizer_detects_all_four_divergence_kinds",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="evaluator_adr033_min_cases_guard",
+        rel_module="core/evaluator.py",
+        function_name="symmetric_verdict",
+        mode="disable_if",
+        test_substr="c4_ci.n_cases < min_req",
+        body_substr="Inconclusive",
+        description="guard: disable ADR-033 n < require_min_cases -> Inconclusive power gate (if -> False)",
+        test_files=(
+            "tests/unit/test_b1_evaluator.py::test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="evaluator_mcnemar_discordant_c4_guard",
+        rel_module="core/evaluator.py",
+        function_name="mcnemar_exact_test",
+        mode="disable_if",
+        test_substr="c4_pass and (not b1_pass)",
+        body_substr="b_c4_only += 1",
+        description="guard: disable McNemar exact discordant C4-only win tally (if -> False)",
+        test_files=(
+            "tests/unit/test_b1_evaluator.py::test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="rsigma_bool_int_strict_separation_guard",
+        rel_module="core/rsigma_runner.py",
+        function_name="_match_single_value",
+        mode="disable_if",
+        test_substr="isinstance(expected, bool) or isinstance(actual, bool)",
+        body_substr="type(actual) is type(expected)",
+        description="guard: disable strict JSON bool vs int separation in Sigma matcher (if -> False)",
+        test_files=(
+            "tests/unit/test_rsigma_runner.py::test_sigma_modifiers_and_recursive_condition_parser",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="rsigma_live_nonzero_fail_closed_guard",
+        rel_module="core/rsigma_runner.py",
+        function_name="RSigmaRunner._run_live_rsigma",
+        mode="disable_if",
+        test_substr="proc.returncode != 0",
+        body_substr="raise RuntimeError",
+        description="guard: disable fail-closed non-zero exit check in live rsigma runner (if -> False)",
+        test_files=(
+            "tests/unit/test_rsigma_runner.py::test_rsigma_engine_error_on_bad_condition_and_live_failure",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="startup_model_lock_schema_guard",
+        rel_module="core/startup_check.py",
+        function_name="_verify_lock_files",
+        mode="disable_if",
+        test_substr="not _is_valid_model_lock(model_data)",
+        body_substr="invalid_model_lock_schema",
+        description="guard: disable model.lock.json schema validation in startup lock verification (if -> False)",
+        test_files=(
+            "tests/unit/test_c8_c9_ops.py::test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_errors",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="startup_orphan_activation_live_match_guard",
+        rel_module="core/startup_check.py",
+        function_name="_resolve_single_orphan_activation",
+        mode="disable_if",
+        test_substr="es_up and live_sha == act.parser_sha256",
+        body_substr="ok=1",
+        description="guard: disable startup orphan activation live-digest confirmation branch (if -> False)",
+        test_files=(
+            "tests/unit/test_c8_c9_ops.py::test_startup_check_recovers_inflight_activations_and_verify_zip_negatives",
+        ),
+    ),
+    TargetedGuardSpec(
+        guard_key="platform_io_win64_rss_platform_guard",
+        rel_module="core/platform_io.py",
+        function_name="_sample_windows_process_rss_bytes",
+        mode="disable_if",
+        test_substr="sys.platform != 'win32'",
+        body_substr="return 0",
+        description="guard: disable non-win32 guard on Win64 GetProcessMemoryInfo RSS sampler (if -> False)",
+        test_files=(
+            "tests/unit/test_platform_io.py::test_sample_process_rss_bytes_live_positive_on_host",
+        ),
+    ),
 )
 
 _TARGETED_GUARD_BY_KEY: dict[str, TargetedGuardSpec] = {
@@ -1188,7 +1368,7 @@ def apply_single_mutation(source: str, target_kind_key: str) -> str:
 def select_curated_mutants(
     project_root: Path,
     *,
-    max_mutants: int = 85,
+    max_mutants: int = 100,
     module_filter: list[str] | None = None,
 ) -> list[MutantSpec]:
     """Deterministically select balanced decision mutants + Rounds 1–4 targeted guard mutants."""
@@ -1386,7 +1566,7 @@ def run_mutation_check(
     project_root: Path,
     *,
     min_kill: float = 0.85,
-    max_mutants: int = 85,
+    max_mutants: int = 100,
     timeout_s: float = 45.0,
     workers: int | None = None,
     module_filter: list[str] | None = None,
@@ -1491,8 +1671,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-mutants",
         type=int,
-        default=85,
-        help="Curated mutant budget across all functional modules (default: 85).",
+        default=100,
+        help="Curated mutant budget across all functional modules (default: 100).",
     )
     parser.add_argument(
         "--timeout",

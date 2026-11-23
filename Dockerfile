@@ -1,5 +1,5 @@
 # Multi-stage local-only container for Workbench Control Plane API (Lecture 09 parity).
-# Enforces python:3.11-slim, slim runtime-only `-r requirements-api.lock`, --no-cache-dir,
+# Enforces python:3.11-slim, slim runtime-only `-r requirements-api.lock -c requirements-transitive.lock`, --no-cache-dir,
 # build-only toolchain (pip==24.3.1, wheel==0.45.1, setuptools==84.0.0) stripped before runtime,
 # non-root USER 1000:1000, /app/var ownership, WORKBENCH_PROJECT_ROOT=/app,
 # WORKBENCH_VAR_DIR=/app/var, loopback-by-default API_HOST=127.0.0.1, and /health probe.
@@ -9,14 +9,14 @@ FROM python:3.11-slim AS builder
 
 WORKDIR /build
 
-# Copy slim runtime lockfile and package metadata first for Docker layer caching
-COPY pyproject.toml requirements-api.lock README.md ./
+# Copy slim runtime + transitive constraints lockfiles and package metadata first for Docker layer caching
+COPY pyproject.toml requirements-api.lock requirements-transitive.lock README.md ./
 
 # Build-only toolchain (pip, wheel, setuptools>=78.1.1 clearing CVE-2024-6345 & CVE-2025-47273)
 # is installed solely in builder, used to install parser-repair, and stripped before copying /opt/venv.
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir "pip==24.3.1" "wheel==0.45.1" "setuptools==84.0.0" \
-    && /opt/venv/bin/pip install --no-cache-dir -r requirements-api.lock
+    && /opt/venv/bin/pip install --no-cache-dir -r requirements-api.lock -c requirements-transitive.lock
 
 COPY src/ src/
 RUN /opt/venv/bin/pip install --no-cache-dir --no-build-isolation --no-deps . \

@@ -51,15 +51,15 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF100", "C901"]
-ignore = ["E501"]
+ignore = []
 
 [tool.ruff.lint.mccabe]
 max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "S105", "S106", "S108", "C901"]
-"tools/**/*.py" = ["S101", "S603", "S607", "C901"]
-"scripts/**/*.py" = ["S101", "S603", "S607", "C901"]
+"tests/**/*.py" = ["S101", "S105", "S106", "S108", "C901", "E501"]
+"tools/**/*.py" = ["S101", "S603", "S607", "C901", "E501"]
+"scripts/**/*.py" = ["S101", "S603", "S607", "C901", "E501"]
 
 [tool.mypy]
 python_version = "3.11"

@@ -693,6 +693,123 @@ def _validate_deletable_target(artifact_class: str, posix_rel: str) -> None:
         )
 
 
+def _resolve_validated_deletion_path(var_root: Path, raw_rel: str) -> tuple[Path, str]:
+    """Validate relative path under `var_root`, rejecting traversal, symlinks, & junctions."""
+    if not raw_rel:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Target item missing relative_path",
+            http_status=422,
+        )
+    if "\x00" in raw_rel or ":" in raw_rel:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Target relative_path contains disallowed characters",
+            http_status=422,
+        )
+    if (
+        raw_rel.startswith(("/", "\\"))
+        or PurePosixPath(raw_rel).is_absolute()
+        or PureWindowsPath(raw_rel).is_absolute()
+    ):
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Target relative_path must be relative to var_dir",
+            http_status=422,
+        )
+
+    raw_candidate = var_root / Path(raw_rel)
+    isjunction = getattr(os.path, "isjunction", None)
+    cur_check = var_root
+    for seg in raw_rel.replace("\\", "/").split("/"):
+        if not seg or seg == ".":
+            continue
+        cur_check = cur_check / seg
+        try:
+            is_link = cur_check.is_symlink() or (
+                callable(isjunction) and bool(isjunction(cur_check))
+            )
+        except OSError as exc:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Invalid target path",
+                http_status=422,
+            ) from exc
+        if is_link:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                "Refusing to delete symlink or junction target",
+                http_status=422,
+            )
+    try:
+        candidate_path = raw_candidate.resolve()
+    except (OSError, ValueError) as exc:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            "Invalid target path",
+            http_status=422,
+        ) from exc
+    try:
+        posix_rel = to_posix_relpath(candidate_path, var_root)
+    except ValueError as exc:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Target path escapes var_dir: {raw_rel}",
+            http_status=422,
+        ) from exc
+    return (candidate_path, posix_rel)
+
+
+def _prepare_deletion_entry(
+    item: dict[str, str],
+    *,
+    var_root: Path,
+    now_iso: str,
+) -> tuple[dict[str, str], Path | None]:
+    """Validate one deletion target item and return its tombstone entry and optional unlink path."""
+    artifact_class = str(item.get("artifact_class", ""))
+    raw_rel = str(item.get("relative_path", ""))
+    provided_sha = item.get("sha256")
+
+    candidate_path, posix_rel = _resolve_validated_deletion_path(var_root, raw_rel)
+    _validate_deletable_target(artifact_class, posix_rel)
+
+    if candidate_path.is_dir():
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Refusing to delete directory target: {posix_rel}",
+            http_status=422,
+        )
+
+    unlink_path: Path | None = None
+    if candidate_path.is_file():
+        actual_sha = sha256_prefixed(candidate_path.read_bytes())
+        if provided_sha is not None and provided_sha != actual_sha:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION,
+                f"Provided sha256 does not match file bytes for {posix_rel}",
+                http_status=422,
+            )
+        resolved_sha = actual_sha
+        unlink_path = candidate_path
+    elif isinstance(provided_sha, str) and _DIGEST_RE.fullmatch(provided_sha):
+        resolved_sha = provided_sha
+    else:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION,
+            f"Target file absent and no valid sha256 supplied: {posix_rel}",
+            http_status=422,
+        )
+
+    entry = {
+        "artifact_class": artifact_class,
+        "sha256": resolved_sha,
+        "relative_path": posix_rel,
+        "deleted_at": now_iso,
+    }
+    return (entry, unlink_path)
+
+
 def delete_expired_artifacts(
     *,
     operator: str,
@@ -719,109 +836,10 @@ def delete_expired_artifacts(
     paths_to_unlink: list[Path] = []
 
     for item in target_items:
-        artifact_class = str(item.get("artifact_class", ""))
-        raw_rel = str(item.get("relative_path", ""))
-        provided_sha = item.get("sha256")
-        if not raw_rel:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "Target item missing relative_path",
-                http_status=422,
-            )
-        if "\x00" in raw_rel or ":" in raw_rel:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "Target relative_path contains disallowed characters",
-                http_status=422,
-            )
-        if (
-            raw_rel.startswith(("/", "\\"))
-            or PurePosixPath(raw_rel).is_absolute()
-            or PureWindowsPath(raw_rel).is_absolute()
-        ):
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "Target relative_path must be relative to var_dir",
-                http_status=422,
-            )
-
-        raw_candidate = var_root / Path(raw_rel)
-        # Reject symlinks and NTFS junctions along any component from var_root down to target.
-        isjunction = getattr(os.path, "isjunction", None)
-        cur_check = var_root
-        for seg in raw_rel.replace("\\", "/").split("/"):
-            if not seg or seg == ".":
-                continue
-            cur_check = cur_check / seg
-            try:
-                is_link = cur_check.is_symlink() or (
-                    callable(isjunction) and bool(isjunction(cur_check))
-                )
-            except OSError as exc:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "Invalid target path",
-                    http_status=422,
-                ) from exc
-            if is_link:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    "Refusing to delete symlink or junction target",
-                    http_status=422,
-                )
-        try:
-            candidate_path = raw_candidate.resolve()
-        except (OSError, ValueError) as exc:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                "Invalid target path",
-                http_status=422,
-            ) from exc
-        try:
-            posix_rel = to_posix_relpath(candidate_path, var_root)
-        except ValueError as exc:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                f"Target path escapes var_dir: {raw_rel}",
-                http_status=422,
-            ) from exc
-
-        _validate_deletable_target(artifact_class, posix_rel)
-
-        if candidate_path.is_dir():
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                f"Refusing to delete directory target: {posix_rel}",
-                http_status=422,
-            )
-
-        if candidate_path.is_file():
-            actual_sha = sha256_prefixed(candidate_path.read_bytes())
-            if provided_sha is not None and provided_sha != actual_sha:
-                raise WorkbenchError(
-                    ReasonCode.SCHEMA_VIOLATION,
-                    f"Provided sha256 does not match file bytes for {posix_rel}",
-                    http_status=422,
-                )
-            resolved_sha = actual_sha
-            paths_to_unlink.append(candidate_path)
-        elif isinstance(provided_sha, str) and _DIGEST_RE.fullmatch(provided_sha):
-            resolved_sha = provided_sha
-        else:
-            raise WorkbenchError(
-                ReasonCode.SCHEMA_VIOLATION,
-                f"Target file absent and no valid sha256 supplied: {posix_rel}",
-                http_status=422,
-            )
-
-        deleted_items.append(
-            {
-                "artifact_class": artifact_class,
-                "sha256": resolved_sha,
-                "relative_path": posix_rel,
-                "deleted_at": now_iso,
-            }
-        )
+        entry, unlink_path = _prepare_deletion_entry(item, var_root=var_root, now_iso=now_iso)
+        deleted_items.append(entry)
+        if unlink_path is not None:
+            paths_to_unlink.append(unlink_path)
 
     deletion_doc: dict[str, Any] = {
         "schema": "DeletionRecord v1",

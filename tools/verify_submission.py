@@ -4,7 +4,7 @@ Verifies:
 1. All 16 immutable `docs/specs/*` files match expected SHA-256 digests.
 2. `tools/ast_check.py`, `tools/lints.py`, and `tools/validate_iac.py` pass with 0 violations.
 3. `artifacts/sbom.cdx.json` (CycloneDX 1.5), `artifacts/dep_audit.json`,
-   `artifacts/mutation_report.json` (`kill_rate >= 0.85`), `artifacts/chaos_report.json` (`6/6`),
+   `artifacts/mutation_report.json` (`kill_rate >= 0.85`), `artifacts/chaos_report.json` (`8/8`),
    `artifacts/runs.csv` (16 cases), `artifacts/eval_summary.json`,
    `artifacts/figures/fig1..fig4.{pdf,png}`, and `artifacts/tables/eval_summary.{md,tex}`.
 4. Honestly cites `ARCHITECTURE_FIXED.md Appendix C.2` for historical Windows spikes
@@ -498,19 +498,26 @@ def verify_submission(
         checks["mutation_report"] = {"ok": False, "missing": True}
         _record_missing("Missing artifacts/mutation_report.json")
 
-    # 5. Chaos report (6/6)
+    # 5. Chaos report (>= 8/8 in strict mode incl. real OS hard-kill C7 & C8)
     chaos_path = artifacts_dir / "chaos_report.json"
     if chaos_path.is_file():
         chaos = json.loads(chaos_path.read_text(encoding="utf-8"))
-        chaos_ok = bool(chaos.get("ok")) and int(chaos.get("passed", 0)) == 6 and int(chaos.get("total", 0)) == 6
+        passed_n = int(chaos.get("passed", 0))
+        total_n = int(chaos.get("total", 0))
+        min_drills = 8 if strict else 6
+        chaos_ok = bool(chaos.get("ok")) and passed_n == total_n and total_n >= min_drills
         checks["chaos_report"] = {
             "ok": chaos_ok,
-            "passed": chaos.get("passed"),
-            "total": chaos.get("total"),
+            "passed": passed_n,
+            "total": total_n,
         }
         if not chaos_ok:
             errors.append(
-                f"artifacts/chaos_report.json failed: {chaos.get('passed')}/{chaos.get('total')}"
+                f"artifacts/chaos_report.json failed: {passed_n}/{total_n} (expected >={min_drills})"
+            )
+        elif total_n < 8:
+            warnings.append(
+                f"artifacts/chaos_report.json has {passed_n}/{total_n} drills; regenerate for 8/8"
             )
     else:
         checks["chaos_report"] = {"ok": False, "missing": True}

@@ -155,7 +155,10 @@ def _map_sqlite_error(exc: sqlite3.Error) -> WorkbenchError:
                 f"SQLite busy or locked: {exc}",
                 http_status=409,
             )
-        logger.error("SQLite operational error mapped fail-closed to REFUSE_RUN: %s", type(exc).__name__)
+        logger.error(
+            "SQLite operational error mapped fail-closed to REFUSE_RUN: %s",
+            type(exc).__name__,
+        )
         return WorkbenchError(
             ReasonCode.REFUSE_RUN,
             f"SQLite database operational error: {exc}",
@@ -392,7 +395,10 @@ class Database:
             if db_existed and has_prior_state:
                 raise WorkbenchError(
                     ReasonCode.REFUSE_RUN,
-                    "Refusing silent re-init on empty SQLite database while outbox/CAS state exists",
+                    (
+                        "Refusing silent re-init on empty SQLite database "
+                        "while outbox/CAS state exists"
+                    ),
                     http_status=503,
                 )
             if not self.schema_sql_path.is_file():
@@ -496,7 +502,9 @@ class Database:
         with self._write_scope(conn) as c:
             c.execute(
                 """
-                INSERT INTO jobs (job_id, stream, queued_at, case_id, method, mode, state, reason_code)
+                INSERT INTO jobs (
+                    job_id, stream, queued_at, case_id, method, mode, state, reason_code
+                )
                 VALUES (?, ?, ?, ?, ?, ?, 'queued', NULL)
                 """,
                 (job_id, stream, ts, case_id, method_s, mode_s),
@@ -858,7 +866,9 @@ class Database:
         with self._write_scope(conn) as c:
             c.execute(
                 """
-                INSERT INTO approvals (approval_sha256, receipt_sha256, parser_sha256, report_sha256)
+                INSERT INTO approvals (
+                    approval_sha256, receipt_sha256, parser_sha256, report_sha256
+                )
                 VALUES (?, ?, ?, ?)
                 """,
                 (approval_sha256, receipt_sha256, parser_sha256, report_sha256),
@@ -887,7 +897,9 @@ class Database:
                 "receipt_sha256": (
                     None if row["receipt_sha256"] is None else str(row["receipt_sha256"])
                 ),
-                "parser_sha256": None if row["parser_sha256"] is None else str(row["parser_sha256"]),
+                "parser_sha256": (
+                    None if row["parser_sha256"] is None else str(row["parser_sha256"])
+                ),
                 "report_sha256": str(row["report_sha256"]),
             }
 
@@ -918,7 +930,9 @@ class Database:
                 "receipt_sha256": (
                     None if row["receipt_sha256"] is None else str(row["receipt_sha256"])
                 ),
-                "parser_sha256": None if row["parser_sha256"] is None else str(row["parser_sha256"]),
+                "parser_sha256": (
+                    None if row["parser_sha256"] is None else str(row["parser_sha256"])
+                ),
                 "report_sha256": str(row["report_sha256"]),
             }
 
@@ -1167,7 +1181,9 @@ class Database:
     ) -> list[str]:
         """Return sorted distinct stream names present in `activations`."""
         with self._read_scope(conn) as c:
-            rows = c.execute("SELECT DISTINCT stream FROM activations ORDER BY stream ASC").fetchall()
+            rows = c.execute(
+                "SELECT DISTINCT stream FROM activations ORDER BY stream ASC"
+            ).fetchall()
             return [str(r["stream"]) for r in rows]
 
     def get_chain_head(
@@ -1193,7 +1209,7 @@ class Database:
         steps: tuple[str, ...] | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> dict[str, Any] | None:
-        """Return the latest committed `RunRecord v1` for `job_id` (optionally filtered by `step`)."""
+        """Return latest committed `RunRecord v1` for `job_id` (optionally filtered by `steps`)."""
         with self._read_scope(conn) as c:
             if steps:
                 row = c.execute(
@@ -1230,7 +1246,7 @@ class Database:
         *,
         conn: sqlite3.Connection | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch only alarm, ack, and backup outbox records ordered by `seq ASC` via `json_extract`."""
+        """Fetch alarm, ack, and backup outbox records ordered by `seq ASC` via `json_extract`."""
         with self._read_scope(conn) as c:
             rows = c.execute(
                 """
@@ -1252,7 +1268,7 @@ class Database:
         *,
         conn: sqlite3.Connection | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch only `deletion_tombstone` outbox records ordered by `seq ASC` via `json_extract`."""
+        """Fetch `deletion_tombstone` outbox records ordered by `seq ASC` via `json_extract`."""
         with self._read_scope(conn) as c:
             rows = c.execute(
                 """

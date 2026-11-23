@@ -864,21 +864,16 @@ def _build_arm_summaries(
     )
 
 
-def run_paired_benchmark(
+def _execute_benchmark_cases(
     *,
     cases_dir: Path,
+    arms: Sequence[str],
     config: WorkbenchConfig,
     es_adapter: ESAdapter,
     llm: LLMAdapter,
     rsigma: RSigmaRunner,
-    output_csv: Path,
-    include_ablations: bool = True,
-    summary_json: Path | None = None,
-    require_min_cases: int = 30,
-    check_set_gain: float | None = None,
-) -> PairedEvalSummary:
-    """Execute paired C4 vs. B1 v1 benchmark (plus optional ablations) via `RepairWorker`."""
-    config.ensure_var_dirs()
+) -> list[dict[str, Any]]:
+    """Run all benchmark cases across `arms` via `RepairWorker` and project CSV rows."""
     schemas = SchemaRegistry(config.specs_dir)
     db = Database(config.db_path, config.schema_sql_path)
     db.init_schema()
@@ -900,10 +895,6 @@ def run_paired_benchmark(
     bundle_sha256 = compute_bundle_sha256(config, schemas)
 
     loaded_cases = _load_benchmark_cases(cases_dir, seed=config.global_seed)
-    arms: list[str] = ["c4", "b1_v1"]
-    if include_ablations:
-        arms.extend(["c4_no_c3", "c4_no_retry"])
-
     arm_workers = _build_arm_workers(
         arms=arms,
         config=config,
@@ -919,7 +910,6 @@ def run_paired_benchmark(
 
     all_rows: list[dict[str, Any]] = []
     run_counter = 0
-
     for _raw_case, bundle in loaded_cases:
         base_body = bundle.base_pipeline_body
         if not isinstance(base_body, dict):
@@ -950,9 +940,20 @@ def run_paired_benchmark(
                     seed=config.global_seed,
                 )
             )
+    return all_rows
 
-    _write_runs_csv(all_rows, output_csv)
 
+def _assemble_paired_eval_summary(
+    *,
+    arms: Sequence[str],
+    all_rows: list[dict[str, Any]],
+    config: WorkbenchConfig,
+    es_adapter: ESAdapter,
+    llm: LLMAdapter,
+    require_min_cases: int,
+    check_set_gain: float | None,
+) -> PairedEvalSummary:
+    """Aggregate paired bootstrap CIs, MDE, ADR-033 verdict, and per-arm Pareto summary."""
     (
         c4_ci,
         b1_ci,
@@ -986,7 +987,6 @@ def run_paired_benchmark(
         require_min_cases=1,
         check_set_gain=check_set_gain,
     )
-
     (
         arm_bootstrap_cis,
         failure_taxonomy,
@@ -1000,14 +1000,10 @@ def run_paired_benchmark(
         b1_ci=b1_ci,
         seed=config.global_seed,
     )
-
     adapter_mode_str = "mock" if (es_adapter.meta.is_mock or llm.meta.is_mock) else "live"
     rsigma_mode_str = (
-        "mock"
-        if any(r.get("rsigma_mode") == "mock" for r in all_rows)
-        else "live"
+        "mock" if any(r.get("rsigma_mode") == "mock" for r in all_rows) else "live"
     )
-
     summary = PairedEvalSummary(
         c4_rate=c4_ci,
         b1_rate=b1_ci,
@@ -1038,15 +1034,55 @@ def run_paired_benchmark(
     logger.info(
         "Paired benchmark complete: cases=%d arms=%s mode=%s verdict=%s (%s) directional=%s",
         paired_case_count,
-        arms,
+        list(arms),
         adapter_mode_str,
         verdict,
         verdict_reason,
         directional_smoke_verdict,
     )
+    return summary
+
+
+def run_paired_benchmark(
+    *,
+    cases_dir: Path,
+    config: WorkbenchConfig,
+    es_adapter: ESAdapter,
+    llm: LLMAdapter,
+    rsigma: RSigmaRunner,
+    output_csv: Path,
+    include_ablations: bool = True,
+    summary_json: Path | None = None,
+    require_min_cases: int = 30,
+    check_set_gain: float | None = None,
+) -> PairedEvalSummary:
+    """Execute paired C4 vs. B1 v1 benchmark (plus optional ablations) via `RepairWorker`."""
+    config.ensure_var_dirs()
+    arms: list[str] = ["c4", "b1_v1"]
+    if include_ablations:
+        arms.extend(["c4_no_c3", "c4_no_retry"])
+
+    all_rows = _execute_benchmark_cases(
+        cases_dir=cases_dir,
+        arms=arms,
+        config=config,
+        es_adapter=es_adapter,
+        llm=llm,
+        rsigma=rsigma,
+    )
+    _write_runs_csv(all_rows, output_csv)
+
+    summary = _assemble_paired_eval_summary(
+        arms=arms,
+        all_rows=all_rows,
+        config=config,
+        es_adapter=es_adapter,
+        llm=llm,
+        require_min_cases=require_min_cases,
+        check_set_gain=check_set_gain,
+    )
     if summary_json is not None:
         write_eval_summary_json(summary, summary_json)
-
     return summary
 
 

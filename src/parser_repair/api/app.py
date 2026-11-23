@@ -705,8 +705,8 @@ def _register_health_routes(app: FastAPI, state: _ApiState) -> None:
         return MetricsResponse(**metrics_dict)
 
 
-def _register_job_routes(app: FastAPI, state: _ApiState) -> None:
-    """Register routes 4-8: scan, job submit/list/detail, and job re-attempt."""
+def _register_scan_and_submit_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 4-5: drift scan and repair job submission."""
 
     @app.post(
         "/v1/scan",
@@ -780,6 +780,10 @@ def _register_job_routes(app: FastAPI, state: _ApiState) -> None:
         )
         response.status_code = 201 if req.run_immediately else 202
         return state.build_job_detail(job)
+
+
+def _register_job_query_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 6-8: job list, single-job detail, and job re-attempt."""
 
     @app.get(
         "/v1/jobs",
@@ -858,8 +862,14 @@ def _register_job_routes(app: FastAPI, state: _ApiState) -> None:
         return state.build_job_detail(updated)
 
 
-def _register_review_release_routes(app: FastAPI, state: _ApiState) -> None:
-    """Register routes 9-15: approve, reject, activate, baseline, restore, revoke, and ack."""
+def _register_job_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 4-8: scan, job submit/list/detail, and job re-attempt."""
+    _register_scan_and_submit_routes(app, state)
+    _register_job_query_routes(app, state)
+
+
+def _register_review_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 9-12: approve, reject, activate, and baseline approval."""
 
     @app.post(
         "/v1/jobs/{job_id}/approve",
@@ -948,6 +958,10 @@ def _register_review_release_routes(app: FastAPI, state: _ApiState) -> None:
             report_sha256=str(approval_doc["report_sha256"]),
             seeded_activation_seq=latest.seq if latest is not None else None,
         )
+
+
+def _register_release_recovery_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 13-15: monotonic restore, approval revoke, and alarm ack."""
 
     @app.post(
         "/v1/restore",
@@ -1038,8 +1052,14 @@ def _register_review_release_routes(app: FastAPI, state: _ApiState) -> None:
         )
 
 
-def _register_ops_routes(app: FastAPI, state: _ApiState) -> None:
-    """Register routes 16-21: oracle, reconcile, backup, delete-expired, report, export."""
+def _register_review_release_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 9-15: approve, reject, activate, baseline, restore, revoke, and ack."""
+    _register_review_routes(app, state)
+    _register_release_recovery_routes(app, state)
+
+
+def _register_ops_maintenance_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 16-19: oracle update, reconcile, backup, and delete-expired."""
 
     @app.post(
         "/v1/oracle",
@@ -1130,6 +1150,10 @@ def _register_ops_routes(app: FastAPI, state: _ApiState) -> None:
             deleted_count=len(doc["deleted_items"]),
         )
 
+
+def _register_ops_artifact_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 20-21: C8 HTML report serving and evidence bundle export."""
+
     @app.get(
         "/v1/jobs/{job_id}/report",
         dependencies=[Depends(state.require_bearer_auth)],
@@ -1185,6 +1209,12 @@ def _register_ops_routes(app: FastAPI, state: _ApiState) -> None:
             manifest_sha256=exp.manifest_sha256,
             file_count=exp.file_count,
         )
+
+
+def _register_ops_routes(app: FastAPI, state: _ApiState) -> None:
+    """Register routes 16-21: oracle, reconcile, backup, delete-expired, report, export."""
+    _register_ops_maintenance_routes(app, state)
+    _register_ops_artifact_routes(app, state)
 
 
 def _build_api_state(

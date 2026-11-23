@@ -20,12 +20,12 @@ import tempfile
 import unicodedata
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
-from parser_repair.core.db import Database
+from parser_repair.core.db import Database, JobRow
 from parser_repair.core.grok_mapping import load_env_sha256
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import FileLock, durable_fsync
@@ -150,6 +150,81 @@ def _format_pretty_pipeline(pipeline: dict[str, Any]) -> list[str]:
     return json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False).splitlines()
 
 
+def _render_mock_banner_html(
+    adapter_is_mock: bool,
+    rsigma_is_mock: bool,
+) -> tuple[str, str, str]:
+    """Render `[MOCKED]` or `[LIVE]` banner HTML along with adapter and RSigma badges."""
+    any_mock = bool(adapter_is_mock or rsigma_is_mock)
+    adapter_badge = "[MOCKED]" if adapter_is_mock else "[LIVE]"
+    rsigma_badge = "[MOCKED]" if rsigma_is_mock else "[LIVE]"
+    if any_mock:
+        banner_html = (
+            '<div class="banner-mock">'
+            "<strong>[MOCKED] TIER 1 SIMULATED ADAPTER ENVIRONMENT</strong> — "
+            f"Adapters: {escape_html_and_bidi(adapter_badge)} | "
+            f"RSigma: {escape_html_and_bidi(rsigma_badge)}. "
+            "Results are NOT from live production Elasticsearch or llama-server."
+            "</div>"
+        )
+    else:
+        banner_html = (
+            '<div class="banner-live">'
+            "<strong>[LIVE] LOCAL HARDWARE EXECUTION</strong> — "
+            "Adapters: [LIVE] | RSigma: [LIVE]."
+            "</div>"
+        )
+    return (banner_html, adapter_badge, rsigma_badge)
+
+
+def _render_gate_rows_html(gate_report: dict[str, Any]) -> str:
+    """Render deterministic G1–G6 table rows with HTML and bidi escaping."""
+    gates = gate_report.get("gates", {})
+    gate_rows_html: list[str] = []
+    for gate_key in ("g1", "g2", "g3", "g4", "g5", "g6"):
+        gobj = gates.get(gate_key, {}) if isinstance(gates, dict) else {}
+        status_str = str(gobj.get("status", "UNKNOWN"))
+        detail_parts: list[str] = []
+        for k, v in sorted(gobj.items()):
+            if k in ("status", "per_event_verdicts"):
+                continue
+            detail_parts.append(f"{k}={json.dumps(v, ensure_ascii=False)}")
+        if gate_key == "g4" and isinstance(gobj.get("per_event_verdicts"), list):
+            detail_parts.append(f"verdicts={len(gobj['per_event_verdicts'])}")
+        detail_str = ", ".join(detail_parts)
+        gate_rows_html.append(
+            "<tr>"
+            f"<td><code>{escape_html_and_bidi(gate_key.upper())}</code></td>"
+            f"<td><strong>{escape_html_and_bidi(status_str)}</strong></td>"
+            f"<td><code>{escape_html_and_bidi(detail_str)}</code></td>"
+            "</tr>"
+        )
+    return "".join(gate_rows_html)
+
+
+def _render_digest_rows_html(receipt: dict[str, Any], receipt_sha256: str) -> str:
+    """Render cryptographic `EvidenceReceipt v1` binding rows for the C8 table."""
+    digest_fields: list[tuple[str, Any]] = [
+        ("receipt_sha256", receipt_sha256),
+        ("base_sha256", receipt.get("base_sha256")),
+        ("candidate_sha256", receipt.get("candidate_sha256")),
+        ("proposal_sha256", receipt.get("proposal_sha256")),
+        ("gate_report_sha256", receipt.get("gate_report_sha256")),
+        ("oracle_sha256", receipt.get("oracle_sha256")),
+        ("environment_sha256", receipt.get("environment_sha256")),
+        ("model_sha256", receipt.get("model_sha256")),
+        ("prompt_sha256", receipt.get("prompt_sha256")),
+        ("bundle_sha256", receipt.get("bundle_sha256")),
+    ]
+    return "\n".join(
+        "<tr>"
+        f"<td><code>{escape_html_and_bidi(label)}</code></td>"
+        f"<td><code>{escape_html_and_bidi('null' if val is None else str(val))}</code></td>"
+        "</tr>"
+        for label, val in digest_fields
+    )
+
+
 def render_c8_report(
     *,
     job_id: str,
@@ -183,74 +258,18 @@ def render_c8_report(
     )
     diff_text = "\n".join(diff_lines) if diff_lines else "(no structural pipeline diff)"
 
-    any_mock = bool(adapter_is_mock or rsigma_is_mock)
-    adapter_badge = "[MOCKED]" if adapter_is_mock else "[LIVE]"
-    rsigma_badge = "[MOCKED]" if rsigma_is_mock else "[LIVE]"
-    banner_html = ""
-    if any_mock:
-        banner_html = (
-            '<div class="banner-mock">'
-            "<strong>[MOCKED] TIER 1 SIMULATED ADAPTER ENVIRONMENT</strong> — "
-            f"Adapters: {escape_html_and_bidi(adapter_badge)} | "
-            f"RSigma: {escape_html_and_bidi(rsigma_badge)}. "
-            "Results are NOT from live production Elasticsearch or llama-server."
-            "</div>"
-        )
-    else:
-        banner_html = (
-            '<div class="banner-live">'
-            "<strong>[LIVE] LOCAL HARDWARE EXECUTION</strong> — "
-            "Adapters: [LIVE] | RSigma: [LIVE]."
-            "</div>"
-        )
-
-    gates = gate_report.get("gates", {})
-    gate_rows_html: list[str] = []
-    for gate_key in ("g1", "g2", "g3", "g4", "g5", "g6"):
-        gobj = gates.get(gate_key, {}) if isinstance(gates, dict) else {}
-        status_str = str(gobj.get("status", "UNKNOWN"))
-        detail_parts: list[str] = []
-        for k, v in sorted(gobj.items()):
-            if k in ("status", "per_event_verdicts"):
-                continue
-            detail_parts.append(f"{k}={json.dumps(v, ensure_ascii=False)}")
-        if gate_key == "g4" and isinstance(gobj.get("per_event_verdicts"), list):
-            detail_parts.append(f"verdicts={len(gobj['per_event_verdicts'])}")
-        detail_str = ", ".join(detail_parts)
-        gate_rows_html.append(
-            "<tr>"
-            f"<td><code>{escape_html_and_bidi(gate_key.upper())}</code></td>"
-            f"<td><strong>{escape_html_and_bidi(status_str)}</strong></td>"
-            f"<td><code>{escape_html_and_bidi(detail_str)}</code></td>"
-            "</tr>"
-        )
-
-    digest_fields: list[tuple[str, Any]] = [
-        ("receipt_sha256", receipt_sha256),
-        ("base_sha256", receipt.get("base_sha256")),
-        ("candidate_sha256", receipt.get("candidate_sha256")),
-        ("proposal_sha256", receipt.get("proposal_sha256")),
-        ("gate_report_sha256", receipt.get("gate_report_sha256")),
-        ("oracle_sha256", receipt.get("oracle_sha256")),
-        ("environment_sha256", receipt.get("environment_sha256")),
-        ("model_sha256", receipt.get("model_sha256")),
-        ("prompt_sha256", receipt.get("prompt_sha256")),
-        ("bundle_sha256", receipt.get("bundle_sha256")),
-    ]
-    digest_rows_html = "\n".join(
-        "<tr>"
-        f"<td><code>{escape_html_and_bidi(label)}</code></td>"
-        f"<td><code>{escape_html_and_bidi('null' if val is None else str(val))}</code></td>"
-        "</tr>"
-        for label, val in digest_fields
+    banner_html, adapter_badge, rsigma_badge = _render_mock_banner_html(
+        adapter_is_mock, rsigma_is_mock
     )
+    gate_rows_str = _render_gate_rows_html(gate_report)
+    digest_rows_html = _render_digest_rows_html(receipt, receipt_sha256)
 
     overall_str = "PASS" if gate_report.get("overall_pass") else "FAIL"
     method_str = str(receipt.get("method", ""))
     attempt_str = str(receipt.get("attempt_no", ""))
     created_str = str(receipt.get("created_at", ""))
-
     csp_escaped = escape_html_and_bidi(CSP_HEADER)
+
     doc_html = (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -292,7 +311,7 @@ def render_c8_report(
         "<h2>Deterministic Gate Report (G1–G6)</h2>\n"
         "<table>\n"
         "<thead><tr><th>Gate</th><th>Status</th><th>Structured Summary</th></tr></thead>\n"
-        f"<tbody>\n{''.join(gate_rows_html)}\n</tbody>\n"
+        f"<tbody>\n{gate_rows_str}\n</tbody>\n"
         "</table>\n"
         "<h2>Unified Canonical Pipeline Diff</h2>\n"
         f"<pre>{escape_html_and_bidi(diff_text)}</pre>\n"
@@ -411,54 +430,64 @@ def _supersede_awaiting_job(
     outbox.flush_pending()
 
 
-def approve_receipt(
+def _supersede_and_raise(
     *,
-    job_id: str,
+    job: JobRow,
+    reason_code: ReasonCode,
+    detail: str,
+    bundle_sha256: str,
+    env_sha256: str,
+    cas_digests: list[str],
+    db: Database,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+    cause: Exception | None = None,
+) -> NoReturn:
+    """Supersede an `awaiting_review` job and raise HTTP 409 `WorkbenchError`."""
+    _supersede_awaiting_job(
+        job_id=job.job_id,
+        method=job.method,
+        mode=job.mode,
+        reason_code=reason_code,
+        bundle_sha256=bundle_sha256,
+        env_sha256=env_sha256,
+        cas_digests=cas_digests,
+        db=db,
+        outbox=outbox,
+        config=config,
+    )
+    err = WorkbenchError(reason_code, detail, http_status=409)
+    if cause is not None:
+        raise err from cause
+    raise err
+
+
+def _verify_and_load_receipt_and_report(
+    *,
+    job: JobRow,
     receipt_sha256: str,
-    approver: str,
     db: Database,
     cas: CASStore,
     outbox: OutboxWriter,
     schemas: SchemaRegistry,
     config: WorkbenchConfig,
-    current_oracle_sha256: str,
     current_env_sha256: str,
     current_bundle_sha256: str,
-    live_base_sha256: str,
 ) -> tuple[dict[str, Any], str]:
-    """Verify receipt & HTML report integrity and record an immutable Approval v1."""
-    job = db.get_job(job_id)
-    if job is None:
-        raise WorkbenchError(
-            ReasonCode.ILLEGAL_TRANSITION,
-            f"Job not found: {job_id}",
-            http_status=404,
-        )
-    if job.state != "awaiting_review":
-        raise WorkbenchError(
-            ReasonCode.ILLEGAL_TRANSITION,
-            f"Job {job_id} cannot be approved from state {job.state!r}",
-            http_status=409,
-        )
-
+    """Validate receipt ledger binding, CAS digest, schema, and C8 HTML report presence."""
+    job_id = job.job_id
     latest = db.get_latest_receipt_for_job(job_id)
     if latest is None:
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
+        _supersede_and_raise(
+            job=job,
             reason_code=ReasonCode.RECEIPT_CHANGED,
+            detail=f"No receipt found for job {job_id}",
             bundle_sha256=current_bundle_sha256,
             env_sha256=current_env_sha256,
             cas_digests=[],
             db=db,
             outbox=outbox,
             config=config,
-        )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_CHANGED,
-            f"No receipt found for job {job_id}",
-            http_status=409,
         )
 
     # Check whether caller submitted a voided earlier receipt while a newer valid one exists.
@@ -494,11 +523,10 @@ def approve_receipt(
         )
 
     if latest["voided_at"] is not None or latest["receipt_sha256"] != receipt_sha256:
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
+        _supersede_and_raise(
+            job=job,
             reason_code=ReasonCode.RECEIPT_CHANGED,
+            detail="Receipt digest mismatch against latest job receipt",
             bundle_sha256=current_bundle_sha256,
             env_sha256=current_env_sha256,
             cas_digests=[latest["receipt_sha256"]],
@@ -506,122 +534,72 @@ def approve_receipt(
             outbox=outbox,
             config=config,
         )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_CHANGED,
-            "Receipt digest mismatch against latest job receipt",
-            http_status=409,
-        )
 
-    # Re-hash CAS receipt object and validate schema.
     try:
         receipt_bytes = cas.get_bytes(receipt_sha256)
     except WorkbenchError as exc:
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
+        _supersede_and_raise(
+            job=job,
             reason_code=ReasonCode.RECEIPT_CHANGED,
+            detail="Receipt CAS artifact missing or hash mismatch",
             bundle_sha256=current_bundle_sha256,
             env_sha256=current_env_sha256,
             cas_digests=[],
             db=db,
             outbox=outbox,
             config=config,
+            cause=exc,
         )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_CHANGED,
-            "Receipt CAS artifact missing or hash mismatch",
-            http_status=409,
-        ) from exc
 
     if sha256_prefixed(receipt_bytes) != receipt_sha256:
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
+        _supersede_and_raise(
+            job=job,
             reason_code=ReasonCode.RECEIPT_CHANGED,
+            detail="Receipt bytes digest mismatch",
             bundle_sha256=current_bundle_sha256,
             env_sha256=current_env_sha256,
             cas_digests=[],
             db=db,
             outbox=outbox,
             config=config,
-        )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_CHANGED,
-            "Receipt bytes digest mismatch",
-            http_status=409,
         )
 
     receipt_doc: dict[str, Any] = json.loads(receipt_bytes.decode("utf-8"))
     schemas.validate("EvidenceReceipt v1", receipt_doc)
 
-    # Check HTML report existence & compute digest.
     report_path = config.reports_dir / f"{job_id}.html"
     if not report_path.is_file():
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
+        _supersede_and_raise(
+            job=job,
             reason_code=ReasonCode.RECEIPT_CHANGED,
+            detail=f"Missing C8 HTML report for job {job_id}",
             bundle_sha256=receipt_doc["bundle_sha256"],
             env_sha256=current_env_sha256,
             cas_digests=[receipt_sha256],
             db=db,
             outbox=outbox,
             config=config,
-        )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_CHANGED,
-            f"Missing C8 HTML report for job {job_id}",
-            http_status=409,
         )
     report_sha256 = sha256_prefixed(report_path.read_bytes())
+    return (receipt_doc, report_sha256)
 
-    # Base pipeline drift check -> receipt_changed.
-    if receipt_doc["base_sha256"] != live_base_sha256:
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
-            reason_code=ReasonCode.RECEIPT_CHANGED,
-            bundle_sha256=receipt_doc["bundle_sha256"],
-            env_sha256=current_env_sha256,
-            cas_digests=[receipt_sha256],
-            db=db,
-            outbox=outbox,
-            config=config,
-        )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_CHANGED,
-            "Live base parser digest differs from receipt base_sha256",
-            http_status=409,
-        )
 
-    # Oracle / environment / bundle staleness check -> receipt_stale.
-    if (
-        receipt_doc["oracle_sha256"] != current_oracle_sha256
-        or receipt_doc["environment_sha256"] != current_env_sha256
-        or receipt_doc["bundle_sha256"] != current_bundle_sha256
-    ):
-        _supersede_awaiting_job(
-            job_id=job_id,
-            method=job.method,
-            mode=job.mode,
-            reason_code=ReasonCode.RECEIPT_STALE,
-            bundle_sha256=receipt_doc["bundle_sha256"],
-            env_sha256=current_env_sha256,
-            cas_digests=[receipt_sha256],
-            db=db,
-            outbox=outbox,
-            config=config,
-        )
-        raise WorkbenchError(
-            ReasonCode.RECEIPT_STALE,
-            "Receipt oracle, environment, or bundle digest is stale",
-            http_status=409,
-        )
-
+def _persist_receipt_approval(
+    *,
+    job: JobRow,
+    receipt_doc: dict[str, Any],
+    receipt_sha256: str,
+    report_sha256: str,
+    approver: str,
+    current_env_sha256: str,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+) -> tuple[dict[str, Any], str]:
+    """Store `Approval v1` in CAS, transition job to `approved`, and flush outbox."""
+    job_id = job.job_id
     approval_doc: dict[str, Any] = {
         "schema": "Approval v1",
         "approval_kind": "receipt",
@@ -669,6 +647,93 @@ def approve_receipt(
         )
     outbox.flush_pending()
     return (approval_doc, approval_sha256)
+
+
+def approve_receipt(
+    *,
+    job_id: str,
+    receipt_sha256: str,
+    approver: str,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+    current_oracle_sha256: str,
+    current_env_sha256: str,
+    current_bundle_sha256: str,
+    live_base_sha256: str,
+) -> tuple[dict[str, Any], str]:
+    """Verify receipt & HTML report integrity and record an immutable Approval v1."""
+    job = db.get_job(job_id)
+    if job is None:
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job not found: {job_id}",
+            http_status=404,
+        )
+    if job.state != "awaiting_review":
+        raise WorkbenchError(
+            ReasonCode.ILLEGAL_TRANSITION,
+            f"Job {job_id} cannot be approved from state {job.state!r}",
+            http_status=409,
+        )
+
+    receipt_doc, report_sha256 = _verify_and_load_receipt_and_report(
+        job=job,
+        receipt_sha256=receipt_sha256,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=config,
+        current_env_sha256=current_env_sha256,
+        current_bundle_sha256=current_bundle_sha256,
+    )
+
+    if receipt_doc["base_sha256"] != live_base_sha256:
+        _supersede_and_raise(
+            job=job,
+            reason_code=ReasonCode.RECEIPT_CHANGED,
+            detail="Live base parser digest differs from receipt base_sha256",
+            bundle_sha256=receipt_doc["bundle_sha256"],
+            env_sha256=current_env_sha256,
+            cas_digests=[receipt_sha256],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+
+    if (
+        receipt_doc["oracle_sha256"] != current_oracle_sha256
+        or receipt_doc["environment_sha256"] != current_env_sha256
+        or receipt_doc["bundle_sha256"] != current_bundle_sha256
+    ):
+        _supersede_and_raise(
+            job=job,
+            reason_code=ReasonCode.RECEIPT_STALE,
+            detail="Receipt oracle, environment, or bundle digest is stale",
+            bundle_sha256=receipt_doc["bundle_sha256"],
+            env_sha256=current_env_sha256,
+            cas_digests=[receipt_sha256],
+            db=db,
+            outbox=outbox,
+            config=config,
+        )
+
+    return _persist_receipt_approval(
+        job=job,
+        receipt_doc=receipt_doc,
+        receipt_sha256=receipt_sha256,
+        report_sha256=report_sha256,
+        approver=approver,
+        current_env_sha256=current_env_sha256,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=config,
+    )
 
 
 def approve_baseline(

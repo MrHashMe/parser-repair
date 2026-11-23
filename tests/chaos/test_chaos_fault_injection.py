@@ -1,4 +1,4 @@
-"""Pytest wrapper exercising all 6 Lecture 9 'Break the System' Chaos drills."""
+"""Pytest wrapper exercising all 8 Lecture 9 'Break the System' Chaos drills (incl. 2 OS hard-kills)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from scripts.chaos_break_test import (
     _drill_4_oob_write_reconcile_restore_ack,
     _drill_5_readback_mismatch_reinstall,
     _drill_6_monotonic_outcome_alarm_rollback,
+    _drill_7_os_hard_kill_sqlite_write_and_lock_recovery,
+    _drill_8_os_hard_kill_cas_publish_orphan_cleanup,
 )
 from scripts.chaos_break_test import main as chaos_main
 
@@ -70,12 +72,38 @@ def test_chaos_6_double_outcome_alarm_monotonic_rollback(project_root: Path) -> 
     assert res.assertions["zero_rows_deleted"] is True
 
 
+def test_chaos_7_os_hard_kill_sqlite_write_and_lock_recovery(project_root: Path) -> None:
+    res = _drill_7_os_hard_kill_sqlite_write_and_lock_recovery(project_root)
+    assert res.passed, f"Chaos #7 failed: error={res.error} assertions={res.assertions}"
+    assert res.assertions["lock_blocked_while_alive"] is True
+    assert res.assertions["child_killed_nonzero"] is True
+    assert res.assertions["lock_auto_released_after_kill"] is True
+    assert res.assertions["sqlite_integrity_check"] == "ok"
+    assert res.assertions["uncommitted_write_rolled_back"] is True
+    assert res.assertions["fresh_worker_job_state"] == "awaiting_review"
+
+
+def test_chaos_8_os_hard_kill_cas_publish_orphan_cleanup(project_root: Path) -> None:
+    res = _drill_8_os_hard_kill_cas_publish_orphan_cleanup(project_root)
+    assert res.passed, f"Chaos #8 failed: error={res.error} assertions={res.assertions}"
+    assert res.assertions["child_killed_nonzero"] is True
+    assert res.assertions["orphan_staging_present_after_kill"] is True
+    assert res.assertions["canonical_absent_before_publish"] is True
+    assert res.assertions["partial_get_blocked_reason"] == "refuse_run"
+    assert res.assertions["verify_all_ok_with_orphan_tmp"] is True
+    assert res.assertions["remaining_orphan_temps"] == 0
+    assert res.assertions["published_digest_matches"] is True
+    assert res.assertions["readback_sha256_exact"] is True
+    assert res.assertions["canonical_object_readonly_0444"] is True
+    assert res.assertions["verify_all_ok_after_publish"] is True
+
+
 def test_chaos_cli_writes_valid_report(tmp_path: Path) -> None:
     out_file = tmp_path / "chaos_report.json"
     rc = chaos_main(["--output", str(out_file)])
     assert rc == 0
     report = json.loads(out_file.read_text(encoding="utf-8"))
     assert report["ok"] is True
-    assert report["passed"] == 6
-    assert report["total"] == 6
-    assert len(report["scenarios"]) == 6
+    assert report["passed"] == 8
+    assert report["total"] == 8
+    assert len(report["scenarios"]) == 8

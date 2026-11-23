@@ -150,7 +150,7 @@ def validate_grok_definitions(
     *,
     max_depth: int = MAX_GROK_DEPTH,
 ) -> str | None:
-    """Return `'grok_definition_cycle'` if custom Grok definitions contain a cycle or exceed depth."""
+    """Return `'grok_definition_cycle'` if custom Grok definitions cycle or exceed depth."""
     visiting: set[str] = set()
     visited: set[str] = set()
 
@@ -511,11 +511,15 @@ def validate_es_mapping_type_reason(
     if es_type == "boolean":
         return None if isinstance(value, bool) else f"expected boolean, got {type(value).__name__}"
     if es_type in ("keyword", "text", "wildcard"):
-        return None if isinstance(value, str) else f"expected {es_type} string, got {type(value).__name__}"
+        if isinstance(value, str):
+            return None
+        return f"expected {es_type} string, got {type(value).__name__}"
     if es_type == "date":
         return _validate_es_date_reason(value)
     if es_type in ("object", "nested", "flattened"):
-        return None if isinstance(value, dict) else f"expected {es_type} object, got {type(value).__name__}"
+        if isinstance(value, dict):
+            return None
+        return f"expected {es_type} object, got {type(value).__name__}"
     return None
 
 
@@ -528,7 +532,7 @@ def check_docs_against_mapping_detailed(
     docs: Sequence[Mapping[str, Any]],
     mapping: Mapping[str, Any] | None,
 ) -> tuple[int, int, list[dict[str, Any]]]:
-    """Validate simulated output docs against `mapping`, returning `(undeclared, wrong_type, errors)`.
+    """Validate simulated docs against `mapping`, returning `(undeclared, wrong_type, errors)`.
 
     Handles ES simulate entries (`{"doc": {"_source": ...}}`), `_source` wrappers,
     and plain ECS documents; enforces `_`-prefixed smuggling checks, strict dynamic
@@ -745,7 +749,7 @@ def infer_dissect_pattern(
     *,
     require_change: bool = True,
 ) -> str | None:
-    """Synthesize a delimiter-updated dissect pattern from visible sample line(s) & expected values."""
+    """Synthesize a delimiter-updated dissect pattern from visible sample lines & expected map."""
     lines: Sequence[str] = [sample_lines] if isinstance(sample_lines, str) else sample_lines
     for line in lines:
         rebuilt = _infer_dissect_from_single_line(old_pattern, str(line), expected_flat)

@@ -559,24 +559,21 @@ def _build_drift_incidents(
     return (incidents, incident_digests, case_ids)
 
 
-def scan_batch(
+def _simulate_batch_on_sandbox(
     *,
     stream: str,
     pipeline_id: str,
     events: list[dict[str, Any]],
-    oracle: dict[str, Any] | None,
     es_read: ESReadClient,
     db: Database,
     cas: CASStore,
     outbox: OutboxWriter,
     schemas: SchemaRegistry,
     config: WorkbenchConfig,
-    base_pipeline_override: dict[str, Any] | None = None,
-    baseline_fill_rates: Mapping[str, float] | None = None,
-) -> ScanResult:
-    """Scan a batch of raw events on `sandbox-es` and emit per-message-type DriftIncidents."""
-    t0 = time.perf_counter()
-
+    base_pipeline_override: dict[str, Any] | None,
+    t0: float,
+) -> tuple[dict[str, Any], list[Any]] | ScanResult:
+    """Fetch pipeline and simulate batch on `sandbox-es`, emitting infra incident on error."""
     if len(events) == 0:
         fallback_sha = _resolve_fallback_base_sha256(
             stream=stream,
@@ -600,7 +597,6 @@ def scan_batch(
     sim_docs: list[dict[str, Any]] = [
         {"_source": {"message": str(ev.get("message", ""))}} for ev in events
     ]
-
     try:
         pipeline_body = (
             base_pipeline_override
@@ -649,12 +645,18 @@ def scan_batch(
             es_read=es_read,
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
+    return (pipeline_body, sim_results)
 
-    cleaned_pipeline = strip_es_pipeline_timestamps(pipeline_body)
-    base_sha256 = sha256_prefixed(canonical_json_bytes(cleaned_pipeline))
-    critical_fields, expected_by_id = _extract_oracle_expectations(oracle)
-    resolved_fill_rates = _resolve_baseline_fill_rates(oracle, baseline_fill_rates)
 
+def _group_simulated_events(
+    *,
+    events: list[dict[str, Any]],
+    sim_results: list[Any],
+    critical_fields: list[str],
+    expected_by_id: dict[str, dict[str, Any]],
+    resolved_fill_rates: dict[str, float],
+) -> dict[str, dict[str, Any]]:
+    """Group simulated events by normalized message ID and score failures."""
     groups: dict[str, dict[str, Any]] = {}
     for ev, sim_entry in zip(events, sim_results, strict=True):
         raw_msg = str(ev.get("message", ""))
@@ -682,6 +684,55 @@ def scan_batch(
         if event_failed and event_id not in grp["_seen_failing"]:
             grp["_seen_failing"].add(event_id)
             grp["failing_event_ids"].append(event_id)
+    return groups
+
+
+def scan_batch(
+    *,
+    stream: str,
+    pipeline_id: str,
+    events: list[dict[str, Any]],
+    oracle: dict[str, Any] | None,
+    es_read: ESReadClient,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    config: WorkbenchConfig,
+    base_pipeline_override: dict[str, Any] | None = None,
+    baseline_fill_rates: Mapping[str, float] | None = None,
+) -> ScanResult:
+    """Scan a batch of raw events on `sandbox-es` and emit per-message-type DriftIncidents."""
+    t0 = time.perf_counter()
+    sim_outcome = _simulate_batch_on_sandbox(
+        stream=stream,
+        pipeline_id=pipeline_id,
+        events=events,
+        es_read=es_read,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=config,
+        base_pipeline_override=base_pipeline_override,
+        t0=t0,
+    )
+    if isinstance(sim_outcome, ScanResult):
+        return sim_outcome
+    pipeline_body, sim_results = sim_outcome
+
+    cleaned_pipeline = strip_es_pipeline_timestamps(pipeline_body)
+    base_sha256 = sha256_prefixed(canonical_json_bytes(cleaned_pipeline))
+    critical_fields, expected_by_id = _extract_oracle_expectations(oracle)
+    resolved_fill_rates = _resolve_baseline_fill_rates(oracle, baseline_fill_rates)
+
+    groups = _group_simulated_events(
+        events=events,
+        sim_results=sim_results,
+        critical_fields=critical_fields,
+        expected_by_id=expected_by_id,
+        resolved_fill_rates=resolved_fill_rates,
+    )
 
     # Batch fill-rate drop rule (PROPOSAL_FIXED.md:358): >= 20 events and >= 5 pp fill drop
     fill_rate_drop_alerts = _apply_fill_rate_drop_alerts(

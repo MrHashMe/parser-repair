@@ -446,64 +446,11 @@ def _api_request(
     return (status, data)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the complete CLI argument parser covering all 21 subcommands."""
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--json",
-        dest="as_json",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Emit machine-readable JSON output on stdout.",
-    )
-    common.add_argument(
-        "--var-dir",
-        dest="var_dir",
-        type=str,
-        default=argparse.SUPPRESS,
-        help="Override runtime var/ directory path.",
-    )
-    common.add_argument(
-        "--http-timeout",
-        dest="http_timeout",
-        type=float,
-        default=argparse.SUPPRESS,
-        help="Loopback API HTTP timeout in seconds (default 30.0 or WORKBENCH_HTTP_TIMEOUT_S).",
-    )
-
-    parser = argparse.ArgumentParser(
-        prog="parser-repair",
-        description="AI-Assisted Security-Log Parser Repair Workbench CLI",
-    )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"parser-repair {PACKAGE_VERSION}",
-    )
-    parser.add_argument(
-        "--json",
-        dest="as_json",
-        action="store_true",
-        default=False,
-        help="Emit machine-readable JSON output on stdout.",
-    )
-    parser.add_argument(
-        "--var-dir",
-        dest="var_dir",
-        type=str,
-        default=None,
-        help="Override runtime var/ directory path.",
-    )
-    parser.add_argument(
-        "--http-timeout",
-        dest="http_timeout",
-        type=float,
-        default=None,
-        help="Loopback API HTTP timeout in seconds (default 30.0 or WORKBENCH_HTTP_TIMEOUT_S).",
-    )
-
-    sub = parser.add_subparsers(dest="command", required=True)
-
+def _add_workflow_subparsers(
+    sub: Any,
+    common: argparse.ArgumentParser,
+) -> None:
+    """Register workflow CLI subcommands: status, scan, submit, jobs, job, re-attempt."""
     p_status = sub.add_parser("status", parents=[common], help="Show system status and alarms.")
     p_status.add_argument("--metrics", action="store_true", help="Include operational metrics.")
 
@@ -562,6 +509,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Execute attempt k+1 immediately instead of queueing.",
     )
 
+
+def _add_review_release_subparsers(
+    sub: Any,
+    common: argparse.ArgumentParser,
+) -> None:
+    """Register review and C9 release CLI subcommands."""
     p_app = sub.add_parser("approve", parents=[common], help="Approve a passing receipt.")
     p_app.add_argument("--job", required=True, dest="job_id")
     p_app.add_argument("--receipt", required=True, dest="receipt_sha256")
@@ -626,6 +579,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional JSON object or JSON file mapping active streams to pipeline IDs.",
     )
 
+
+def _add_ops_runtime_subparsers(
+    sub: Any,
+    common: argparse.ArgumentParser,
+) -> None:
+    """Register maintenance, evidence, worker, recovery, and server CLI subcommands."""
     p_ora = sub.add_parser("oracle", parents=[common], help="Update a case oracle.")
     p_ora.add_argument("--case", required=True, dest="case_id")
     p_ora.add_argument("--file", required=True, dest="oracle_file")
@@ -684,6 +643,67 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8000)
 
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the complete CLI argument parser covering all 21 subcommands."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Emit machine-readable JSON output on stdout.",
+    )
+    common.add_argument(
+        "--var-dir",
+        dest="var_dir",
+        type=str,
+        default=argparse.SUPPRESS,
+        help="Override runtime var/ directory path.",
+    )
+    common.add_argument(
+        "--http-timeout",
+        dest="http_timeout",
+        type=float,
+        default=argparse.SUPPRESS,
+        help="Loopback API HTTP timeout in seconds (default 30.0 or WORKBENCH_HTTP_TIMEOUT_S).",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="parser-repair",
+        description="AI-Assisted Security-Log Parser Repair Workbench CLI",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"parser-repair {PACKAGE_VERSION}",
+    )
+    parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=False,
+        help="Emit machine-readable JSON output on stdout.",
+    )
+    parser.add_argument(
+        "--var-dir",
+        dest="var_dir",
+        type=str,
+        default=None,
+        help="Override runtime var/ directory path.",
+    )
+    parser.add_argument(
+        "--http-timeout",
+        dest="http_timeout",
+        type=float,
+        default=None,
+        help="Loopback API HTTP timeout in seconds (default 30.0 or WORKBENCH_HTTP_TIMEOUT_S).",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+    _add_workflow_subparsers(sub, common)
+    _add_review_release_subparsers(sub, common)
+    _add_ops_runtime_subparsers(sub, common)
     return parser
 
 

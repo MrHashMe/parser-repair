@@ -31,8 +31,11 @@ import json
 import logging
 import math
 import os
+import select
 import ssl
+import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -59,11 +62,14 @@ _STREAM_LINE_MAX_BYTES = _CHAT_TRANSPORT_MAX_BYTES
 _FALSE_STRINGS = frozenset({"0", "false", "no", "off"})
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on", ""})
 _MOCK_INTERNAL_LLM_HOSTS: frozenset[str] = frozenset({"mock-llm"})
+_CANCEL_POLL_SLICE_S = 0.2
+_CANCEL_SOCK_TIMEOUT_S = 1.0
 
 
 def resolve_llm_env_options() -> tuple[str | None, bool]:
-    """Resolve ``(model_name, disable_thinking)`` from ``LLM_MODEL_NAME`` / ``LLM_DISABLE_THINKING``.
+    """Resolve ``(model_name, disable_thinking)`` from LLM environment variables.
 
+    Reads ``LLM_MODEL_NAME`` and ``LLM_DISABLE_THINKING``.
     ``LLM_DISABLE_THINKING`` defaults to True; ``"0"``/``"false"`` (case-insensitive,
     also ``no``/``off``) disable it. Unrecognised values keep the safe default True.
     """
@@ -142,6 +148,32 @@ def _timeout_error(eff_timeout_s: float) -> WorkbenchError:
     )
 
 
+def _memory_ceiling_error() -> WorkbenchError:
+    """Build a fail-closed `MEMORY_CEILING` error for mid-flight HTTP preemption."""
+    return WorkbenchError(
+        ReasonCode.MEMORY_CEILING,
+        "Worker memory ceiling breached during active LLM HTTP call",
+        http_status=503,
+        context={"preempted": True},
+    )
+
+
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    """Raise `MEMORY_CEILING` immediately when cooperative `cancel_event` is set."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise _memory_ceiling_error()
+
+
+def _sock_slice_timeout(
+    remaining: float,
+    cancel_event: threading.Event | None,
+) -> float:
+    """Cap socket blocking timeout to 1.0 s slices when cancellation is active."""
+    if cancel_event is None:
+        return remaining
+    return min(remaining, _CANCEL_SOCK_TIMEOUT_S)
+
+
 def _is_pid_alive(pid: int) -> bool:
     """Cross-platform process liveness probe without spawning subprocesses."""
     if pid <= 0:
@@ -188,6 +220,8 @@ class StreamingProfile:
 
 @dataclass
 class _StreamState:
+    """Mutable accumulator for SSE streaming token timings and reply bytes."""
+
     reply_cap: int
     content_parts: list[bytes] = field(default_factory=list)
     content_bytes: int = 0
@@ -250,7 +284,7 @@ def normalize_gbnf_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class HttpLLMAdapter:
-    """Loopback-only HTTP client for local llama-server (`/health`, `/tokenize`, `/v1/chat/completions`)."""
+    """Loopback HTTP client for local llama-server (`/health`, `/tokenize`, chat completions)."""
 
     def __init__(
         self,
@@ -324,7 +358,7 @@ class HttpLLMAdapter:
         return key
 
     def _new_connection(self, eff_timeout_s: float) -> http.client.HTTPConnection:
-        """Direct loopback connection: http.client never consults proxy env vars or follows redirects."""
+        """Open a direct loopback connection without proxies or redirects."""
         if self._scheme == "https":
             return http.client.HTTPSConnection(
                 self._host,
@@ -339,18 +373,90 @@ class HttpLLMAdapter:
         )
 
     @staticmethod
+    def _resolve_sock(
+        conn: http.client.HTTPConnection,
+        response: http.client.HTTPResponse | None = None,
+    ) -> Any:
+        """Return the underlying active socket from connection or HTTPResponse."""
+        sock = conn.sock
+        if sock is None and response is not None and response.fp is not None:
+            raw_fp = getattr(response.fp, "raw", None)
+            sock = getattr(raw_fp, "_sock", None)
+        return sock
+
+    @classmethod
     def _apply_sock_timeout(
+        cls,
         conn: http.client.HTTPConnection,
         remaining: float,
         response: http.client.HTTPResponse | None = None,
     ) -> None:
         """Apply remaining monotonic deadline timeout to the underlying HTTP socket."""
-        sock = conn.sock
-        if sock is None and response is not None and response.fp is not None:
-            raw_fp = getattr(response.fp, "raw", None)
-            sock = getattr(raw_fp, "_sock", None)
+        sock = cls._resolve_sock(conn, response)
         if sock is not None:
             sock.settimeout(max(0.01, remaining))
+
+    @staticmethod
+    def _has_buffered_response_bytes(
+        sock: Any,
+        response: http.client.HTTPResponse | None,
+    ) -> bool:
+        """Return True when HTTPResponse or TLS layer already holds buffered bytes."""
+        if response is not None and response.fp is not None:
+            peek_fn = getattr(response.fp, "peek", None)
+            if callable(peek_fn):
+                prev_timeout = sock.gettimeout()
+                try:
+                    sock.setblocking(False)
+                    peeked = peek_fn(1)
+                except (BlockingIOError, ssl.SSLWantReadError):
+                    peeked = b""
+                finally:
+                    with suppress(OSError):
+                        sock.settimeout(prev_timeout)
+                if peeked:
+                    return True
+        pending_fn = getattr(sock, "pending", None)
+        return bool(callable(pending_fn) and pending_fn() > 0)
+
+    @classmethod
+    def _wait_readable_or_buffered(
+        cls,
+        conn: http.client.HTTPConnection,
+        response: http.client.HTTPResponse | None,
+        *,
+        deadline: float,
+        eff_timeout_s: float,
+        cancel_event: threading.Event | None,
+    ) -> None:
+        """Wait in bounded slices for socket readiness while checking `cancel_event`."""
+        _raise_if_cancelled(cancel_event)
+        if cancel_event is None:
+            return
+        if response is not None and (
+            response.fp is None or (not response.chunked and response.length == 0)
+        ):
+            return
+        sock = cls._resolve_sock(conn, response)
+        if sock is None or not callable(getattr(sock, "fileno", None)):
+            return
+        try:
+            if sock.fileno() < 0:
+                return
+        except OSError:
+            return
+        while True:
+            _raise_if_cancelled(cancel_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise _timeout_error(eff_timeout_s)
+            if cls._has_buffered_response_bytes(sock, response):
+                return
+            slice_s = min(remaining, _CANCEL_POLL_SLICE_S)
+            readable, _, _ = select.select([sock], [], [], max(0.01, slice_s))
+            if readable:
+                _raise_if_cancelled(cancel_event)
+                return
 
     def _request_bounded(
         self,
@@ -361,8 +467,10 @@ class HttpLLMAdapter:
         timeout_s: float,
         max_read_bytes: int,
         require_auth: bool,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[int, bytes]:
         """Execute a single loopback HTTP request with Slowloris deadline and byte caps."""
+        _raise_if_cancelled(cancel_event)
         eff_timeout_s = _validate_timeout(timeout_s)
 
         headers: dict[str, str] = {"Accept": "application/json"}
@@ -375,35 +483,56 @@ class HttpLLMAdapter:
 
         def _remaining_or_timeout() -> float:
             """Return remaining deadline seconds or raise `C4_TIMEOUT` when expired."""
+            _raise_if_cancelled(cancel_event)
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 raise _timeout_error(eff_timeout_s)
             return remaining
 
-        conn = self._new_connection(eff_timeout_s)
+        conn = self._new_connection(_sock_slice_timeout(eff_timeout_s, cancel_event))
         path = f"{self._base_path}{endpoint}"
+        resp: http.client.HTTPResponse | None = None
         try:
+            _raise_if_cancelled(cancel_event)
             try:
                 conn.connect()
             except (TimeoutError, OSError) as exc:
+                _raise_if_cancelled(cancel_event)
                 raise WorkbenchError(
                     ReasonCode.DEPENDENCY_ERROR,
                     f"LLM HTTP connection error: {exc}",
                     http_status=503,
                 ) from exc
-            self._apply_sock_timeout(conn, _remaining_or_timeout())
+            rem = _remaining_or_timeout()
+            self._apply_sock_timeout(conn, _sock_slice_timeout(rem, cancel_event))
             conn.request(method, path, body=body, headers=headers)
-            self._apply_sock_timeout(conn, _remaining_or_timeout())
+            self._wait_readable_or_buffered(
+                conn,
+                None,
+                deadline=deadline,
+                eff_timeout_s=eff_timeout_s,
+                cancel_event=cancel_event,
+            )
+            rem = _remaining_or_timeout()
+            self._apply_sock_timeout(conn, _sock_slice_timeout(rem, cancel_event))
             resp = conn.getresponse()
             status = resp.status
             chunks: list[bytes] = []
             total_read = 0
             limit = max(1, int(max_read_bytes))
             while True:
+                self._wait_readable_or_buffered(
+                    conn,
+                    resp,
+                    deadline=deadline,
+                    eff_timeout_s=eff_timeout_s,
+                    cancel_event=cancel_event,
+                )
                 rem = _remaining_or_timeout()
-                self._apply_sock_timeout(conn, rem, resp)
+                self._apply_sock_timeout(conn, _sock_slice_timeout(rem, cancel_event), resp)
                 to_read = min(8192, limit + 1 - total_read)
                 chunk = resp.read1(to_read)
+                _raise_if_cancelled(cancel_event)
                 if not chunk:
                     break
                 if time.monotonic() > deadline:
@@ -421,16 +550,30 @@ class HttpLLMAdapter:
         except WorkbenchError:
             raise
         except TimeoutError as exc:
-            logger.warning("LLM HTTP request timed out on %s %s after %.1fs", method, endpoint, eff_timeout_s)
+            _raise_if_cancelled(cancel_event)
+            logger.warning(
+                "LLM HTTP request timed out on %s %s after %.1fs",
+                method,
+                endpoint,
+                eff_timeout_s,
+            )
             raise _timeout_error(eff_timeout_s) from exc
         except (OSError, http.client.HTTPException) as exc:
-            logger.warning("LLM HTTP connection error on %s %s: %s", method, endpoint, type(exc).__name__)
+            _raise_if_cancelled(cancel_event)
+            logger.warning(
+                "LLM HTTP connection error on %s %s: %s",
+                method,
+                endpoint,
+                type(exc).__name__,
+            )
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
                 f"LLM HTTP connection error: {exc}",
                 http_status=503,
             ) from exc
         finally:
+            if resp is not None:
+                resp.close()
             conn.close()
 
     # ------------------------------------------------------------------
@@ -456,7 +599,10 @@ class HttpLLMAdapter:
             return False
         unexpected_200 = status == 200 and b"unexpected endpoint" in raw_health.lower()
         if status in (404, 405) or unexpected_200:
-            logger.debug("LLM /health unavailable (HTTP %d); falling back to GET /v1/models", status)
+            logger.debug(
+                "LLM /health unavailable (HTTP %d); falling back to GET /v1/models",
+                status,
+            )
             try:
                 self.list_models(timeout_s=3.0)
             except WorkbenchError:
@@ -535,12 +681,15 @@ class HttpLLMAdapter:
         try:
             self._hf_tokenizer = tokenizers.Tokenizer.from_file(str(path))
         except Exception as exc:  # tokenizers raises plain Exception subclasses from Rust
-            logger.debug("Failed to load tokenizer.json (%s); using byte estimator", type(exc).__name__)
+            logger.debug(
+                "Failed to load tokenizer.json (%s); using byte estimator",
+                type(exc).__name__,
+            )
             self._hf_tokenizer = None
         return self._hf_tokenizer
 
     def _tokenize_fallback(self, text: str) -> int:
-        """Local token count when the server lacks /tokenize: HF tokenizer, else bytes/3 estimate."""
+        """Estimate token count locally when server lacks /tokenize."""
         tokenizer = self._load_hf_tokenizer()
         if tokenizer is not None:
             try:
@@ -548,12 +697,15 @@ class HttpLLMAdapter:
                 self.last_tokenize_source = "hf_tokenizers"
                 return len(ids)
             except Exception as exc:  # defensive: fall through to the byte estimator
-                logger.debug("HF tokenizer encode failed (%s); using byte estimator", type(exc).__name__)
+                logger.debug(
+                    "HF tokenizer encode failed (%s); using byte estimator",
+                    type(exc).__name__,
+                )
         self.last_tokenize_source = "byte_estimator"
         return max(1, (len(text.encode("utf-8")) + 2) // 3)
 
     def tokenize(self, text: str) -> int:
-        """Invoke loopback POST /tokenize before charging a C4 attempt (local fallback on 404/405)."""
+        """Invoke loopback POST /tokenize before C4 attempt (local fallback on 404/405)."""
         if self._tokenize_unsupported:
             return self._tokenize_fallback(text)
         payload = json.dumps({"content": text}, ensure_ascii=False).encode("utf-8")
@@ -604,7 +756,9 @@ class HttpLLMAdapter:
             ).lower()
             if "unexpected endpoint" in err_msg or "not found" in err_msg:
                 self._tokenize_unsupported = True
-                logger.debug("LLM server lacks /tokenize (HTTP 200 error); using local token estimate")
+                logger.debug(
+                    "LLM server lacks /tokenize (HTTP 200 error); using local token estimate"
+                )
                 return self._tokenize_fallback(text)
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
@@ -617,7 +771,7 @@ class HttpLLMAdapter:
     # ------------------------------------------------------------------
 
     def _prepare_payload(self, payload: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
-        """Deep-copy payload, apply model/thinking/GBNF overrides; return (payload, injected_keys)."""
+        """Deep-copy payload and apply model/thinking/GBNF overrides."""
         prepared: dict[str, Any] = copy.deepcopy(payload)
         if self.model_name:
             prepared["model"] = self.model_name
@@ -659,9 +813,15 @@ class HttpLLMAdapter:
     # ------------------------------------------------------------------
 
     def _post_chat(
-        self, payload: dict[str, Any], *, timeout_s: float, transport_cap: int
+        self,
+        payload: dict[str, Any],
+        *,
+        timeout_s: float,
+        transport_cap: int,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[int, bytes, float]:
         """POST a chat completion payload and return `(status, raw_body, elapsed_ms)`."""
+        _raise_if_cancelled(cancel_event)
         body = self._encode_body(payload)
         t0 = time.perf_counter()
         status, raw = self._request_bounded(
@@ -671,8 +831,52 @@ class HttpLLMAdapter:
             timeout_s=timeout_s,
             max_read_bytes=transport_cap,
             require_auth=True,
+            cancel_event=cancel_event,
         )
         return status, raw, (time.perf_counter() - t0) * 1000.0
+
+    @staticmethod
+    def _build_completion_result(
+        data: dict[str, Any],
+        raw_reply_bytes: bytes,
+        finish_reason: str,
+        elapsed_ms: float,
+    ) -> LLMCompletionResult:
+        """Assemble `LLMCompletionResult` with coerced usage counts and Inference-Lens timings."""
+        raw_usage = data.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        prompt_tokens = _safe_nonneg_int(usage.get("prompt_tokens"), 0)
+        completion_tokens = _safe_nonneg_int(usage.get("completion_tokens"), 0)
+        total_tokens = _safe_nonneg_int(
+            usage.get("total_tokens"),
+            prompt_tokens + completion_tokens,
+        )
+
+        raw_timings = data.get("timings")
+        timings: dict[str, Any] = raw_timings if isinstance(raw_timings, dict) else {}
+        prefill_ms = _safe_nonneg_float(timings.get("prompt_ms"), elapsed_ms * 0.4)
+        decode_ms = _safe_nonneg_float(
+            timings.get("predicted_ms"),
+            max(0.0, elapsed_ms - prefill_ms),
+        )
+        parsed_tps = _safe_nonneg_float(timings.get("predicted_per_second"), -1.0)
+        if parsed_tps > 0.0:
+            tok_s = parsed_tps
+        elif decode_ms > 0.0 and completion_tokens > 0:
+            tok_s = completion_tokens / (decode_ms / 1000.0)
+        else:
+            tok_s = 0.0
+
+        return LLMCompletionResult(
+            raw_bytes=raw_reply_bytes,
+            prefill_ms=prefill_ms,
+            decode_ms=decode_ms,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            finish_reason=finish_reason,
+            tokens_per_second=tok_s,
+        )
 
     def chat_completions(
         self,
@@ -680,19 +884,28 @@ class HttpLLMAdapter:
         *,
         timeout_s: float,
         max_read_bytes: int = 65536,
+        cancel_event: threading.Event | None = None,
     ) -> LLMCompletionResult:
         """Invoke POST /v1/chat/completions with bounded HTTP read and timing capture."""
+        _raise_if_cancelled(cancel_event)
         reply_cap = max(1, int(max_read_bytes))
         transport_cap = max(_CHAT_TRANSPORT_MAX_BYTES, reply_cap + 65536)
         prepared, injected = self._prepare_payload(request_payload)
         status, raw, elapsed_ms = self._post_chat(
-            prepared, timeout_s=timeout_s, transport_cap=transport_cap
+            prepared,
+            timeout_s=timeout_s,
+            transport_cap=transport_cap,
+            cancel_event=cancel_event,
         )
         if status == 400 and injected:
+            _raise_if_cancelled(cancel_event)
             self._note_extra_body_rejected(injected)
             stripped = {k: v for k, v in prepared.items() if k not in injected}
             status, raw, elapsed_ms = self._post_chat(
-                stripped, timeout_s=timeout_s, transport_cap=transport_cap
+                stripped,
+                timeout_s=timeout_s,
+                transport_cap=transport_cap,
+                cancel_event=cancel_event,
             )
 
         if status in (401, 403):
@@ -764,36 +977,7 @@ class HttpLLMAdapter:
                 context={"max_read_bytes": reply_cap, "bytes_read": len(raw_reply_bytes)},
             )
         finish_reason = str(choice0.get("finish_reason") or "stop")
-
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        prompt_tokens = _safe_nonneg_int(usage.get("prompt_tokens"), 0)
-        completion_tokens = _safe_nonneg_int(usage.get("completion_tokens"), 0)
-        total_tokens = _safe_nonneg_int(usage.get("total_tokens"), prompt_tokens + completion_tokens)
-
-        timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
-        prefill_ms = _safe_nonneg_float(timings.get("prompt_ms"), elapsed_ms * 0.4)
-        decode_ms = _safe_nonneg_float(
-            timings.get("predicted_ms"),
-            max(0.0, elapsed_ms - prefill_ms),
-        )
-        parsed_tps = _safe_nonneg_float(timings.get("predicted_per_second"), -1.0)
-        if parsed_tps > 0.0:
-            tok_s = parsed_tps
-        elif decode_ms > 0.0 and completion_tokens > 0:
-            tok_s = completion_tokens / (decode_ms / 1000.0)
-        else:
-            tok_s = 0.0
-
-        return LLMCompletionResult(
-            raw_bytes=raw_reply_bytes,
-            prefill_ms=prefill_ms,
-            decode_ms=decode_ms,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-            finish_reason=finish_reason,
-            tokens_per_second=tok_s,
-        )
+        return self._build_completion_result(data, raw_reply_bytes, finish_reason, elapsed_ms)
 
     # ------------------------------------------------------------------
     # Streaming (SSE) latency profiling
@@ -867,6 +1051,64 @@ class HttpLLMAdapter:
         if isinstance(finish, str) and finish:
             state.finish_reason = finish
 
+    def _consume_sse_response(
+        self,
+        conn: http.client.HTTPConnection,
+        resp: http.client.HTTPResponse,
+        state: _StreamState,
+        *,
+        deadline: float,
+        eff_timeout_s: float,
+        transport_cap: int,
+        cancel_event: threading.Event | None,
+    ) -> None:
+        """Read bounded SSE chunks from `resp`, updating `state` under deadline and cancel caps."""
+        buf = bytearray()
+        total_read = 0
+        while not state.done:
+            self._wait_readable_or_buffered(
+                conn,
+                resp,
+                deadline=deadline,
+                eff_timeout_s=eff_timeout_s,
+                cancel_event=cancel_event,
+            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise _timeout_error(eff_timeout_s)
+            self._apply_sock_timeout(conn, _sock_slice_timeout(remaining, cancel_event), resp)
+            chunk = resp.read1(8192)
+            _raise_if_cancelled(cancel_event)
+            if not chunk:
+                break
+            if time.monotonic() > deadline:
+                raise _timeout_error(eff_timeout_s)
+            total_read += len(chunk)
+            if total_read > transport_cap:
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    f"LLM HTTP stream exceeded {transport_cap} byte transport cap",
+                    http_status=422,
+                    context={"max_read_bytes": transport_cap, "bytes_read": total_read},
+                )
+            buf.extend(chunk)
+            while not state.done:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                line = bytes(buf[:nl])
+                del buf[: nl + 1]
+                self._handle_sse_line(line, state)
+            if len(buf) > _STREAM_LINE_MAX_BYTES:
+                raise WorkbenchError(
+                    ReasonCode.OVERSIZE,
+                    f"LLM SSE line exceeded {_STREAM_LINE_MAX_BYTES} byte cap",
+                    http_status=422,
+                    context={"max_read_bytes": _STREAM_LINE_MAX_BYTES, "bytes_read": len(buf)},
+                )
+        if not state.done and buf.strip():
+            self._handle_sse_line(bytes(buf), state)
+
     def _stream_chat_once(
         self,
         payload: dict[str, Any],
@@ -874,8 +1116,10 @@ class HttpLLMAdapter:
         timeout_s: float,
         reply_cap: int,
         transport_cap: int,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[int, StreamingProfile | None]:
-        """POST one streaming completion; returns ``(status, profile)`` (profile None if non-200)."""
+        """POST one streaming completion and return ``(status, profile)``."""
+        _raise_if_cancelled(cancel_event)
         eff_timeout_s = _validate_timeout(timeout_s)
         body = self._encode_body(payload)
         headers: dict[str, str] = {
@@ -887,74 +1131,72 @@ class HttpLLMAdapter:
 
         def _remaining_or_timeout() -> float:
             """Return remaining stream deadline seconds or raise `C4_TIMEOUT` when expired."""
+            _raise_if_cancelled(cancel_event)
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 raise _timeout_error(eff_timeout_s)
             return remaining
 
-        conn = self._new_connection(eff_timeout_s)
+        conn = self._new_connection(_sock_slice_timeout(eff_timeout_s, cancel_event))
         path = f"{self._base_path}/v1/chat/completions"
         state = _StreamState(reply_cap=reply_cap)
+        resp: http.client.HTTPResponse | None = None
         try:
+            _raise_if_cancelled(cancel_event)
             try:
                 conn.connect()
             except (TimeoutError, OSError) as exc:
+                _raise_if_cancelled(cancel_event)
                 raise WorkbenchError(
                     ReasonCode.DEPENDENCY_ERROR,
                     f"LLM HTTP connection error: {exc}",
                     http_status=503,
                 ) from exc
-            self._apply_sock_timeout(conn, _remaining_or_timeout())
+            self._apply_sock_timeout(
+                conn,
+                _sock_slice_timeout(_remaining_or_timeout(), cancel_event),
+            )
             t_send = time.perf_counter()
             conn.request("POST", path, body=body, headers=headers)
-            self._apply_sock_timeout(conn, _remaining_or_timeout())
+            self._wait_readable_or_buffered(
+                conn,
+                None,
+                deadline=deadline,
+                eff_timeout_s=eff_timeout_s,
+                cancel_event=cancel_event,
+            )
+            self._apply_sock_timeout(
+                conn,
+                _sock_slice_timeout(_remaining_or_timeout(), cancel_event),
+            )
             resp = conn.getresponse()
             if resp.status != 200:
-                self._apply_sock_timeout(conn, _remaining_or_timeout(), resp)
+                self._apply_sock_timeout(
+                    conn,
+                    _sock_slice_timeout(_remaining_or_timeout(), cancel_event),
+                    resp,
+                )
                 resp.read1(_ERROR_BODY_MAX_BYTES)  # bounded drain; never surfaced
                 return resp.status, None
 
-            buf = bytearray()
-            total_read = 0
-            while not state.done:
-                self._apply_sock_timeout(conn, _remaining_or_timeout(), resp)
-                chunk = resp.read1(8192)
-                if not chunk:
-                    break
-                if time.monotonic() > deadline:
-                    raise _timeout_error(eff_timeout_s)
-                total_read += len(chunk)
-                if total_read > transport_cap:
-                    raise WorkbenchError(
-                        ReasonCode.OVERSIZE,
-                        f"LLM HTTP stream exceeded {transport_cap} byte transport cap",
-                        http_status=422,
-                        context={"max_read_bytes": transport_cap, "bytes_read": total_read},
-                    )
-                buf.extend(chunk)
-                while not state.done:
-                    nl = buf.find(b"\n")
-                    if nl < 0:
-                        break
-                    line = bytes(buf[:nl])
-                    del buf[: nl + 1]
-                    self._handle_sse_line(line, state)
-                if len(buf) > _STREAM_LINE_MAX_BYTES:
-                    raise WorkbenchError(
-                        ReasonCode.OVERSIZE,
-                        f"LLM SSE line exceeded {_STREAM_LINE_MAX_BYTES} byte cap",
-                        http_status=422,
-                        context={"max_read_bytes": _STREAM_LINE_MAX_BYTES, "bytes_read": len(buf)},
-                    )
-            if not state.done and buf.strip():
-                self._handle_sse_line(bytes(buf), state)
+            self._consume_sse_response(
+                conn,
+                resp,
+                state,
+                deadline=deadline,
+                eff_timeout_s=eff_timeout_s,
+                transport_cap=transport_cap,
+                cancel_event=cancel_event,
+            )
             t_end = time.perf_counter()
         except WorkbenchError:
             raise
         except TimeoutError as exc:
+            _raise_if_cancelled(cancel_event)
             logger.warning("LLM streaming request timed out after %.1fs", eff_timeout_s)
             raise _timeout_error(eff_timeout_s) from exc
         except (OSError, http.client.HTTPException) as exc:
+            _raise_if_cancelled(cancel_event)
             logger.warning("LLM streaming connection error: %s", type(exc).__name__)
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,
@@ -962,6 +1204,8 @@ class HttpLLMAdapter:
                 http_status=503,
             ) from exc
         finally:
+            if resp is not None:
+                resp.close()
             conn.close()
 
         return 200, self._build_profile(state, t_send=t_send, t_end=t_end)
@@ -978,7 +1222,9 @@ class HttpLLMAdapter:
             state.usage_completion_tokens if state.usage_completion_tokens >= 0 else len(times)
         )
         span_s = (times[-1] - times[0]) if len(times) > 1 else 0.0
-        decode_tok_s = (completion_tokens - 1) / span_s if completion_tokens > 1 and span_s > 0 else 0.0
+        decode_tok_s = (
+            (completion_tokens - 1) / span_s if completion_tokens > 1 and span_s > 0 else 0.0
+        )
         finish_reason = state.finish_reason or ("stop" if state.done else "incomplete")
         return StreamingProfile(
             ttft_ms=ttft_ms,
@@ -1000,6 +1246,7 @@ class HttpLLMAdapter:
         *,
         timeout_s: float,
         max_read_bytes: int = 65536,
+        cancel_event: threading.Event | None = None,
     ) -> StreamingProfile:
         """Stream one completion over SSE and measure TTFT / ITL / decode rate.
 
@@ -1008,19 +1255,29 @@ class HttpLLMAdapter:
         ``max_read_bytes`` (OVERSIZE); the SSE transport is capped at
         ``max(128 KiB, 64 * max_read_bytes)`` bytes and 128 KiB per SSE line.
         """
+        _raise_if_cancelled(cancel_event)
         reply_cap = max(1, int(max_read_bytes))
         transport_cap = max(_CHAT_TRANSPORT_MAX_BYTES, reply_cap * _STREAM_TRANSPORT_MULTIPLIER)
         prepared, injected = self._prepare_payload(request_payload)
         prepared["stream"] = True
         prepared["stream_options"] = {"include_usage": True}
         status, profile = self._stream_chat_once(
-            prepared, timeout_s=timeout_s, reply_cap=reply_cap, transport_cap=transport_cap
+            prepared,
+            timeout_s=timeout_s,
+            reply_cap=reply_cap,
+            transport_cap=transport_cap,
+            cancel_event=cancel_event,
         )
         if status == 400 and injected:
+            _raise_if_cancelled(cancel_event)
             self._note_extra_body_rejected(injected)
             stripped = {k: v for k, v in prepared.items() if k not in injected}
             status, profile = self._stream_chat_once(
-                stripped, timeout_s=timeout_s, reply_cap=reply_cap, transport_cap=transport_cap
+                stripped,
+                timeout_s=timeout_s,
+                reply_cap=reply_cap,
+                transport_cap=transport_cap,
+                cancel_event=cancel_event,
             )
         if status in (401, 403):
             logger.warning("LLM streaming auth failure (HTTP %d)", status)

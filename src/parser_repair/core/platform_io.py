@@ -38,18 +38,24 @@ if sys.platform == "win32":
     _LOCKFILE_EXCLUSIVE_LOCK: int = 0x00000002
 
     class _OverlappedOffset(ctypes.Structure):
+        """Win32 OVERLAPPED 64-bit byte offset structure."""
+
         _fields_ = [
             ("Offset", wintypes.DWORD),
             ("OffsetHigh", wintypes.DWORD),
         ]
 
     class _OverlappedUnion(ctypes.Union):
+        """Win32 OVERLAPPED union of offset pair and pointer."""
+
         _fields_ = [
             ("DUMMYSTRUCTNAME", _OverlappedOffset),
             ("Pointer", ctypes.c_void_p),
         ]
 
     class _Overlapped(ctypes.Structure):
+        """Win32 OVERLAPPED structure for kernel32 LockFileEx."""
+
         _anonymous_ = ("DUMMYUNIONNAME",)
         _fields_ = [
             ("Internal", ctypes.c_size_t),
@@ -286,8 +292,9 @@ def resolve_contained_dir(
         )
 
     if allowed_root is None:
-        # Direct local call (e.g. CLI/tests): allow absolute paths, still block ADS `:` outside drive.
-        tail_after_drive = raw[2:] if (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":") else raw
+        # Direct local call (CLI/tests): allow absolute paths, block ADS `:` outside drive.
+        has_drive = len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":"
+        tail_after_drive = raw[2:] if has_drive else raw
         if ":" in tail_after_drive:
             raise WorkbenchError(
                 ReasonCode.SCHEMA_VIOLATION,
@@ -296,14 +303,18 @@ def resolve_contained_dir(
             )
         return Path(raw)
 
-    # Strict containment mode: client path MUST be a clean relative subdirectory inside allowed_root.
+    # Strict containment mode: client path MUST be a relative subdirectory inside allowed_root.
     if ":" in raw or raw.startswith(("/", "\\")):
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
             f"{label} must be a relative subdirectory inside allowed root",
             http_status=422,
         )
-    if PurePosixPath(raw).is_absolute() or PureWindowsPath(raw).is_absolute() or Path(raw).is_absolute():
+    if (
+        PurePosixPath(raw).is_absolute()
+        or PureWindowsPath(raw).is_absolute()
+        or Path(raw).is_absolute()
+    ):
         raise WorkbenchError(
             ReasonCode.SCHEMA_VIOLATION,
             f"{label} must not be an absolute path",
@@ -397,6 +408,8 @@ class MemorySample:
 
 
 class _MemoryStatusEx(ctypes.Structure):
+    """Win32 MEMORYSTATUSEX structure for GlobalMemoryStatusEx."""
+
     _fields_ = [
         ("dwLength", ctypes.c_uint32),
         ("dwMemoryLoad", ctypes.c_uint32),
@@ -411,6 +424,8 @@ class _MemoryStatusEx(ctypes.Structure):
 
 
 class _ProcessMemoryCounters(ctypes.Structure):
+    """Win32 PROCESS_MEMORY_COUNTERS structure for GetProcessMemoryInfo."""
+
     _fields_ = [
         ("cb", ctypes.c_uint32),
         ("PageFaultCount", ctypes.c_uint32),

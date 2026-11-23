@@ -427,10 +427,14 @@ def test_mutate_check_does_not_edit_src_in_place_and_kills_db_mutants(project_ro
     mutated = apply_single_mutation("def f(x):\n    if x == 1:\n        return True\n    return False\n", "cmp:0")
     assert "x != 1" in mutated
 
-    # Verify default curated mutant suite covers all 34 functional modules with >= 80 mutants
+    # Verify default curated mutant suite covers all 34 functional modules with 100 mutants (>= 2/module)
     curated = select_curated_mutants(project_root)
-    assert len(curated) == 85
-    assert len({m.rel_module for m in curated}) == 34
+    assert len(curated) == 100
+    per_mod_counts: dict[str, int] = {}
+    for m in curated:
+        per_mod_counts[m.rel_module] = per_mod_counts.get(m.rel_module, 0) + 1
+    assert len(per_mod_counts) == 34
+    assert min(per_mod_counts.values()) >= 2, f"Single-mutant module(s): {per_mod_counts}"
 
     # Run a tiny fast slice (3 mutants on db.py) to prove subprocess isolation & killing work
     report = run_mutation_check(
@@ -1224,7 +1228,8 @@ def test_dockerfile_compose_ci_and_tasks_runtime_contracts(
     assert "README.md" in dkr_code
     assert re.search(r"wheel==[0-9]+\.[0-9]+\.[0-9]+", dkr_code)
     assert re.search(r"setuptools==[0-9]+\.[0-9]+\.[0-9]+", dkr_code)
-    assert "-r requirements-api.lock" in dkr_code
+    assert "requirements-transitive.lock" in dkr_code
+    assert "-r requirements-api.lock -c requirements-transitive.lock" in dkr_code
     assert "pip uninstall -y setuptools wheel pip" in dkr_code
     assert (
         dkr_code.index("wheel==")
@@ -1626,3 +1631,24 @@ def test_validate_iac_handles_use_http_mock_llm_in_compose(
     ok_bad, errs_bad, _ = audit_compose(p_bad)
     assert ok_bad is False
     assert any("WORKBENCH_USE_HTTP_MOCK_LLM" in e for e in errs_bad)
+
+
+def test_dockerfile_transitive_constraints_and_8_drill_chaos_suite(project_root: Path) -> None:
+    """Confirm Dockerfile pins -c requirements-transitive.lock and chaos suite passes all 8 drills."""
+    from scripts.chaos_break_test import run_all_chaos_drills
+
+    dkr = (project_root / "Dockerfile").read_text(encoding="utf-8")
+    dkr_code = "\n".join(ln for ln in dkr.splitlines() if not ln.lstrip().startswith("#"))
+    assert "COPY pyproject.toml requirements-api.lock requirements-transitive.lock README.md ./" in dkr_code
+    assert "-r requirements-api.lock -c requirements-transitive.lock" in dkr_code
+    ok_dkr, errs_dkr, _ = audit_dockerfile(project_root / "Dockerfile")
+    assert ok_dkr is True, f"Dockerfile audit failed: {errs_dkr}"
+
+    report = run_all_chaos_drills(project_root)
+    assert report["ok"] is True, f"Chaos suite failed: {report}"
+    assert report["passed"] == 8
+    assert report["total"] == 8
+    names = [str(sc["name"]) for sc in report["scenarios"]]
+    assert len(names) == 8
+    assert "os_hard_kill_sqlite_write_lock_recovery" in names
+    assert "os_hard_kill_cas_publish_orphan_cleanup" in names

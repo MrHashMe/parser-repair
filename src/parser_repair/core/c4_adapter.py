@@ -15,8 +15,10 @@ Enforces:
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -219,6 +221,28 @@ def build_c4_request(
     return (req, request_digest)
 
 
+def _llm_accepts_cancel_event(llm: LLMAdapter) -> bool:
+    """Return True when `llm.chat_completions` accepts a `cancel_event` keyword arg."""
+    try:
+        sig = inspect.signature(llm.chat_completions)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if "cancel_event" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    """Abort with `MEMORY_CEILING` when cooperative cancellation is already latched."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise WorkbenchError(
+            ReasonCode.MEMORY_CEILING,
+            "Worker memory ceiling breached before C4 LLM call",
+            http_status=503,
+        )
+
+
 def invoke_c4(
     *,
     repair_case: dict[str, Any],
@@ -228,8 +252,10 @@ def invoke_c4(
     schemas: SchemaRegistry,
     config: WorkbenchConfig,
     model_profile: dict[str, Any],
+    cancel_event: threading.Event | None = None,
 ) -> C4CallOutcome:
     """Invoke local LLM (I2) with schema-validated `C4Request v1` and return raw reply bytes."""
+    _raise_if_cancelled(cancel_event)
     if not llm.verify_pid_liveness():
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
@@ -250,13 +276,22 @@ def invoke_c4(
         schemas=schemas,
         seed=config.global_seed,
     )
+    _raise_if_cancelled(cancel_event)
 
     try:
-        completion = llm.chat_completions(
-            req,
-            timeout_s=config.c4_timeout_s,
-            max_read_bytes=_MAX_HTTP_READ_BYTES,
-        )
+        if cancel_event is not None and _llm_accepts_cancel_event(llm):
+            completion = llm.chat_completions(
+                req,
+                timeout_s=config.c4_timeout_s,
+                max_read_bytes=_MAX_HTTP_READ_BYTES,
+                cancel_event=cancel_event,
+            )
+        else:
+            completion = llm.chat_completions(
+                req,
+                timeout_s=config.c4_timeout_s,
+                max_read_bytes=_MAX_HTTP_READ_BYTES,
+            )
     except WorkbenchError as exc:
         if exc.reason_code == ReasonCode.OVERSIZE:
             raise WorkbenchError(
@@ -315,6 +350,7 @@ def invoke_and_lint_c4(
     cas: CASStore,
     config: WorkbenchConfig,
     model_profile: dict[str, Any],
+    cancel_event: threading.Event | None = None,
 ) -> tuple[C4CallOutcome, C5LintResult]:
     """Invoke C4 and hand exact untouched `raw_bytes` straight to `c5_linter.lint_raw_reply()`."""
     outcome = invoke_c4(
@@ -325,6 +361,7 @@ def invoke_and_lint_c4(
         schemas=schemas,
         config=config,
         model_profile=model_profile,
+        cancel_event=cancel_event,
     )
     lint_result = lint_raw_reply(
         outcome.raw_bytes,

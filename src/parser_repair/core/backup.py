@@ -111,6 +111,97 @@ def _cleanup_staging_dir(staging_dir: Path) -> None:
     shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+def _allocate_snapshot_paths(base_dir: Path) -> tuple[Path, Path]:
+    """Compute collision-free `(snap_dir, staging_dir)` paths inside `activation.lock`."""
+    utc_stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%fZ")
+    snap_dir = base_dir / f"snapshot_{utc_stamp}"
+    staging_dir = base_dir / f".tmp_snapshot_{utc_stamp}"
+    suffix = 1
+    while snap_dir.exists() or staging_dir.exists():
+        utc_stamp = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%S_%fZ')}_{suffix}"
+        snap_dir = base_dir / f"snapshot_{utc_stamp}"
+        staging_dir = base_dir / f".tmp_snapshot_{utc_stamp}"
+        suffix += 1
+    return (snap_dir, staging_dir)
+
+
+def _stage_sqlite_and_records(
+    staging_dir: Path,
+    *,
+    db: Database,
+    config: WorkbenchConfig,
+) -> None:
+    """Back up SQLite online and clip the ledger file to `snap_seq` under `outbox.lock`."""
+    with FileLock(config.outbox_lock_path, blocking=True):
+        dst_sqlite = staging_dir / "jobs.sqlite"
+        dst_db = Database(dst_sqlite, config.schema_sql_path)
+        with db.read_conn() as src_conn:
+            dst_conn = dst_db.connect()
+            try:
+                src_conn.backup(dst_conn)
+                dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                snap_seq, _ = dst_db.get_chain_head(conn=dst_conn)
+            finally:
+                dst_conn.close()
+
+        for sidecar_suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{dst_sqlite}{sidecar_suffix}")
+            if sidecar.exists() and sidecar.stat().st_size == 0:
+                sidecar.unlink(missing_ok=True)
+
+        if config.records_path.is_file():
+            raw_lines = config.records_path.read_bytes().splitlines()
+            clipped = raw_lines[:snap_seq]
+            dst_records = staging_dir / "records" / config.records_path.name
+            dst_records.parent.mkdir(parents=True, exist_ok=True)
+            payload = (b"\n".join(clipped) + b"\n") if clipped else b""
+            dst_records.write_bytes(payload)
+
+
+def _stage_artifacts_and_manifest(
+    staging_dir: Path,
+    *,
+    config: WorkbenchConfig,
+) -> tuple[str, int]:
+    """Copy CAS, cases, and lockfiles, write verified `MANIFEST.sha256`, and return digest/count."""
+    _copy_tree_files(config.cas_dir, staging_dir / "cas")
+    _copy_tree_files(config.cases_dir, staging_dir / "cases")
+    if config.configs_dir.is_dir():
+        for lock_file in sorted(config.configs_dir.glob("*.lock.json")):
+            dst_lock = staging_dir / "configs" / lock_file.name
+            dst_lock.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(lock_file, dst_lock)
+
+    snapshot_files = sorted(
+        (p for p in staging_dir.rglob("*") if p.is_file() and p.name != "MANIFEST.sha256"),
+        key=lambda p: to_posix_relpath(p, staging_dir),
+    )
+    entries: list[tuple[str, str]] = []
+    for file_path in snapshot_files:
+        rel_posix = to_posix_relpath(file_path, staging_dir)
+        digest_hex = sha256_hex(file_path.read_bytes())
+        entries.append((rel_posix, digest_hex))
+
+    manifest_path = staging_dir / "MANIFEST.sha256"
+    manifest_bytes = "".join(f"{h}  {rel}\n" for rel, h in entries).encode("utf-8")
+    with manifest_path.open("wb") as fh:
+        fh.write(manifest_bytes)
+        fh.flush()
+        durable_fsync(fh.fileno())
+
+    for rel_posix, expected_hex in entries:
+        check_path = staging_dir / Path(rel_posix)
+        if not check_path.is_file():
+            raise RuntimeError(f"Snapshot verification missing file: {rel_posix}")
+        actual_hex = sha256_hex(check_path.read_bytes())
+        if actual_hex != expected_hex:
+            raise RuntimeError(f"Snapshot verification hash mismatch: {rel_posix}")
+
+    manifest_sha256 = sha256_prefixed(manifest_bytes)
+    set_readonly_0444(manifest_path)
+    return (manifest_sha256, len(entries))
+
+
 def create_snapshot(
     *,
     db: Database,
@@ -141,16 +232,7 @@ def create_snapshot(
     )
 
     with lock_ctx:
-        # Compute unique UTC timestamp INSIDE activation.lock to prevent collisions.
-        utc_stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%fZ")
-        snap_dir = base_dir / f"snapshot_{utc_stamp}"
-        staging_dir = base_dir / f".tmp_snapshot_{utc_stamp}"
-        suffix = 1
-        while snap_dir.exists() or staging_dir.exists():
-            utc_stamp = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%S_%fZ')}_{suffix}"
-            snap_dir = base_dir / f"snapshot_{utc_stamp}"
-            staging_dir = base_dir / f".tmp_snapshot_{utc_stamp}"
-            suffix += 1
+        snap_dir, staging_dir = _allocate_snapshot_paths(base_dir)
 
         if simulate_failure:
             logger.warning("Simulated backup failure triggered for snapshot=%s", snap_dir.name)
@@ -178,84 +260,17 @@ def create_snapshot(
                 raise RuntimeError(f"Outbox verification failed before backup: {verify_res.errors}")
 
             staging_dir.mkdir(parents=True, exist_ok=False)
-
-            # 1 & 2. Hold outbox.lock (strictly inner to activation.lock) across BOTH
-            #        SQLite online backup and JSONL copy, reading snap_seq from dst_conn
-            #        strictly AFTER src_conn.backup(dst_conn) completes!
-            with FileLock(config.outbox_lock_path, blocking=True):
-                dst_sqlite = staging_dir / "jobs.sqlite"
-                dst_db = Database(dst_sqlite, config.schema_sql_path)
-                with db.read_conn() as src_conn:
-                    dst_conn = dst_db.connect()
-                    try:
-                        src_conn.backup(dst_conn)
-                        dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-                        snap_seq, _ = dst_db.get_chain_head(conn=dst_conn)
-                    finally:
-                        dst_conn.close()
-
-                # Remove empty transient WAL/SHM sidecars after TRUNCATE checkpoint.
-                for sidecar_suffix in ("-wal", "-shm"):
-                    sidecar = Path(f"{dst_sqlite}{sidecar_suffix}")
-                    if sidecar.exists() and sidecar.stat().st_size == 0:
-                        sidecar.unlink(missing_ok=True)
-
-                # Copy ledger file consistently up to snapshot `snap_seq` in binary LF mode.
-                if config.records_path.is_file():
-                    raw_lines = config.records_path.read_bytes().splitlines()
-                    clipped = raw_lines[:snap_seq]
-                    dst_records = staging_dir / "records" / config.records_path.name
-                    dst_records.parent.mkdir(parents=True, exist_ok=True)
-                    payload = (b"\n".join(clipped) + b"\n") if clipped else b""
-                    dst_records.write_bytes(payload)
-
-            # 3. Copy CAS objects, CaseBundles, and pinned configs/*.lock.json.
-            _copy_tree_files(config.cas_dir, staging_dir / "cas")
-            _copy_tree_files(config.cases_dir, staging_dir / "cases")
-            if config.configs_dir.is_dir():
-                for lock_file in sorted(config.configs_dir.glob("*.lock.json")):
-                    dst_lock = staging_dir / "configs" / lock_file.name
-                    dst_lock.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(lock_file, dst_lock)
-
-            # 4. Build POSIX-path MANIFEST.sha256 sorted alphabetically inside staging dir.
-            snapshot_files = sorted(
-                (p for p in staging_dir.rglob("*") if p.is_file() and p.name != "MANIFEST.sha256"),
-                key=lambda p: to_posix_relpath(p, staging_dir),
+            _stage_sqlite_and_records(staging_dir, db=db, config=config)
+            manifest_sha256, file_count = _stage_artifacts_and_manifest(
+                staging_dir, config=config
             )
-            entries: list[tuple[str, str]] = []
-            for file_path in snapshot_files:
-                rel_posix = to_posix_relpath(file_path, staging_dir)
-                digest_hex = sha256_hex(file_path.read_bytes())
-                entries.append((rel_posix, digest_hex))
-
-            manifest_path = staging_dir / "MANIFEST.sha256"
-            manifest_bytes = "".join(f"{h}  {rel}\n" for rel, h in entries).encode("utf-8")
-            with manifest_path.open("wb") as fh:
-                fh.write(manifest_bytes)
-                fh.flush()
-                durable_fsync(fh.fileno())
-
-            # 5. Re-hash every copied file inside staging dir to verify end-to-end integrity.
-            for rel_posix, expected_hex in entries:
-                check_path = staging_dir / Path(rel_posix)
-                if not check_path.is_file():
-                    raise RuntimeError(f"Snapshot verification missing file: {rel_posix}")
-                actual_hex = sha256_hex(check_path.read_bytes())
-                if actual_hex != expected_hex:
-                    raise RuntimeError(f"Snapshot verification hash mismatch: {rel_posix}")
-
-            manifest_sha256 = sha256_prefixed(manifest_bytes)
-            set_readonly_0444(manifest_path)
-
-            # 6. Atomically publish verified snapshot directory only after all checks pass.
             os.replace(staging_dir, snap_dir)
 
             _record_backup_event(
                 step="backup_ok",
                 outcome="ok",
                 reason_code=None,
-                file_count=len(entries),
+                file_count=file_count,
                 db=db,
                 outbox=outbox,
                 config=config,
@@ -264,7 +279,7 @@ def create_snapshot(
                 ok=True,
                 snapshot_dir=snap_dir,
                 manifest_sha256=manifest_sha256,
-                file_count=len(entries),
+                file_count=file_count,
                 reason_code=None,
             )
         except Exception as exc:

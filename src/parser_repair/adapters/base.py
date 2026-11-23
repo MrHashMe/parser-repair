@@ -7,6 +7,7 @@ explicit AdapterMeta transparency flags for Grading Principle 6 labeling.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -88,7 +89,7 @@ class ESAdapter(Protocol):
         ...
 
     def get_index_mapping(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """Fetch destination index mapping from ES (canonical `(node, role, index)` or legacy `(index)`)."""
+        """Fetch destination index mapping from ES (`(node, role, index)` or legacy `(index)`)."""
         ...
 
     def put_pipeline(
@@ -126,6 +127,7 @@ class LLMAdapter(Protocol):
         *,
         timeout_s: float,
         max_read_bytes: int = 65536,
+        cancel_event: threading.Event | None = None,
     ) -> LLMCompletionResult:
         """Send a C4Request v1 completion request and return bounded raw_bytes."""
         ...

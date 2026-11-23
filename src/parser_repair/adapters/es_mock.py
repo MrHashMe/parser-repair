@@ -507,7 +507,11 @@ def _run_dissect(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
         right_pad = content.endswith("->")
         key_spec = content[:-2] if right_pad else content
-        next_lit = tokens[idx + 1][1] if (idx + 1 < len(tokens) and tokens[idx + 1][0] == "lit") else None
+        next_lit = (
+            tokens[idx + 1][1]
+            if (idx + 1 < len(tokens) and tokens[idx + 1][0] == "lit")
+            else None
+        )
 
         if next_lit is not None:
             found_at = text.find(next_lit, cursor)
@@ -566,7 +570,10 @@ def _split_kv_tokens(
     try:
         sep_re = re.compile(field_split)
     except re.error as exc:
-        raise _ProcessorError("illegal_argument_exception", f"Invalid kv field_split regex: {exc}") from exc
+        raise _ProcessorError(
+            "illegal_argument_exception",
+            f"Invalid kv field_split regex: {exc}",
+        ) from exc
     tokens: list[str] = []
     buf: list[str] = []
     in_quote: str | None = None
@@ -638,7 +645,10 @@ def _run_kv(doc: dict[str, Any], params: dict[str, Any]) -> None:
     try:
         val_re = re.compile(value_split)
     except re.error as exc:
-        raise _ProcessorError("illegal_argument_exception", f"Invalid kv value_split regex: {exc}") from exc
+        raise _ProcessorError(
+            "illegal_argument_exception",
+            f"Invalid kv value_split regex: {exc}",
+        ) from exc
     tokens = _split_kv_tokens(text, field_split, respect_quotes=True, value_split_re=val_re)
     seen_values: dict[str, list[str]] = {}
     for token in tokens:
@@ -721,7 +731,10 @@ def _resolve_timezone(tz_name: str | None) -> dt.tzinfo:
     except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError):
         if name in _FALLBACK_TZ_OFFSETS:
             return dt.timezone(_FALLBACK_TZ_OFFSETS[name])
-        raise _ProcessorError("illegal_argument_exception", f"Invalid timezone [{tz_name}]") from None
+        raise _ProcessorError(
+            "illegal_argument_exception",
+            f"Invalid timezone [{tz_name}]",
+        ) from None
 
 
 _JAVA_TO_STRPTIME_TOKENS: dict[str, str] = {
@@ -929,7 +942,9 @@ def _parse_date_with_format(
             parsed = dt.datetime.fromisoformat(iso_norm)
         except ValueError:
             return None
-        return parsed.astimezone(dt.UTC) if parsed.tzinfo else parsed.replace(tzinfo=default_tz).astimezone(dt.UTC)
+        if parsed.tzinfo:
+            return parsed.astimezone(dt.UTC)
+        return parsed.replace(tzinfo=default_tz).astimezone(dt.UTC)
     if fmt == "UNIX":
         try:
             ts = float(text)
@@ -1016,7 +1031,10 @@ def _convert_int(val: Any, target_type: str) -> int:
         stripped = val.strip()
         if re.fullmatch(r"[+-]?[0-9]+", stripped):
             return int(stripped)
-    raise _ProcessorError("illegal_argument_exception", f"Unable to convert [{val!r}] to {target_type}")
+    raise _ProcessorError(
+        "illegal_argument_exception",
+        f"Unable to convert [{val!r}] to {target_type}",
+    )
 
 
 def _convert_float(val: Any, target_type: str) -> float:
@@ -1229,7 +1247,7 @@ def _run_gsub(doc: dict[str, Any], params: dict[str, Any]) -> None:
 
 
 def _deep_merge_dict(target: dict[str, Any], incoming: dict[str, Any]) -> None:
-    """Recursively deep-merge `incoming` dict into `target` dict without clobbering nested siblings."""
+    """Recursively deep-merge `incoming` into `target` without clobbering nested siblings."""
     for key, val in incoming.items():
         if key in target and isinstance(target[key], dict) and isinstance(val, dict):
             _deep_merge_dict(target[key], val)
@@ -1278,7 +1296,7 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
         return out
 
     try:
-        # Always reject non-finite floats (NaN/Infinity/1e400) so downstream canonical JSON never crashes
+        # Reject non-finite floats (NaN/Infinity/1e400) so canonical JSON never crashes.
         parsed = json.loads(
             val,
             parse_constant=_reject_const,
@@ -1304,7 +1322,11 @@ def _run_json(doc: dict[str, Any], params: dict[str, Any]) -> None:
                         "illegal_argument_exception",
                         f"Conflict adding JSON field [{k}] to root",
                     )
-                if conflict_strategy == "merge" and isinstance(doc[k], dict) and isinstance(v, dict):
+                if (
+                    conflict_strategy == "merge"
+                    and isinstance(doc[k], dict)
+                    and isinstance(v, dict)
+                ):
                     _deep_merge_dict(doc[k], v)
                     continue
             doc[k] = copy.deepcopy(v)
@@ -1478,7 +1500,7 @@ class MockESAdapter:
         role: str | None = None,
         index: str | None = None,
     ) -> dict[str, Any]:
-        """Return registered index mapping via canonical `(node, role, index)` or legacy `(index)`."""
+        """Return registered index mapping for `(node, role, index)` or legacy `(index)`."""
         if role is None and index is None:
             return copy.deepcopy(self._index_mappings.get(node_or_index, {}))
         if role is None or index is None:
@@ -1724,7 +1746,7 @@ class MockESAdapter:
         *,
         verbose: bool,
     ) -> dict[str, Any]:
-        """Execute a complete ingest pipeline and optional pipeline-level `on_failure` on one doc."""
+        """Execute an ingest pipeline and optional pipeline-level `on_failure` on one doc."""
         cur = copy.deepcopy(source_doc)
         processors = pipeline.get("processors", [])
         if not isinstance(processors, list):
@@ -1746,7 +1768,11 @@ class MockESAdapter:
         if fatal_error is not None and isinstance(pipe_on_failure, list):
             _set_dotted(cur, "_ingest.on_failure_message", str(fatal_error.get("reason", "")))
             if "processor_type" in fatal_error:
-                _set_dotted(cur, "_ingest.on_failure_processor_type", str(fatal_error["processor_type"]))
+                _set_dotted(
+                    cur,
+                    "_ingest.on_failure_processor_type",
+                    str(fatal_error["processor_type"]),
+                )
             if "tag" in fatal_error and fatal_error["tag"] is not None:
                 _set_dotted(cur, "_ingest.on_failure_processor_tag", str(fatal_error["tag"]))
             _, pipe_of_fatal = self._run_processor_sequence(
@@ -1890,7 +1916,7 @@ class MockESAdapter:
         pipeline_id: str,
         body: dict[str, Any],
     ) -> dict[str, Any]:
-        """Write an ingest pipeline strictly on `sandbox-es` under `l15-c9` with timestamp stamping."""
+        """Write an ingest pipeline on `sandbox-es` under `l15-c9` with timestamps."""
         if node != "sandbox-es" or role != _ROLE_C9:
             raise WorkbenchError(
                 ReasonCode.DEPENDENCY_ERROR,

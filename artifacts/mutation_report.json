@@ -1,15 +1,15 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T14:28:23Z",
-  "total_mutants": 85,
-  "killed": 85,
+  "generated_at": "2026-11-23T15:30:46Z",
+  "total_mutants": 100,
+  "killed": 100,
   "survived": 0,
   "timed_out": 0,
   "timeout": 0,
   "kill_rate": 1.0,
   "min_kill": 0.85,
   "modules_covered": 34,
-  "elapsed_s": 36.235,
+  "elapsed_s": 32.546,
   "src_modified_in_place": false,
   "mutants": [
     {
@@ -20,17 +20,17 @@
       "kind": "cmp:241",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 4.25
+      "elapsed_s": 3.422
     },
     {
       "mutant_id": "M002",
       "rel_module": "core/c5_linter.py",
       "function_name": "lint_raw_reply",
-      "line": 2408,
-      "kind": "cmp:353",
+      "line": 2464,
+      "kind": "cmp:354",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 3.64
+      "elapsed_s": 2.812
     },
     {
       "mutant_id": "M003",
@@ -40,7 +40,7 @@
       "kind": "cmp:242",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 4.047
+      "elapsed_s": 3.281
     },
     {
       "mutant_id": "M004",
@@ -50,7 +50,7 @@
       "kind": "cmp:244",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 3.579
+      "elapsed_s": 2.843
     },
     {
       "mutant_id": "M005",
@@ -60,7 +60,7 @@
       "kind": "cmp:246",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 3.625
+      "elapsed_s": 2.781
     },
     {
       "mutant_id": "M006",
@@ -70,27 +70,27 @@
       "kind": "cmp:166",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 3.625
+      "elapsed_s": 2.797
     },
     {
       "mutant_id": "M007",
       "rel_module": "core/c6_c7_gates.py",
       "function_name": "evaluate_candidate",
-      "line": 1706,
+      "line": 1805,
       "kind": "cmp:227",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 4.813
+      "elapsed_s": 3.89
     },
     {
       "mutant_id": "M008",
       "rel_module": "core/c6_c7_gates.py",
       "function_name": "run_post_release_replay",
-      "line": 1777,
+      "line": 1876,
       "kind": "cmp:232",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 6.563
+      "elapsed_s": 5.547
     },
     {
       "mutant_id": "M009",
@@ -100,7 +100,7 @@
       "kind": "cmp:47",
       "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 2.765
+      "elapsed_s": 2.016
     },
     {
       "mutant_id": "M010",
@@ -110,7 +110,7 @@
       "kind": "cmp:48",
       "description": "in -> not in",
       "status": "killed",
-      "elapsed_s": 2.594
+      "elapsed_s": 2.015
     },
     {
       "mutant_id": "M011",
@@ -120,147 +120,147 @@
       "kind": "cmp:11",
       "description": "<= -> >",
       "status": "killed",
-      "elapsed_s": 2.344
+      "elapsed_s": 1.766
     },
     {
       "mutant_id": "M012",
       "rel_module": "core/c8_report.py",
       "function_name": "approve_receipt",
-      "line": 437,
-      "kind": "cmp:17",
+      "line": 675,
+      "kind": "cmp:29",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 3.063
+      "elapsed_s": 2.375
     },
     {
       "mutant_id": "M013",
       "rel_module": "core/c8_report.py",
       "function_name": "record_revocation_in_tx",
-      "line": 835,
-      "kind": "cmp:42",
+      "line": 900,
+      "kind": "cmp:43",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 3.141
+      "elapsed_s": 2.5
     },
     {
       "mutant_id": "M014",
       "rel_module": "core/c8_report.py",
       "function_name": "approve_receipt",
-      "line": 472,
-      "kind": "cmp:24",
-      "description": "== -> !=",
+      "line": 694,
+      "kind": "cmp:30",
+      "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 3.437
+      "elapsed_s": 2.234
     },
     {
       "mutant_id": "M015",
       "rel_module": "core/c8_report.py",
       "function_name": "approve_receipt",
-      "line": 471,
-      "kind": "cmp:20",
-      "description": "is not -> is",
+      "line": 669,
+      "kind": "cmp:28",
+      "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 3.266
+      "elapsed_s": 2.141
     },
     {
       "mutant_id": "M016",
       "rel_module": "core/c9_release.py",
       "function_name": "ack_alarms",
-      "line": 1564,
-      "kind": "cmp:56",
+      "line": 1895,
+      "kind": "cmp:50",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 7.625
+      "elapsed_s": 6.015
     },
     {
       "mutant_id": "M017",
       "rel_module": "core/c9_release.py",
       "function_name": "restore_stream",
-      "line": 1131,
+      "line": 1479,
       "kind": "cmp:31",
       "description": "not in -> in",
       "status": "killed",
-      "elapsed_s": 3.328
+      "elapsed_s": 3.187
     },
     {
       "mutant_id": "M018",
       "rel_module": "core/c9_release.py",
       "function_name": "ack_alarms",
-      "line": 1555,
-      "kind": "cmp:52",
+      "line": 1893,
+      "kind": "cmp:47",
       "description": "is not -> is",
       "status": "killed",
-      "elapsed_s": 3.375
+      "elapsed_s": 3.5
     },
     {
       "mutant_id": "M019",
       "rel_module": "core/c9_release.py",
       "function_name": "ack_alarms",
-      "line": 1541,
-      "kind": "boolop:50",
-      "description": "or -> and",
+      "line": 1895,
+      "kind": "cmp:49",
+      "description": "in -> not in",
       "status": "killed",
-      "elapsed_s": 7.234
+      "elapsed_s": 3.297
     },
     {
       "mutant_id": "M020",
       "rel_module": "core/c9_release.py",
       "function_name": "ack_alarms",
-      "line": 1557,
-      "kind": "boolop:53",
+      "line": 1880,
+      "kind": "boolop:45",
       "description": "or -> and",
       "status": "killed",
-      "elapsed_s": 7.266
+      "elapsed_s": 5.187
     },
     {
       "mutant_id": "M021",
       "rel_module": "core/db.py",
       "function_name": "claim_next_job",
-      "line": 632,
+      "line": 640,
       "kind": "cmp:44",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 3.891
+      "elapsed_s": 2.812
     },
     {
       "mutant_id": "M022",
       "rel_module": "core/db.py",
       "function_name": "transition_job",
-      "line": 668,
+      "line": 676,
       "kind": "cmp:46",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 3.422
+      "elapsed_s": 2.687
     },
     {
       "mutant_id": "M023",
       "rel_module": "core/db.py",
       "function_name": "resolve_activation",
-      "line": 1079,
+      "line": 1093,
       "kind": "cmp:74",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 6.437
+      "elapsed_s": 4.734
     },
     {
       "mutant_id": "M024",
       "rel_module": "core/db.py",
       "function_name": "select_monotonic_restore_target",
-      "line": 1280,
+      "line": 1296,
       "kind": "cmp:80",
       "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 5.688
+      "elapsed_s": 6.5
     },
     {
       "mutant_id": "M025",
       "rel_module": "core/db.py",
       "function_name": "transition_job",
-      "line": 675,
+      "line": 683,
       "kind": "cmp:48",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 2.985
+      "elapsed_s": 2.516
     },
     {
       "mutant_id": "M026",
@@ -270,7 +270,7 @@
       "kind": "cmp:4",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 2.453
+      "elapsed_s": 2.125
     },
     {
       "mutant_id": "M027",
@@ -280,7 +280,7 @@
       "kind": "cmp:2",
       "description": "is not -> is",
       "status": "killed",
-      "elapsed_s": 2.922
+      "elapsed_s": 2.454
     },
     {
       "mutant_id": "M028",
@@ -290,7 +290,7 @@
       "kind": "cmp:3",
       "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 3.875
+      "elapsed_s": 2.063
     },
     {
       "mutant_id": "M029",
@@ -300,7 +300,7 @@
       "kind": "boolop:1",
       "description": "and -> or",
       "status": "killed",
-      "elapsed_s": 3.203
+      "elapsed_s": 3.765
     },
     {
       "mutant_id": "M030",
@@ -310,7 +310,7 @@
       "kind": "cmp:0",
       "description": "is not -> is",
       "status": "killed",
-      "elapsed_s": 4.078
+      "elapsed_s": 4.125
     },
     {
       "mutant_id": "M031",
@@ -320,7 +320,7 @@
       "kind": "cmp:10",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 7.047
+      "elapsed_s": 6.235
     },
     {
       "mutant_id": "M032",
@@ -330,7 +330,7 @@
       "kind": "cmp:19",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 4.984
+      "elapsed_s": 4.344
     },
     {
       "mutant_id": "M033",
@@ -340,7 +340,7 @@
       "kind": "cmp:28",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 4.875
+      "elapsed_s": 4.313
     },
     {
       "mutant_id": "M034",
@@ -350,7 +350,7 @@
       "kind": "cmp:36",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 5.297
+      "elapsed_s": 4.719
     },
     {
       "mutant_id": "M035",
@@ -360,7 +360,7 @@
       "kind": "guard:c5_underscore_prefix",
       "description": "guard: disable leading-'_' field rejection (not name.startswith('_') -> True)",
       "status": "killed",
-      "elapsed_s": 2.875
+      "elapsed_s": 2.296
     },
     {
       "mutant_id": "M036",
@@ -370,7 +370,7 @@
       "kind": "guard:c6_g5_underscore_smuggle",
       "description": "guard: disable G5 leading-'_' field smuggling check (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.89
+      "elapsed_s": 2.032
     },
     {
       "mutant_id": "M037",
@@ -380,7 +380,7 @@
       "kind": "guard:rsigma_unsupported_modifier",
       "description": "guard: disable pre-eval unsupported Sigma modifier check (if unknown -> False)",
       "status": "killed",
-      "elapsed_s": 2.0
+      "elapsed_s": 1.516
     },
     {
       "mutant_id": "M038",
@@ -390,17 +390,17 @@
       "kind": "guard:outbox_non_lf_tail",
       "description": "guard: bypass non-LF tail validation & cleanup (if last_byte == b'\\n' -> True)",
       "status": "killed",
-      "elapsed_s": 3.61
+      "elapsed_s": 2.531
     },
     {
       "mutant_id": "M039",
       "rel_module": "core/c9_release.py",
       "function_name": "activate_job",
-      "line": 950,
+      "line": 1122,
       "kind": "guard:c9_tx2_revocation",
       "description": "guard: disable C9 TX-2 post-ES revocation check (if is_approval_revoked -> False)",
       "status": "killed",
-      "elapsed_s": 3.812
+      "elapsed_s": 2.688
     },
     {
       "mutant_id": "M040",
@@ -410,7 +410,7 @@
       "kind": "guard:evidence_dup_zip_member",
       "description": "guard: disable duplicate zip member check in verify_evidence_zip (if -> False)",
       "status": "killed",
-      "elapsed_s": 3.859
+      "elapsed_s": 3.89
     },
     {
       "mutant_id": "M041",
@@ -420,7 +420,7 @@
       "kind": "guard:evidence_redact_llm_rationale",
       "description": "guard: disable LLM explanation redaction in exported evidence zip (if -> False)",
       "status": "killed",
-      "elapsed_s": 3.797
+      "elapsed_s": 3.844
     },
     {
       "mutant_id": "M042",
@@ -430,57 +430,57 @@
       "kind": "guard:evaluator_adr033_n_clusters",
       "description": "guard: disable ADR-033 n_clusters < 2 -> Inconclusive guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.328
+      "elapsed_s": 1.703
     },
     {
       "mutant_id": "M043",
       "rel_module": "adapters/es_docker.py",
       "function_name": "_exec_curl",
-      "line": 222,
+      "line": 278,
       "kind": "guard:es_docker_non_2xx_fail_closed",
       "description": "guard: disable DockerESAdapter non-2xx HTTP fail-closed check (if -> False)",
       "status": "killed",
-      "elapsed_s": 3.297
+      "elapsed_s": 2.343
     },
     {
       "mutant_id": "M044",
       "rel_module": "adapters/es_docker.py",
       "function_name": "DockerESAdapter._exec_curl",
-      "line": 90,
+      "line": 229,
       "kind": "guard:es_docker_tls_ca_cert_guard",
       "description": "guard: bypass fail-closed TLS CA certificate requirement (elif allow_insecure_tls -> True)",
       "status": "killed",
-      "elapsed_s": 2.312
+      "elapsed_s": 1.906
     },
     {
       "mutant_id": "M045",
       "rel_module": "core/worker.py",
       "function_name": "_require_not_refuse_run",
-      "line": 539,
+      "line": 545,
       "kind": "guard:worker_refuse_run_guard",
       "description": "guard: disable worker refuse_run execution lock check (if alarm_state.refuse_run -> False)",
       "status": "killed",
-      "elapsed_s": 3.047
+      "elapsed_s": 2.156
     },
     {
       "mutant_id": "M046",
       "rel_module": "core/worker.py",
       "function_name": "_MemoryWatchdog._poll_once",
-      "line": 97,
+      "line": 98,
       "kind": "guard:worker_memory_ceiling_guard",
       "description": "guard: disable worker async memory ceiling latch (if used > ceiling -> False)",
       "status": "killed",
-      "elapsed_s": 4.422
+      "elapsed_s": 3.609
     },
     {
       "mutant_id": "M047",
       "rel_module": "core/b1_baseline.py",
       "function_name": "run_b1_search",
-      "line": 676,
+      "line": 829,
       "kind": "guard:b1_deadline_budget_guard",
       "description": "guard: disable B1 v1 search deadline abstention guard (if deadline_monotonic -> False)",
       "status": "killed",
-      "elapsed_s": 2.906
+      "elapsed_s": 2.063
     },
     {
       "mutant_id": "M048",
@@ -490,7 +490,7 @@
       "kind": "guard:c1_fill_rate_drop_threshold",
       "description": "guard: disable C1 batch fill-rate >= 5 pp drift threshold (if drop >= min_drop -> False)",
       "status": "killed",
-      "elapsed_s": 2.563
+      "elapsed_s": 2.031
     },
     {
       "mutant_id": "M049",
@@ -500,7 +500,7 @@
       "kind": "guard:c2_heldout_quarantine_guard",
       "description": "guard: disable C2 held-out-first quarantine stratification branch (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.391
+      "elapsed_s": 1.688
     },
     {
       "mutant_id": "M050",
@@ -510,27 +510,27 @@
       "kind": "guard:c3_ignore_failure_trace_guard",
       "description": "guard: disable C3 ignore_failure downstream tracing continuation (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.438
+      "elapsed_s": 1.782
     },
     {
       "mutant_id": "M051",
       "rel_module": "core/c4_adapter.py",
       "function_name": "escape_data_json",
-      "line": 86,
+      "line": 88,
       "kind": "guard:c4_xml_delimiter_escape_guard",
       "description": "guard: bypass C4 XML/Bidi delimiter escaping (raw.translate(...) -> raw)",
       "status": "killed",
-      "elapsed_s": 2.437
+      "elapsed_s": 1.765
     },
     {
       "mutant_id": "M052",
       "rel_module": "core/c4_adapter.py",
       "function_name": "format_retry_feedback",
-      "line": 103,
+      "line": 105,
       "kind": "guard:c4_retry_feedback_closed_tokens_guard",
       "description": "guard: disable C4 retry feedback closed reason-code filter (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.391
+      "elapsed_s": 1.75
     },
     {
       "mutant_id": "M053",
@@ -540,7 +540,7 @@
       "kind": "guard:startup_cas_refuse_run_guard",
       "description": "guard: disable startup CAS integrity failure refuse_run alarm guard (if not cas_res.ok -> False)",
       "status": "killed",
-      "elapsed_s": 3.172
+      "elapsed_s": 2.391
     },
     {
       "mutant_id": "M054",
@@ -550,7 +550,7 @@
       "kind": "guard:api_bearer_compare_digest_guard",
       "description": "guard: disable constant-time Bearer token comparison (if not hmac.compare_digest -> False)",
       "status": "killed",
-      "elapsed_s": 3.094
+      "elapsed_s": 2.437
     },
     {
       "mutant_id": "M055",
@@ -560,7 +560,7 @@
       "kind": "guard:api_loopback_host_header_guard",
       "description": "guard: bypass loopback Host header DNS-rebinding check (if -> True)",
       "status": "killed",
-      "elapsed_s": 3.781
+      "elapsed_s": 2.985
     },
     {
       "mutant_id": "M056",
@@ -570,7 +570,7 @@
       "kind": "guard:errors_conflict_409_mapping",
       "description": "guard: disable HTTP 409 conflict status mapping for closed ReasonCodes (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.125
+      "elapsed_s": 1.484
     },
     {
       "mutant_id": "M057",
@@ -580,7 +580,7 @@
       "kind": "guard:errors_unavailable_503_mapping",
       "description": "guard: disable HTTP 503 unavailable status mapping for closed ReasonCodes (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.015
+      "elapsed_s": 1.437
     },
     {
       "mutant_id": "M058",
@@ -590,7 +590,7 @@
       "kind": "guard:config_loopback_url_guard",
       "description": "guard: disable ADR-018 non-loopback URL rejection (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.11
+      "elapsed_s": 1.578
     },
     {
       "mutant_id": "M059",
@@ -600,27 +600,27 @@
       "kind": "guard:config_loopback_bind_host_guard",
       "description": "guard: disable ADR-018/ADR-030 non-loopback bind_host rejection (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.047
+      "elapsed_s": 1.625
     },
     {
       "mutant_id": "M060",
       "rel_module": "core/platform_io.py",
       "function_name": "check_secret_file_permissions",
-      "line": 212,
+      "line": 218,
       "kind": "guard:platform_io_secret_0600_guard",
       "description": "guard: disable POSIX 0600 secret permission enforcement (if mode & 0o077 -> False)",
       "status": "killed",
-      "elapsed_s": 2.187
+      "elapsed_s": 1.61
     },
     {
       "mutant_id": "M061",
       "rel_module": "core/platform_io.py",
       "function_name": "resolve_contained_dir",
-      "line": 281,
+      "line": 287,
       "kind": "guard:platform_io_unc_path_guard",
       "description": "guard: disable UNC path rejection in resolve_contained_dir (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.281
+      "elapsed_s": 1.578
     },
     {
       "mutant_id": "M062",
@@ -630,7 +630,7 @@
       "kind": "guard:grok_mapping_scalar_conflict_guard",
       "description": "guard: disable object-on-scalar mapping conflict detection (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.157
+      "elapsed_s": 1.672
     },
     {
       "mutant_id": "M063",
@@ -640,7 +640,7 @@
       "kind": "guard:grok_mapping_es_port_range_guard",
       "description": "guard: disable ES mapping TCP/UDP port [0, 65535] bounds check (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.125
+      "elapsed_s": 1.765
     },
     {
       "mutant_id": "M064",
@@ -650,7 +650,7 @@
       "kind": "guard:schemas_json_depth_guard",
       "description": "guard: disable Layer-0 iterative JSON nesting depth ceiling (if depth > max_depth -> False)",
       "status": "killed",
-      "elapsed_s": 1.968
+      "elapsed_s": 1.625
     },
     {
       "mutant_id": "M065",
@@ -660,7 +660,7 @@
       "kind": "guard:schemas_strict_pattern_ecma_end_guard",
       "description": "guard: disable ECMA-262 strict end-of-string pattern anchor check (if -> False)",
       "status": "killed",
-      "elapsed_s": 3.015
+      "elapsed_s": 2.328
     },
     {
       "mutant_id": "M066",
@@ -670,7 +670,7 @@
       "kind": "guard:cas_get_bytes_integrity_guard",
       "description": "guard: disable SHA-256 read integrity check in CASStore.get_bytes (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.062
+      "elapsed_s": 1.625
     },
     {
       "mutant_id": "M067",
@@ -680,7 +680,7 @@
       "kind": "guard:cas_verify_all_tombstone_missing_guard",
       "description": "guard: bypass missing-untombstoned CAS blob failure (if digest in tombstones -> True)",
       "status": "killed",
-      "elapsed_s": 2.094
+      "elapsed_s": 1.64
     },
     {
       "mutant_id": "M068",
@@ -690,7 +690,7 @@
       "kind": "guard:es_access_c9_role_guard",
       "description": "guard: disable ADR-020 sole C9 write role RBAC check (if role != ROLE_C9 -> False)",
       "status": "killed",
-      "elapsed_s": 2.156
+      "elapsed_s": 1.609
     },
     {
       "mutant_id": "M069",
@@ -700,67 +700,67 @@
       "kind": "guard:es_access_template_hash_mapping_guard",
       "description": "guard: bypass destination index mapping hashing in get_index_template_hash (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.344
+      "elapsed_s": 1.657
     },
     {
       "mutant_id": "M070",
       "rel_module": "adapters/es_mock.py",
       "function_name": "MockESAdapter.put_pipeline",
-      "line": 1894,
+      "line": 1920,
       "kind": "guard:es_mock_put_pipeline_rbac_guard",
       "description": "guard: disable MockESAdapter put_pipeline C9 RBAC guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.36
+      "elapsed_s": 1.797
     },
     {
       "mutant_id": "M071",
       "rel_module": "adapters/es_mock.py",
       "function_name": "MockESAdapter._run_single_processor",
-      "line": 1651,
+      "line": 1673,
       "kind": "guard:es_mock_banned_processor_guard",
       "description": "guard: disable MockESAdapter banned/unknown processor rejection (if handler is None -> False)",
       "status": "killed",
-      "elapsed_s": 2.719
+      "elapsed_s": 1.86
     },
     {
       "mutant_id": "M072",
       "rel_module": "adapters/llm_mock.py",
       "function_name": "MockLLMAdapter.chat_completions",
-      "line": 1048,
+      "line": 1126,
       "kind": "guard:llm_mock_custom_reply_oversize_guard",
       "description": "guard: disable MockLLMAdapter reply max_read_bytes cap (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.562
+      "elapsed_s": 1.766
     },
     {
       "mutant_id": "M073",
       "rel_module": "adapters/llm_mock.py",
       "function_name": "MockLLMAdapter.chat_completions",
-      "line": 1022,
+      "line": 1096,
       "kind": "guard:llm_mock_c4_timeout_guard",
       "description": "guard: disable MockLLMAdapter c4_timeout classification branch (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.797
+      "elapsed_s": 2.063
     },
     {
       "mutant_id": "M074",
       "rel_module": "adapters/llm_http.py",
       "function_name": "HttpLLMAdapter.chat_completions",
-      "line": 754,
+      "line": 967,
       "kind": "guard:llm_http_inner_content_oversize_guard",
       "description": "guard: disable HttpLLMAdapter 64 KiB inner completion content cap (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.781
+      "elapsed_s": 2.219
     },
     {
       "mutant_id": "M075",
       "rel_module": "adapters/llm_http.py",
       "function_name": "HttpLLMAdapter.chat_completions",
-      "line": 716,
+      "line": 929,
       "kind": "guard:llm_http_non_json_oversize_guard",
       "description": "guard: disable HttpLLMAdapter non-JSON reply 64 KiB cap (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.719
+      "elapsed_s": 2.281
     },
     {
       "mutant_id": "M076",
@@ -770,7 +770,7 @@
       "kind": "guard:repair_case_strip_metadata_guard",
       "description": "guard: disable read-only metadata stripping (if/on_failure/ignore_failure) in RepairCase (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.235
+      "elapsed_s": 1.687
     },
     {
       "mutant_id": "M077",
@@ -780,17 +780,17 @@
       "kind": "guard:repair_case_precharge_token_budget_guard",
       "description": "guard: disable pre-charge CASE_TOO_LONG token budget gate (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.156
+      "elapsed_s": 1.844
     },
     {
       "mutant_id": "M078",
       "rel_module": "core/backup.py",
       "function_name": "create_snapshot",
-      "line": 155,
+      "line": 237,
       "kind": "guard:backup_simulate_failure_alarm_guard",
       "description": "guard: disable backup failure alarm emission branch (if simulate_failure -> False)",
       "status": "killed",
-      "elapsed_s": 2.234
+      "elapsed_s": 1.906
     },
     {
       "mutant_id": "M079",
@@ -800,7 +800,7 @@
       "kind": "guard:backup_cleanup_staging_dir_guard",
       "description": "guard: bypass aborted .tmp_snapshot staging directory cleanup (if not exists -> True)",
       "status": "killed",
-      "elapsed_s": 2.828
+      "elapsed_s": 2.484
     },
     {
       "mutant_id": "M080",
@@ -810,7 +810,7 @@
       "kind": "guard:control_plane_sigma_ctrl_char_guard",
       "description": "guard: disable NUL/control-char rejection in sigma_rules_path (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.203
+      "elapsed_s": 1.812
     },
     {
       "mutant_id": "M081",
@@ -820,7 +820,7 @@
       "kind": "guard:control_plane_manual_patch_oversize_guard",
       "description": "guard: disable 64 KiB manual_patch_json ceiling in encode_manual_patch_bytes (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.266
+      "elapsed_s": 1.969
     },
     {
       "mutant_id": "M082",
@@ -830,7 +830,7 @@
       "kind": "guard:api_models_create_job_manual_size_guard",
       "description": "guard: disable 64 KiB manual_patch_json ceiling on CreateJobRequest DTO (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.562
+      "elapsed_s": 2.125
     },
     {
       "mutant_id": "M083",
@@ -840,7 +840,7 @@
       "kind": "guard:api_models_reattempt_manual_size_guard",
       "description": "guard: disable 64 KiB manual_patch_json ceiling on ReAttemptRequest DTO (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.391
+      "elapsed_s": 2.094
     },
     {
       "mutant_id": "M084",
@@ -850,7 +850,7 @@
       "kind": "guard:cli_refusal_exit_code_guard",
       "description": "guard: disable CLI exit-code-2 mapping for policy/refuse_run ReasonCodes (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.625
+      "elapsed_s": 2.36
     },
     {
       "mutant_id": "M085",
@@ -860,7 +860,157 @@
       "kind": "guard:cli_http_timeout_finite_guard",
       "description": "guard: disable CLI non-finite/non-positive HTTP timeout guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.313
+      "elapsed_s": 2.36
+    },
+    {
+      "mutant_id": "M086",
+      "rel_module": "core/b1_baseline.py",
+      "function_name": "_build_kv_char_class",
+      "line": 102,
+      "kind": "guard:b1_kv_char_class_dash_ordering_guard",
+      "description": "guard: disable B1 kv char-class trailing-dash range prevention (if tok == '-' -> False)",
+      "status": "killed",
+      "elapsed_s": 1.875
+    },
+    {
+      "mutant_id": "M087",
+      "rel_module": "core/b1_baseline.py",
+      "function_name": "_evaluate_b1_candidate",
+      "line": 711,
+      "kind": "guard:b1_tier_b_zero_cas_gate_guard",
+      "description": "guard: disable B1 Tier-B fast-fail filter before CAS persistence (if -> False)",
+      "status": "killed",
+      "elapsed_s": 2.188
+    },
+    {
+      "mutant_id": "M088",
+      "rel_module": "core/c1_monitor.py",
+      "function_name": "_simulate_batch_on_sandbox",
+      "line": 577,
+      "kind": "guard:c1_no_input_infra_guard",
+      "description": "guard: disable C1 empty-batch fail-closed NO_INPUT incident guard (if -> False)",
+      "status": "killed",
+      "elapsed_s": 2.078
+    },
+    {
+      "mutant_id": "M089",
+      "rel_module": "core/c1_monitor.py",
+      "function_name": "_check_expected_output_divergence",
+      "line": 396,
+      "kind": "guard:c1_spurious_critical_field_guard",
+      "description": "guard: disable C1 spurious unexpected critical-field drift detection (if -> False)",
+      "status": "killed",
+      "elapsed_s": 2.265
+    },
+    {
+      "mutant_id": "M090",
+      "rel_module": "core/c2_store.py",
+      "function_name": "create_case_bundle",
+      "line": 593,
+      "kind": "guard:c2_empty_failing_no_input_guard",
+      "description": "guard: disable C2 empty failing_events NO_INPUT refusal guard (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.89
+    },
+    {
+      "mutant_id": "M091",
+      "rel_module": "core/c2_store.py",
+      "function_name": "_rewrite_expected_values",
+      "line": 320,
+      "kind": "guard:c2_rewrite_exact_port_str_guard",
+      "description": "guard: disable C2 exact-only port string rewrite preventing substring corruption (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.953
+    },
+    {
+      "mutant_id": "M092",
+      "rel_module": "core/c3_localizer.py",
+      "function_name": "_trace_changed_keys",
+      "line": 414,
+      "kind": "guard:c3_spurious_critical_field_guard",
+      "description": "guard: disable C3 localization of unexpected critical ECS fields (if -> False)",
+      "status": "killed",
+      "elapsed_s": 2.281
+    },
+    {
+      "mutant_id": "M093",
+      "rel_module": "core/c3_localizer.py",
+      "function_name": "_trace_fatal_processor_error",
+      "line": 299,
+      "kind": "guard:c3_upstream_setter_fatal_error_guard",
+      "description": "guard: disable C3 upstream-setter attribution on fatal processor errors (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.75
+    },
+    {
+      "mutant_id": "M094",
+      "rel_module": "core/evaluator.py",
+      "function_name": "symmetric_verdict",
+      "line": 446,
+      "kind": "guard:evaluator_adr033_min_cases_guard",
+      "description": "guard: disable ADR-033 n < require_min_cases -> Inconclusive power gate (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.968
+    },
+    {
+      "mutant_id": "M095",
+      "rel_module": "core/evaluator.py",
+      "function_name": "mcnemar_exact_test",
+      "line": 339,
+      "kind": "guard:evaluator_mcnemar_discordant_c4_guard",
+      "description": "guard: disable McNemar exact discordant C4-only win tally (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.812
+    },
+    {
+      "mutant_id": "M096",
+      "rel_module": "core/rsigma_runner.py",
+      "function_name": "_match_single_value",
+      "line": 198,
+      "kind": "guard:rsigma_bool_int_strict_separation_guard",
+      "description": "guard: disable strict JSON bool vs int separation in Sigma matcher (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.594
+    },
+    {
+      "mutant_id": "M097",
+      "rel_module": "core/rsigma_runner.py",
+      "function_name": "RSigmaRunner._run_live_rsigma",
+      "line": 478,
+      "kind": "guard:rsigma_live_nonzero_fail_closed_guard",
+      "description": "guard: disable fail-closed non-zero exit check in live rsigma runner (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.563
+    },
+    {
+      "mutant_id": "M098",
+      "rel_module": "core/startup_check.py",
+      "function_name": "_verify_lock_files",
+      "line": 123,
+      "kind": "guard:startup_model_lock_schema_guard",
+      "description": "guard: disable model.lock.json schema validation in startup lock verification (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.875
+    },
+    {
+      "mutant_id": "M099",
+      "rel_module": "core/startup_check.py",
+      "function_name": "_resolve_single_orphan_activation",
+      "line": 395,
+      "kind": "guard:startup_orphan_activation_live_match_guard",
+      "description": "guard: disable startup orphan activation live-digest confirmation branch (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.859
+    },
+    {
+      "mutant_id": "M100",
+      "rel_module": "core/platform_io.py",
+      "function_name": "_sample_windows_process_rss_bytes",
+      "line": 520,
+      "kind": "guard:platform_io_win64_rss_platform_guard",
+      "description": "guard: disable non-win32 guard on Win64 GetProcessMemoryInfo RSS sampler (if -> False)",
+      "status": "killed",
+      "elapsed_s": 1.437
     }
   ]
 }
