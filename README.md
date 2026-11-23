@@ -2,7 +2,7 @@
 
 **Course:** `MAAI-7102-002` — Systems Engineering for Applied AI (MBZUAI MSc Applied AI)  
 **Author:** Ahmed Mohamed Alhashmi (`26021248`) · **Instructor:** Professor Manzoor  
-**Package Version:** `1.0.0` · **Python:** `3.11.x` · **Repository Baseline:** `HEAD = b4b6a3b` (`28` commits `b4fb191..b4b6a3b`)
+**Package Version:** `1.0.0` · **Python:** `3.11.x` · **Repository Baseline:** `HEAD = ac9b4c7` (`32` commits `b4fb191..ac9b4c7`)
 
 > **Zero-Fabrication & Multi-Tier Honesty Banner:** **`[TIER 1 SANDBOX + TIER 2 LOCAL LIVE-GPU RTX 5090; LIVE MAC M5 MAX PENDING]`**  
 > All code, schemas, SQLite triggers, AST boundaries, gates, chaos drills, mutation tests, and Tier-1 `n = 16` sandbox numbers were **executed and verified live** on Windows 11 using real-logic deterministic offline adapters (`MockESAdapter`, `MockLLMAdapter`, offline 15-rule `RSigmaRunner`, `adapter_is_mock=True`, `rsigma_is_mock=True`). In addition, **real local GPU LLM verification** (`qwen2.5-coder-7b-instruct Q4_K_M` on `NVIDIA GeForce RTX 5090 32 GB`, `llm_is_mock=False`, `es_is_mock=True`, `rsigma_is_mock=True`, clean checkout `a7ca2ba`) was executed for `T2`, `NFR-11` (`96` calls), and `n = 32` (`14` clusters, 5 vendors) paired benchmarking (`artifacts/*_live_gpu*`, `artifacts/nfr11_bundle_gate.json`). Target-host Apple Silicon MacBook Pro M5 Max runs (`Qwen3.8-27B`/`gpt-oss-20b` Metal, live `DockerESAdapter` + `ES 9.5.5 arm64`, `elastic-package 0.126.4`, live `rsigma 0.23.0`, macOS `pf` firewall `T4`, APFS SSD drill `T9`) remain strictly **`[PENDING MAC EXECUTION]`** with a turnkey runbook below.
@@ -21,7 +21,7 @@
 
 | Scope Tier | Execution Status | Key Verified Evidence / Pending Target |
 |---|---|---|
-| **Tier 1 — Executable Core** *(Windows 11 / POSIX offline)* | **VERIFIED `[TIER 1 SANDBOX — MOCKED ADAPTERS]`** | **`564`** live tests across `29` modules (`563/563 passed` in sanitized `artifacts/pytest.xml` at `8184124` + `1` live-GPU GBNF test in `a7ca2ba`); **`90.10%`** combined coverage (`92.77%` line `11,482/12,377`, `83.63%` branch `4,277/5,114`; **40/40 modules `>= 80%`** statement & rounded `pytest-cov` cover); `ruff` (`0`), `mypy --strict` (`0`), `ast_check.py` (`40` files, `0` violations), `lints.py` (`16/16` immutable `docs/specs/*`, `0` errors); **`50/50 (100.0%)`** true assertion AST mutation kill (`0` timeouts across `19` modules in `22.95 s`, `M014` killed); **`6/6 PASS`** Chaos suite (`4.58 s`); `n=16` Tier-1 benchmark **`C4 15/16 (93.8%)` vs `B1 v1 11/16 (68.8%)`** (`+25.0 pp`, CI `[+4.0%, +57.1%]`, `MDE(80%)=31.25%` [`reachable=False`], honest **`ADR-033` `Verdict: Inconclusive (n=16 < 30)`** + `Smoke: Positive`); `50` CycloneDX 1.5 SBOM components (`setuptools==84.0.0`, **`0` CVEs**, slim `requirements-api.lock`); `7/7` live demo (`~9.3 s`, `api_token_ok: true`); strict `validation-artifacts.zip` (`767,998 B`, `20` files + `MANIFEST.sha256`, `14/14` verifier checks, `0` errors/warnings). |
+| **Tier 1 — Executable Core** *(Windows 11 / POSIX offline)* | **VERIFIED `[TIER 1 SANDBOX — MOCKED ADAPTERS]`** | **`577 / 577` PASS** across `29` modules (`0` fail/err/skip, sanitized `artifacts/pytest.xml`); **`91.13%`** combined coverage (`93.73%` line `12,045/12,851`, `84.50%` branch `4,252/5,032`; **ALL `40/40` modules strictly `>= 82%` exact**, min `82.35%` `core/cas.py`, `adapters/es_docker.py` **`99.08%`**); `ruff` with **`C901 <= 20` permanently enabled in `pyproject.toml`** (`0` errors across all `40/40` source modules), **`856/856 (100.0%)`** function docstring coverage, `mypy --strict` (`0` errors, `40` files), `ast_check.py` (`40` files, `0` violations), `lints.py` (`16/16` immutable `docs/specs/*`, `0` errors); **`85/85 (100.0%)`** true assertion AST mutation kill (`0` timeouts, `0` survived across **all `34/34` functional non-init modules** in `36.00 s`, `M014` killed); **`6/6 PASS`** Chaos suite (`5.28 s`); `n=16` Tier-1 benchmark (unified `EVAL -> WRK` via `RepairWorker.run_benchmark_arm_job()`) **`C4 15/16 (93.8%)` vs `B1 v1 11/16 (68.8%)`** (`+25.0 pp`, CI `[+4.0%, +57.1%]`, `MDE(80%)=31.25%` [`reachable=False`], honest **`ADR-033` `Verdict: Inconclusive (n=16 < 30)`** + `Smoke: Positive`); `50` CycloneDX 1.5 SBOM components with **`50/50` transitive pins** (`requirements-transitive.lock`) + `18/18` (`requirements.lock`, `setuptools==84.0.0`) + `6/6` (`requirements-api.lock`) verified offline (`audit_mode: "offline_policy_audit_only"`, `network_calls_made: false`, `0` banned packages); `7/7` live demo (`8.94 s`, `api_token_ok: true`); strict `validation-artifacts.zip` (`1,094,209 B`, `30` verified members + `MANIFEST.sha256`, `14/14` verifier checks, `0` errors/warnings). |
 | **Tier 2A — Local Live-GPU** *(`RTX 5090 32 GB`, `qwen2.5-coder-7b-instruct Q4_K_M`, `a7ca2ba` -> `b4b6a3b`)* | **VERIFIED `[TIER 2 LIVE-GPU — REAL LOCAL LLM; ES/SIGMA SIMULATED]`** | Caught & fixed **2 real LM Studio/GBNF wire bugs** live (`normalize_gbnf_schema()`, HTTP-200 error fallback); real `T2` 5-step sweep (`TTFT 0.20–1.24 s` up to `12,349` tok, `ITL 5.43–7.02 ms/tok`, `143.6–185.7 tok/s`, peak VRAM `10,670/32,607 MiB`, `all_within_nfr1=True`); real `NFR-11` 96-call Bundle Gate (`96/96 = 100%` `json_valid`, `78/96 = 81.25%` `schema_valid`, **`gate_pass: false`**); real `n = 32 >= 30` (`14` clusters, 5 vendors) paired study (**`B1 v1 16/32 = 50.0%`** vs **`C4 7B 7/32 = 21.9%`**, `No-C3 0.0%`, `No-Retry 18.8%`, exact McNemar `p = 0.049042`, `b=4` [`case_08`, `case_09`, `case_12`, `case_24`], `c=13`, **`ADR-033 Verdict: Negative`**, **`0` unsafe escapes**!). |
 | **Tier 2B — MacBook Pro M5 Max** *(`arm64`, 64 GB unified)* | **`[PENDING MAC EXECUTION]`** | Live `llama-server` (`Qwen3.8-27B Q4_K_M` / `gpt-oss-20b`), live `DockerESAdapter` (ES 9.5.5 `arm64`), live `rsigma 0.23.0`, `elastic-package 0.126.4` (`T5`), macOS `pf`/`pflog0` zero-egress witness (`T4`) via `scripts/startup_mac.sh`, `_assistant`/`_llama` `EACCES` isolation, APFS Encrypted SSD restore drill (`T9`), live human `T11` canary. |
 | **Tier 3 — Explicitly Deferred** | **Deferred by Design** | `G3` OCSF `1.9.0` class `4001` (emits `status="N/A"`), cloud workers / public API (`ADR-018`), K8s/MLflow/Airflow (`ADR-028`), model fine-tuning/RAG. |
@@ -64,7 +64,7 @@ Internal imports across all **40 modules** under `src/parser_repair/` obey the s
 python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # macOS / Linux:      source .venv/bin/activate
-pip install -r requirements.lock
+pip install -r requirements-transitive.lock   # or -r requirements.lock for direct pins
 pip install --no-build-isolation --no-deps -e .
 ```
 *(For slim API-only production runtime installs — matching [`Dockerfile`](Dockerfile) — install `-r requirements-api.lock` instead, which contains only the 6 core/API runtime packages.)*
@@ -72,10 +72,10 @@ pip install --no-build-isolation --no-deps -e .
 ### Offline / Air-Gapped Installation (Pre-Populated Wheelhouse / Environment)
 ```bash
 # With a local wheelhouse directory:
-# pip install --no-index --find-links /path/to/wheels -r requirements.lock
+# pip install --no-index --find-links /path/to/wheels -r requirements-transitive.lock
 pip install --no-build-isolation --no-deps -e .
 ```
-All 18 pinned packages in [`requirements.lock`](requirements.lock) (`fastapi==0.127.0`, `uvicorn==0.40.0`, `pydantic==2.12.5`, `httpx==0.28.1`, `PyYAML==6.0.2`, `jsonschema==4.23.0`, `pandas==2.3.3`, `scipy==1.16.3`, `numpy==2.2.6`, `reportlab==4.4.7`, `PyMuPDF==1.26.7`, `tabulate==0.9.0`, `Jinja2==3.1.6`, `pytest==9.0.2`, `pytest-cov==7.0.0`, `ruff==0.14.10`, `mypy==1.19.1`, **`setuptools==84.0.0`** clearing CVE-2024-6345 & CVE-2025-47273 -> **`0` CVEs**) and all 6 slim runtime pins in [`requirements-api.lock`](requirements-api.lock) are audited offline by `tools/sbom_and_audit.py`.
+All three lockfiles — 18 direct pins in [`requirements.lock`](requirements.lock) (`fastapi==0.127.0`, `uvicorn==0.40.0`, `pydantic==2.12.5`, `httpx==0.28.1`, `PyYAML==6.0.2`, `jsonschema==4.23.0`, `pandas==2.3.3`, `scipy==1.16.3`, `numpy==2.2.6`, `reportlab==4.4.7`, `PyMuPDF==1.26.7`, `tabulate==0.9.0`, `Jinja2==3.1.6`, `pytest==9.0.2`, `pytest-cov==7.0.0`, `ruff==0.14.10`, `mypy==1.19.1`, **`setuptools==84.0.0`** clearing legacy CVE-2024-6345 & CVE-2025-47273 from `65.5.0`), 6 slim runtime pins in [`requirements-api.lock`](requirements-api.lock), and the complete **50-package transitive closure** in [`requirements-transitive.lock`](requirements-transitive.lock) matching [`artifacts/sbom.cdx.json`](artifacts/sbom.cdx.json) — are audited offline by `tools/sbom_and_audit.py` (`audit_mode: "offline_policy_audit_only"`, `network_calls_made: false`, `0` banned packages; pass `--allow-network` for optional live `pip-audit` advisory scanning).
 
 ---
 
@@ -97,6 +97,7 @@ Key environment variables (validated at startup in [`src/parser_repair/config.py
 | Variable | Default | Purpose & Security Guard |
 |---|---|---|
 | `WORKBENCH_ADAPTER_MODE` | `mock` | `mock` (Tier-1 deterministic real-logic adapters) or `live` (Docker ES + local LLM) |
+| `WORKBENCH_USE_HTTP_MOCK_LLM` | `0` (`false`) | When `1` in `mock` mode (enabled in `compose.yaml`), routes LLM calls over real HTTP to `mock-llm:8080` via `HttpLLMAdapter(..., declare_mock=True)` while keeping `adapter_mode="mock"` & `[MOCKED]` banner |
 | `WORKBENCH_BIND_HOST` | `127.0.0.1` | Strictly validated in `{127.0.0.1, localhost, ::1}` (non-loopback raises `ValueError`) |
 | `WORKBENCH_BIND_PORT` | `8000` | Loopback FastAPI port |
 | `WORKBENCH_API_TOKEN_FILE` | `var/secrets/api.token` | Bearer token for all 20 `/v1/*` routes (`hmac.compare_digest`; POSIX `0600` required; probed via `api_token_ok` in `/health`) |
@@ -131,14 +132,14 @@ python scripts/tag_release.py --tag v1.0.0
 
 | Target (`python tools/tasks.py <target>`) | Underlying Command(s) | Verified Tier-1 Gate |
 |---|---|---|
-| `check-arch` | `ruff`, `mypy`, `ast_check.py`, `lints.py`, `mutate_check.py --min-kill 0.85` | `0` errors (`40` files); **`50/50 (100.0%)`** true mutation kill (`0` timeouts, `22.95 s`) |
-| `test` | `pytest --cov=parser_repair --cov-branch --cov-fail-under=85` + XML sanitizer | **`564`** live tests (`563` in sanitized `pytest.xml` + `1` in `a7ca2ba`); **`90.10%`** combined cov (**40/40 `>= 80%`**) |
-| `infra-plan` | `tools/validate_iac.py --out artifacts/iac_audit.json` | `0` errors (Terraform + Compose + slim Dockerfile; `11` IaC evasion checks) |
-| `chaos` | `scripts/chaos_break_test.py --output artifacts/chaos_report.json` | **`6/6 PASS`** (`4.58 s`) |
-| `figures` | `scripts/run_benchmark.py --mode mock` + `scripts/make_figures.py` | `64` CSV rows, 4 Tier-1 PDFs/PNGs + MD/LaTeX tables (`16.06 s`) |
-| `sbom` | `tools/sbom_and_audit.py` *(offline default; `--allow-network` opt-in)* | `50` CycloneDX 1.5 components, `18/18` + `6/6` pins, `setuptools==84.0.0` (`0` CVEs) |
-| `demo` | `scripts/run_live_demo.py --headless` | **`7/7 stages PASS`** (`~9.3 s`, `api_token_ok: true`) |
-| `verify` | `tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip` | **`PASS`** (`14/14` checks, `0` errors/warnings, `767,998 B`, `sha256:134ecbf6...9e24b2`) |
+| `check-arch` | `ruff` (`C901 <= 20`), `mypy`, `ast_check.py`, `lints.py`, `mutate_check.py --min-kill 0.85` | `0` errors (`40` files, `856/856 = 100.0%` docstrings); **`85/85 (100.0%)`** true mutation kill (`0` timeouts across **all `34/34` functional modules** in `36.00 s`) |
+| `test` | `pytest --cov=parser_repair --cov-branch --cov-fail-under=85` + XML sanitizer | **`577 / 577` PASS** (`233.09 s`, sanitized `pytest.xml`); **`91.13%`** combined cov (**ALL `40/40` modules `>= 82%` exact**, min `82.35%`) |
+| `infra-plan` | `tools/validate_iac.py --out artifacts/iac_audit.json` | `0` errors (Terraform + Compose [`WORKBENCH_USE_HTTP_MOCK_LLM=1`] + slim Dockerfile; `11` IaC evasion checks) |
+| `chaos` | `scripts/chaos_break_test.py --output artifacts/chaos_report.json` | **`6/6 PASS`** (`5.28 s`) |
+| `figures` | `scripts/run_benchmark.py --mode mock` + `scripts/make_figures.py` | `64` CSV rows (unified `EVAL -> WRK`), 4 Tier-1 PDFs/PNGs + MD/LaTeX tables (`15.80 s`) |
+| `sbom` | `tools/sbom_and_audit.py` *(offline default; `--allow-network` opt-in)* | `50` CycloneDX 1.5 components, **`50/50`** transitive + `18/18` + `6/6` pins (`setuptools==84.0.0`, `audit_mode: "offline_policy_audit_only"`, `0` banned packages) |
+| `demo` | `scripts/run_live_demo.py --headless` | **`7/7 stages PASS`** (`8.94 s`, `api_token_ok: true`) |
+| `verify` | `tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip` | **`PASS`** (`14/14` checks, `0` errors/warnings, `1,094,209 B`, `30` members, `sha256:8a0262cf...5848b9`) |
 | `all` | **All 8 stages:** `check-arch` -> `test` -> `infra-plan` -> `chaos` -> `figures` -> `sbom` -> `demo` -> `verify` | Complete green offline build (matches `.github/workflows/ci.yml`) |
 
 To launch the live demo with interactive browser preview of the `C8` HTML report:
@@ -207,7 +208,7 @@ Global flags: `--json`, `--version`, `--var-dir <path>`, `--http-timeout <second
 
 Zero cloud providers (`AWS`/`GCP`/`Azure`) are used anywhere (`NFR-4` / `ADR-018`):
 - **Terraform ([`infra/terraform/`](infra/terraform/)):** Uses `kreuzwerker/docker ~> 3.0` (`main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`) to provision `eval-es` and `sandbox-es` strictly with `network_mode = "none"`, `memory = 3072` MiB, `tmpfs /run/cm4` (`mode = var.tmpfs_mode` = `448` / `0700`, `16 MiB`), zero published ports, and optional non-root loopback `mock-llm` (`user = "1000:1000"`, `127.0.0.1:8080`).
-- **Docker Compose ([`compose.yaml`](compose.yaml)):** 4-service topology where `eval-es` and `sandbox-es` are opt-in under `profiles: ["es"]` (preventing pull failures on the Tier-2 placeholder ES digest), so default `docker compose up -d --build` cleanly boots `workbench-api` + non-root `mock-llm` (`user: "1000:1000"`) out of the box; validated via `docker compose config -q`.
+- **Docker Compose ([`compose.yaml`](compose.yaml)):** 4-service topology where `eval-es` and `sandbox-es` are opt-in under `profiles: ["es"]` (preventing pull failures on the Tier-2 placeholder ES digest), so default `docker compose up -d --build` cleanly boots `workbench-api` + non-root `mock-llm` (`user: "1000:1000"`) out of the box with **`WORKBENCH_USE_HTTP_MOCK_LLM: "1"`** routing live HTTP calls over `workbench-bridge` to `http://mock-llm:8080` (`HttpLLMAdapter(..., declare_mock=True)`, preserving honest `adapter_mode="mock"` & `[MOCKED]` banner); validated via `docker compose config -q`.
 - **Multi-Stage Container ([`Dockerfile`](Dockerfile)):** 2-stage `python:3.11-slim` build installing strictly slim 6-dependency [`requirements-api.lock`](requirements-api.lock), stripping `pip`/`wheel`/`setuptools` before copying `/opt/venv` into runtime (`0` dev/test/PDF bloat), non-root `USER 1000:1000`, loopback-default `API_HOST=127.0.0.1`, and `/health` `HEALTHCHECK`.
 
 ```bash
@@ -282,11 +283,11 @@ python scripts/tag_release.py --tag v1.0.0 --apply --message "MAAI-7102-002 v1.0
 | Document | Purpose |
 |---|---|
 | [`README_FOR_GRADER.md`](README_FOR_GRADER.md) | 1-page `< 5-minute` executive rubric & submission artifact verification guide |
-| [`docs/IMPLEMENTATION_REPORT.md`](docs/IMPLEMENTATION_REPORT.md) / `.pdf` | Full 9-section Implementation Deliverable Report (`v1.2`) |
+| [`docs/IMPLEMENTATION_REPORT.md`](docs/IMPLEMENTATION_REPORT.md) / `.pdf` | Full 9-section Implementation Deliverable Report (`v1.3`) |
 | [`docs/TRACEABILITY_MATRIX.md`](docs/TRACEABILITY_MATRIX.md) | Proposal (`v2.2`) -> Architecture (`v3.1`, Table 7 NFRs 1-to-1) -> 40-module Implementation -> Test & Live-GPU traceability |
-| [`docs/TESTING_AND_EVALUATION_EVIDENCE.md`](docs/TESTING_AND_EVALUATION_EVIDENCE.md) | Complete 564-test pyramid, 40-module `90.10%` coverage, `50/50` true mutation kills, 6/6 chaos, Tier-1 `n=16` & Tier-2 RTX 5090 empirical study |
+| [`docs/TESTING_AND_EVALUATION_EVIDENCE.md`](docs/TESTING_AND_EVALUATION_EVIDENCE.md) | Complete 577-test pyramid, 40-module `91.13%` coverage (`>= 82%` exact all modules), `85/85` all-module true mutation kills, 6/6 chaos, Tier-1 `n=16` & Tier-2 RTX 5090 empirical study |
 | [`docs/VIVA_CODE_WALKTHROUGH.md`](docs/VIVA_CODE_WALKTHROUGH.md) | 8-subsystem line-by-line oral viva walkthrough + RTX 5090 Live-GPU Defense Card |
 | [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) | Timed 7:30 screen-recording storyboard + 12 M6 Viva Defense Q&As |
-| [`docs/AI_CONTRIBUTION_DECLARATION.md`](docs/AI_CONTRIBUTION_DECLARATION.md) | Transparent AI-assisted workflow, full 28-commit Git ledger & student attestation block |
+| [`docs/AI_CONTRIBUTION_DECLARATION.md`](docs/AI_CONTRIBUTION_DECLARATION.md) | Transparent AI-assisted workflow, full 32-commit Git ledger & student attestation block |
 | [`docs/figures/implemented_architecture.mmd`](docs/figures/implemented_architecture.mmd) | Full 5-layer DAG (`40` modules) & 4-service implemented architecture Mermaid source |
 | [`AGENTS.md`](AGENTS.md) | Binding repository safety harness (`ADR-020` / `ADR-025` invariants) |
