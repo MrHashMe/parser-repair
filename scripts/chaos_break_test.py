@@ -113,14 +113,22 @@ def _make_bundle_from_case01(
 ) -> CaseBundle:
     base_sha = cas.put_json(strip_es_pipeline_timestamps(base_pipeline_body))
     oracle = case_data["oracle"]
-    oracle_sha = sha256_prefixed(canonical_json_bytes(oracle))
+    oracle_sha = cas.put_json(oracle)
+    incident_sha = cas.put_json(
+        {
+            "schema": "DriftIncident v1",
+            "case_id": case_data["case_id"],
+            "stream": case_data["stream"],
+            "source_incident_sha256": case_data["incident_sha256"],
+        }
+    )
     bundle = CaseBundle(
         schema="CaseBundle v1",
         case_id=case_data["case_id"],
         stream=case_data["stream"],
         base_pipeline=case_data["base_pipeline"],
         base_sha256=base_sha,
-        incident_sha256=case_data["incident_sha256"],
+        incident_sha256=incident_sha,
         created_at=case_data["created_at"],
         index_name=case_data["index_name"],
         index_mapping=case_data["index_mapping"],

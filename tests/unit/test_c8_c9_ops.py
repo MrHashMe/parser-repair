@@ -1275,6 +1275,8 @@ def test_h3_activate_job_commits_superseded_on_concurrent_revocation(
         res = orig_check(**kwargs)
         if not revoked_once["done"]:
             revoked_once["done"] = True
+            # In-thread fault injection while activate_job already holds activation.lock;
+            # pass acquire_lock=False to exercise TX 1's defense-in-depth revocation guard.
             c8_report.revoke_approval(
                 approval_sha256=app_sha,
                 revoked_by="secops",
@@ -1284,6 +1286,7 @@ def test_h3_activate_job_commits_superseded_on_concurrent_revocation(
                 outbox=outbox,
                 schemas=schemas,
                 config=workbench_config,
+                acquire_lock=False,
             )
         return res
 

@@ -17,6 +17,7 @@ import re
 import sqlite3
 import tempfile
 import unicodedata
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ from parser_repair.config import WorkbenchConfig
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
-from parser_repair.core.platform_io import durable_fsync
+from parser_repair.core.platform_io import FileLock, durable_fsync
 from parser_repair.core.schemas import (
     SchemaRegistry,
     sha256_prefixed,
@@ -894,21 +895,31 @@ def revoke_approval(
     outbox: OutboxWriter,
     schemas: SchemaRegistry,
     config: WorkbenchConfig,
+    acquire_lock: bool = True,
 ) -> tuple[dict[str, Any], str, bool]:
-    """Revoke an existing Approval v1; raises `refuse_run` alarm if revoking active approval."""
-    with db.write_tx() as conn:
-        result = record_revocation_in_tx(
-            conn,
-            approval_sha256=approval_sha256,
-            revoked_by=revoked_by,
-            reason=reason,
-            db=db,
-            cas=cas,
-            outbox=outbox,
-            schemas=schemas,
-            config=config,
-        )
-    outbox.flush_pending()
+    """Revoke an existing Approval v1; raises `refuse_run` alarm if revoking active approval.
+
+    Pass `acquire_lock=False` ONLY when the caller already holds `config.activation_lock_path`.
+    """
+    lock_ctx = (
+        FileLock(config.activation_lock_path, blocking=True)
+        if acquire_lock
+        else nullcontext()
+    )
+    with lock_ctx:
+        with db.write_tx() as conn:
+            result = record_revocation_in_tx(
+                conn,
+                approval_sha256=approval_sha256,
+                revoked_by=revoked_by,
+                reason=reason,
+                db=db,
+                cas=cas,
+                outbox=outbox,
+                schemas=schemas,
+                config=config,
+            )
+        outbox.flush_pending()
     return result
 
 

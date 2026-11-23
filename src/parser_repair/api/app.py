@@ -723,7 +723,7 @@ def create_app(
     )
     def get_status() -> StatusResponse:
         alarm_state = outbox.get_system_alarm_state()
-        queued = db.list_jobs(state="queued", limit=100)
+        queue_depth = db.count_jobs(status="queued")
         running = db.list_jobs(state="running", limit=10)
         head_seq, _ = db.get_chain_head()
         return StatusResponse(
@@ -731,7 +731,7 @@ def create_app(
             rsigma_mode=_rsigma_mode(),
             refuse_run=alarm_state.refuse_run,
             open_alarms=alarm_state.open_alarms,
-            queue_depth=len(queued),
+            queue_depth=queue_depth,
             running_job_id=running[0].job_id if running else None,
             active_streams=db.list_active_streams(),
             chain_head_seq=head_seq,
@@ -882,8 +882,23 @@ def create_app(
         case_id: str | None = Query(default=None),
         method: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=1000),
+        offset: int = Query(default=0, ge=0),
     ) -> JobListResponse:
-        rows = db.list_jobs(state=state, case_id=case_id, method=method, limit=limit)
+        with db.read_conn() as rconn:
+            rows = db.list_jobs(
+                state=state,
+                case_id=case_id,
+                method=method,
+                limit=limit,
+                offset=offset,
+                conn=rconn,
+            )
+            total = db.count_jobs(
+                state=state,
+                case_id=case_id,
+                method=method,
+                conn=rconn,
+            )
         summaries = [
             JobSummaryResponse(
                 job_id=r.job_id,
@@ -897,7 +912,7 @@ def create_app(
             )
             for r in rows
         ]
-        return JobListResponse(jobs=summaries, total=len(summaries))
+        return JobListResponse(jobs=summaries, total=total)
 
     # 7. GET /v1/jobs/{job_id}
     @app.get(

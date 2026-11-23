@@ -1,9 +1,12 @@
 """Read-only SHA-256 content-addressed store (`var/cas/`) (Layer 1).
 
 Cross-platform Windows 11 + POSIX hardening:
-- Checks `dst.exists()` BEFORE `os.replace` and re-hashes idempotently so Windows
-  never raises `PermissionError` (`[WinError 5]`) when overwriting a `0o444` file.
-- Applies `set_readonly_0444(dst)` strictly AFTER `os.replace`.
+- Checks `dst.exists()` BEFORE temp-write and prefers atomic `os.link(tmp_path, dst)`
+  (falling back to `os.replace` only when hard links are unsupported) so existing
+  `0o444` CAS blobs are never placed into Windows `STATUS_DELETE_PENDING`.
+- Unlinks `tmp_path` before `set_readonly_0444(dst)` so NTFS hard-link attributes
+  remain strictly read-only on `dst`.
+- Wraps CAS reads in bounded `PermissionError` backoff retries on Windows.
 - Honors verified `DeletionRecord v1` tombstones during `verify_all()`.
 """
 
@@ -13,6 +16,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +31,21 @@ from parser_repair.errors import ReasonCode, WorkbenchError
 
 _DIGEST_RE: re.Pattern[str] = re.compile(r"^sha256:[0-9a-f]{64}$")
 _HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
+_CAS_READ_MAX_ATTEMPTS: int = 6
+
+
+def _read_bytes_with_retry(path: Path, *, max_attempts: int = _CAS_READ_MAX_ATTEMPTS) -> bytes:
+    """Read file bytes with short bounded backoff on transient Windows `PermissionError`."""
+    delay_s = 0.005
+    for attempt in range(max_attempts):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                raise
+            time.sleep(delay_s)
+            delay_s = min(delay_s * 1.5, 0.025)
+    return path.read_bytes()  # pragma: no cover
 
 
 @dataclass(frozen=True)
@@ -63,21 +82,31 @@ class CASStore:
         """Return True iff the CAS object file exists on disk."""
         return self.object_path(digest).is_file()
 
+    def _verify_existing_blob(self, dst: Path, digest: str) -> str:
+        try:
+            existing = _read_bytes_with_retry(dst)
+        except PermissionError as exc:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                f"CAS read permission error for existing digest {digest}",
+                http_status=503,
+            ) from exc
+        if sha256_prefixed(existing) == digest:
+            return digest
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN,
+            f"CAS object corruption detected for existing digest {digest}",
+            http_status=503,
+        )
+
     def put_bytes(self, data: bytes) -> str:
         """Store `data` idempotently under its prefixed SHA-256 digest and lock `0o444`."""
         digest = sha256_prefixed(data)
         dst = self.object_path(digest)
 
-        # Check existence BEFORE temp-write/os.replace to avoid WinError 5 on 0444 files.
+        # Check existence BEFORE temp-write/publish to avoid unnecessary I/O on 0444 files.
         if dst.exists():
-            existing = dst.read_bytes()
-            if sha256_prefixed(existing) == digest:
-                return digest
-            raise WorkbenchError(
-                ReasonCode.REFUSE_RUN,
-                f"CAS object corruption detected for existing digest {digest}",
-                http_status=503,
-            )
+            return self._verify_existing_blob(dst, digest)
 
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp_path: Path | None = None
@@ -94,20 +123,36 @@ class CASStore:
                 tmp.flush()
                 durable_fsync(tmp.fileno())
 
+            # Prefer atomic hard-link publication so existing 0444 blobs are never
+            # displaced into Windows STATUS_DELETE_PENDING under concurrent access.
+            published = False
             try:
-                os.replace(tmp_path, dst)
-                tmp_path = None
-            except PermissionError as exc:
-                # Concurrent writer may have already placed a 0444 file at `dst` on Windows.
-                if dst.exists() and sha256_prefixed(dst.read_bytes()) == digest:
-                    return digest
-                raise WorkbenchError(
-                    ReasonCode.REFUSE_RUN,
-                    f"CAS write permission error for {digest}",
-                    http_status=503,
-                ) from exc
+                os.link(tmp_path, dst)
+                published = True
+            except FileExistsError:
+                return self._verify_existing_blob(dst, digest)
+            except OSError:
+                # Fallback ONLY when hard links are unsupported (e.g., cross-device/FS).
+                try:
+                    os.replace(tmp_path, dst)
+                    tmp_path = None
+                    published = True
+                except PermissionError as exc:
+                    if dst.exists():
+                        return self._verify_existing_blob(dst, digest)
+                    raise WorkbenchError(
+                        ReasonCode.REFUSE_RUN,
+                        f"CAS write permission error for {digest}",
+                        http_status=503,
+                    ) from exc
 
-            set_readonly_0444(dst)
+            if published:
+                if tmp_path is not None:
+                    # Unlink temp hard-link BEFORE marking dst 0444 so shared NTFS
+                    # file attributes stay strictly read-only on dst.
+                    tmp_path.unlink(missing_ok=True)
+                    tmp_path = None
+                set_readonly_0444(dst)
         finally:
             if tmp_path is not None and tmp_path.exists():
                 make_writable_for_cleanup(tmp_path)
@@ -128,7 +173,14 @@ class CASStore:
                 f"Missing CAS object: {digest}",
                 http_status=503,
             )
-        data = path.read_bytes()
+        try:
+            data = _read_bytes_with_retry(path)
+        except PermissionError as exc:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                f"CAS read permission error for {digest}",
+                http_status=503,
+            ) from exc
         if sha256_prefixed(data) != digest:
             raise WorkbenchError(
                 ReasonCode.REFUSE_RUN,
@@ -184,7 +236,7 @@ class CASStore:
                     errors.append(f"invalid_cas_layout:{file_path.name}")
                     continue
                 expected = f"sha256:{stem}"
-                actual = sha256_prefixed(file_path.read_bytes())
+                actual = sha256_prefixed(_read_bytes_with_retry(file_path))
                 if actual != expected:
                     errors.append(f"corrupt:{expected}")
                 else:

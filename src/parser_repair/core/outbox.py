@@ -197,6 +197,82 @@ class OutboxWriter:
         """Alias for `append_in_tx` matching specification terminology."""
         return self.append_in_tx(conn, record_fields)
 
+    def _validate_and_clean_non_lf_tail_unlocked(
+        self,
+        pending: list[sqlite3.Row],
+    ) -> None:
+        """Ensure non-empty `run_records.jsonl` ends on an LF boundary before appending.
+
+        - If the last byte is already `b"\\n"`, returns immediately in O(1).
+        - Otherwise verifies all already-flushed rows (`flushed_at IS NOT NULL`):
+          * Any damaged/truncated/non-LF-terminated flushed row fails closed with
+            `WorkbenchError(ReasonCode.REFUSE_RUN)` (never concatenating `}{`).
+          * If all flushed rows are intact, truncates ONLY trailing incomplete bytes
+            strictly past the last intact line + fsync before pending rows are appended.
+        """
+        if not self.records_path.is_file():
+            return
+        file_size = self.records_path.stat().st_size
+        if file_size == 0:
+            return
+
+        with self.records_path.open("rb") as fh:
+            fh.seek(-1, 2)
+            last_byte = fh.read(1)
+        if last_byte == b"\n":
+            return
+
+        with self.db.read_conn() as rconn:
+            flushed_rows = rconn.execute(
+                """
+                SELECT seq, record_json, record_sha256
+                FROM record_outbox
+                WHERE flushed_at IS NOT NULL
+                ORDER BY seq ASC
+                """
+            ).fetchall()
+
+        raw_file = self.records_path.read_bytes()
+        complete_lines, _ = _split_complete_lf_lines(raw_file)
+
+        if len(complete_lines) < len(flushed_rows):
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                (
+                    f"Outbox ledger has non-LF tail truncating flushed rows: "
+                    f"expected={len(flushed_rows)} found={len(complete_lines)}"
+                ),
+                http_status=503,
+            )
+
+        for idx, row in enumerate(flushed_rows):
+            line_bytes, _ = complete_lines[idx]
+            expected_bytes = str(row["record_json"]).encode("utf-8")
+            expected_sha = str(row["record_sha256"])
+            if line_bytes != expected_bytes or sha256_prefixed(line_bytes) != expected_sha:
+                raise WorkbenchError(
+                    ReasonCode.REFUSE_RUN,
+                    f"Outbox ledger flushed row tampered at seq={int(row['seq'])}",
+                    http_status=503,
+                )
+
+        flushed_end_offset = complete_lines[len(flushed_rows) - 1][1] if flushed_rows else 0
+        valid_offset = flushed_end_offset
+        extra_lines = complete_lines[len(flushed_rows) :]
+        for idx, (line_bytes, line_end_offset) in enumerate(extra_lines):
+            if idx >= len(pending):
+                break
+            expected_bytes = str(pending[idx]["record_json"]).encode("utf-8")
+            if line_bytes == expected_bytes:
+                valid_offset = line_end_offset
+            else:
+                break
+
+        with self.records_path.open("r+b") as fh:
+            fh.truncate(valid_offset)
+            fh.flush()
+            durable_fsync(fh.fileno())
+
     def _flush_pending_unlocked(self) -> int:
         self.records_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db.read_conn() as rconn:
@@ -211,6 +287,8 @@ class OutboxWriter:
 
         if not pending:
             return 0
+
+        self._validate_and_clean_non_lf_tail_unlocked(pending)
 
         last_file_seq = _read_last_jsonl_seq(self.records_path)
         to_append = [row for row in pending if int(row["seq"]) > last_file_seq]

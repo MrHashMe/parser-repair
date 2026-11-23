@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
@@ -21,6 +22,16 @@ _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _MOCK_INTERNAL_LLM_HOSTS: frozenset[str] = frozenset({"mock-llm"})
 _COMMIT_SHA_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{7,40}$")
 _UNSET_PATH: Path = Path("__UNSET_WORKBENCH_PATH__")
+_COMMIT_SHA_CACHE: dict[Path, str | None] = {}
+_RESOLVED_ROOT_CACHE: dict[Path, Path] = {}
+_COMMIT_SHA_CACHE_LOCK: threading.Lock = threading.Lock()
+
+
+def clear_commit_sha_cache() -> None:
+    """Clear cached `git rev-parse` commit SHA lookups (primarily for unit tests)."""
+    with _COMMIT_SHA_CACHE_LOCK:
+        _COMMIT_SHA_CACHE.clear()
+        _RESOLVED_ROOT_CACHE.clear()
 
 
 def _default_project_root() -> Path:
@@ -279,24 +290,44 @@ class WorkbenchConfig:
             directory.mkdir(parents=True, exist_ok=True)
 
     def resolve_commit_sha(self) -> str:
-        """Return a valid 7-40 char lowercase hex commit SHA from git or env.lock."""
-        git_bin = shutil.which("git")
-        if git_bin is not None:
-            try:
-                proc = subprocess.run(  # noqa: S603
-                    [git_bin, "rev-parse", "--short=12", "HEAD"],
-                    cwd=str(self.project_root),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    timeout=2.0,
-                    check=False,
-                )
-                candidate = proc.stdout.strip().lower()
-                if proc.returncode == 0 and _COMMIT_SHA_RE.fullmatch(candidate):
-                    return candidate
-            except (OSError, subprocess.SubprocessError):
-                pass
+        """Return a valid 7-40 char lowercase hex commit SHA from git (cached) or env.lock."""
+        raw_root = self.project_root
+        with _COMMIT_SHA_CACHE_LOCK:
+            resolved_root = _RESOLVED_ROOT_CACHE.get(raw_root)
+        if resolved_root is None:
+            resolved_root = raw_root.resolve()
+            with _COMMIT_SHA_CACHE_LOCK:
+                _RESOLVED_ROOT_CACHE[raw_root] = resolved_root
+
+        with _COMMIT_SHA_CACHE_LOCK:
+            cached_present = resolved_root in _COMMIT_SHA_CACHE
+            git_sha = _COMMIT_SHA_CACHE.get(resolved_root)
+
+        if not cached_present:
+            computed: str | None = None
+            git_bin = shutil.which("git")
+            if git_bin is not None:
+                try:
+                    proc = subprocess.run(  # noqa: S603
+                        [git_bin, "rev-parse", "--short=12", "HEAD"],
+                        cwd=str(resolved_root),
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=2.0,
+                        check=False,
+                    )
+                    candidate = proc.stdout.strip().lower()
+                    if proc.returncode == 0 and _COMMIT_SHA_RE.fullmatch(candidate):
+                        computed = candidate
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            with _COMMIT_SHA_CACHE_LOCK:
+                _COMMIT_SHA_CACHE[resolved_root] = computed
+            git_sha = computed
+
+        if git_sha is not None:
+            return git_sha
 
         if self.env_lock_path.is_file():
             try:
@@ -311,4 +342,4 @@ class WorkbenchConfig:
         return "0000000"
 
 
-__all__ = ["WorkbenchConfig"]
+__all__ = ["WorkbenchConfig", "clear_commit_sha_cache"]

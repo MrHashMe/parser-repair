@@ -360,12 +360,14 @@ class Database:
         case_id: str | None = None,
         method: str | None = None,
         limit: int = 100,
+        offset: int = 0,
         conn: sqlite3.Connection | None = None,
     ) -> list[JobRow]:
         """List jobs matching optional filters ordered by `queued_at ASC`."""
         state_val = _as_opt_str(state)
         method_val = _as_opt_str(method)
         safe_limit = max(1, limit)
+        safe_offset = max(0, offset)
         with self._read_scope(conn) as c:
             rows = c.execute(
                 """
@@ -375,11 +377,45 @@ class Database:
                   AND (? IS NULL OR case_id = ?)
                   AND (? IS NULL OR method = ?)
                 ORDER BY queued_at ASC, rowid ASC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (state_val, state_val, case_id, case_id, method_val, method_val, safe_limit),
+                (
+                    state_val,
+                    state_val,
+                    case_id,
+                    case_id,
+                    method_val,
+                    method_val,
+                    safe_limit,
+                    safe_offset,
+                ),
             ).fetchall()
             return [_row_to_job(r) for r in rows]
+
+    def count_jobs(
+        self,
+        status: str | None = None,
+        *,
+        state: str | None = None,
+        case_id: str | None = None,
+        method: str | None = None,
+        conn: sqlite3.Connection | None = None,
+    ) -> int:
+        """Return exact job count matching optional filters via `SELECT COUNT(*)`."""
+        state_val = _as_opt_str(state if state is not None else status)
+        method_val = _as_opt_str(method)
+        with self._read_scope(conn) as c:
+            row = c.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM jobs
+                WHERE (? IS NULL OR state = ?)
+                  AND (? IS NULL OR case_id = ?)
+                  AND (? IS NULL OR method = ?)
+                """,
+                (state_val, state_val, case_id, case_id, method_val, method_val),
+            ).fetchone()
+            return 0 if row is None else int(row["cnt"])
 
     def claim_next_job(self, *, conn: sqlite3.Connection | None = None) -> JobRow | None:
         """Atomically claim the oldest `queued` job and transition it to `running`."""

@@ -1,8 +1,10 @@
 """Cross-platform Windows 11 + POSIX I/O, locking, fsync, permissions & watchdogs (Layer 0).
 
 Encapsulates all 5 platform-specific guarantees so upper layers remain portable:
-1. Exclusive file locks (`fcntl.flock` on POSIX; `msvcrt.locking` on Windows with
-   `>= 1` byte & `lseek(0)` before both lock and unlock; never unlinking open locks).
+1. Exclusive file locks (`fcntl.flock` on POSIX; Win32 `kernel32.LockFileEx` /
+   `UnlockFileEx` via `ctypes` on Windows so blocking locks wait in the kernel
+   with zero 1-second UCRT polling cliff and zero pre-lock write races; never
+   unlinking open lock files).
 2. Durable fsync (`fcntl.F_FULLFSYNC` on macOS; `os.fsync` elsewhere).
 3. Secret file permission checks (`0o600` bitmask on POSIX; regular non-symlink
    check + advisory note on Windows).
@@ -27,6 +29,53 @@ from parser_repair.errors import ReasonCode, WorkbenchError
 
 if sys.platform == "win32":
     import msvcrt
+    from ctypes import wintypes
+
+    _LOCKFILE_FAIL_IMMEDIATELY: int = 0x00000001
+    _LOCKFILE_EXCLUSIVE_LOCK: int = 0x00000002
+
+    class _OverlappedOffset(ctypes.Structure):
+        _fields_ = [
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+        ]
+
+    class _OverlappedUnion(ctypes.Union):
+        _fields_ = [
+            ("DUMMYSTRUCTNAME", _OverlappedOffset),
+            ("Pointer", ctypes.c_void_p),
+        ]
+
+    class _Overlapped(ctypes.Structure):
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("Internal", ctypes.c_size_t),
+            ("InternalHigh", ctypes.c_size_t),
+            ("DUMMYUNIONNAME", _OverlappedUnion),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _LockFileEx = _kernel32.LockFileEx
+    _LockFileEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    ]
+    _LockFileEx.restype = wintypes.BOOL
+
+    _UnlockFileEx = _kernel32.UnlockFileEx
+    _UnlockFileEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    ]
+    _UnlockFileEx.restype = wintypes.BOOL
 else:
     import fcntl
 
@@ -64,11 +113,15 @@ class FileLock:
         fd = os.open(str(self.lock_path), flags, 0o600)
         try:
             if sys.platform == "win32":
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"0")
-                os.lseek(fd, 0, os.SEEK_SET)
-                mode = msvcrt.LK_LOCK if self.blocking else msvcrt.LK_NBLCK
-                msvcrt.locking(fd, mode, 1)
+                handle = msvcrt.get_osfhandle(fd)
+                lock_flags = _LOCKFILE_EXCLUSIVE_LOCK | (
+                    0 if self.blocking else _LOCKFILE_FAIL_IMMEDIATELY
+                )
+                overlapped = _Overlapped()
+                ok = _LockFileEx(handle, lock_flags, 0, 1, 0, ctypes.byref(overlapped))
+                if not ok:
+                    err_code = ctypes.get_last_error()
+                    raise ctypes.WinError(err_code)
             else:
                 lock_flags = fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB)
                 fcntl.flock(fd, lock_flags)
@@ -89,8 +142,9 @@ class FileLock:
         self._fd = None
         try:
             if sys.platform == "win32":
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                handle = msvcrt.get_osfhandle(fd)
+                overlapped = _Overlapped()
+                _UnlockFileEx(handle, 0, 1, 0, ctypes.byref(overlapped))
             else:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         finally:

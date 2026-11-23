@@ -8,13 +8,16 @@ Detects out-of-band pipeline edits (`unapproved_write`) and active revoked appro
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
+from parser_repair.core.platform_io import FileLock
 from parser_repair.core.schemas import (
     canonical_json_bytes,
     sha256_prefixed,
@@ -91,94 +94,128 @@ def check_stream(
     outbox: OutboxWriter,
     config: WorkbenchConfig,
     raise_alarm_on_mismatch: bool = True,
+    acquire_lock: bool = True,
 ) -> ReconcileResult:
-    """Compare timestamp-stripped `sandbox-es` pipeline digest against latest `ok=1` activation."""
-    latest_any = db.get_latest_active_activation(stream, require_unrevoked=False)
-    latest_unrevoked = db.get_latest_active_activation(stream, require_unrevoked=True)
+    """Compare timestamp-stripped `sandbox-es` pipeline digest against latest `ok=1` activation.
 
-    if latest_any is not None and db.is_approval_revoked(latest_any.approval_sha256):
-        live_sha: str | None = None
-        try:
-            live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
-            live_sha = sha256_prefixed(
-                canonical_json_bytes(strip_es_pipeline_timestamps(live_body))
-            )
-        except WorkbenchError:
-            live_sha = None
-        if raise_alarm_on_mismatch:
-            _raise_reconcile_alarm(
+    Pass `acquire_lock=False` ONLY when the caller (e.g. `c9_release.activate_job` or
+    `c9_release.ack_alarms`) already holds `config.activation_lock_path`.
+    """
+    lock_ctx = (
+        FileLock(config.activation_lock_path, blocking=True)
+        if acquire_lock
+        else nullcontext()
+    )
+    with lock_ctx:
+        with db.read_conn() as rconn:
+            rconn.execute("BEGIN DEFERRED")
+            try:
+                latest_any = db.get_latest_active_activation(
+                    stream,
+                    require_unrevoked=False,
+                    conn=rconn,
+                )
+                latest_unrevoked = db.get_latest_active_activation(
+                    stream,
+                    require_unrevoked=True,
+                    conn=rconn,
+                )
+                latest_any_revoked = (
+                    db.is_approval_revoked(latest_any.approval_sha256, conn=rconn)
+                    if latest_any is not None
+                    else False
+                )
+            finally:
+                if rconn.in_transaction:
+                    rconn.execute("ROLLBACK")
+
+        if latest_any is not None and latest_any_revoked:
+            live_sha: str | None = None
+            try:
+                live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
+                live_sha = sha256_prefixed(
+                    canonical_json_bytes(strip_es_pipeline_timestamps(live_body))
+                )
+            except WorkbenchError:
+                live_sha = None
+            if raise_alarm_on_mismatch:
+                _raise_reconcile_alarm(
+                    reason_code=ReasonCode.APPROVAL_REVOKED,
+                    cas_digests=[latest_any.approval_sha256],
+                    adapter_is_mock=es_read.meta.is_mock,
+                    db=db,
+                    outbox=outbox,
+                    config=config,
+                )
+            return ReconcileResult(
+                ok=False,
+                stream=stream,
+                expected_sha256=latest_unrevoked.parser_sha256 if latest_unrevoked else None,
+                live_sha256=live_sha,
                 reason_code=ReasonCode.APPROVAL_REVOKED,
-                cas_digests=[latest_any.approval_sha256],
-                adapter_is_mock=es_read.meta.is_mock,
-                db=db,
-                outbox=outbox,
-                config=config,
+                detail=f"Active approval for stream '{stream}' has been revoked",
             )
-        return ReconcileResult(
-            ok=False,
-            stream=stream,
-            expected_sha256=latest_unrevoked.parser_sha256 if latest_unrevoked else None,
-            live_sha256=live_sha,
-            reason_code=ReasonCode.APPROVAL_REVOKED,
-            detail=f"Active approval for stream '{stream}' has been revoked",
-        )
 
-    live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
-    live_sha = sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(live_body)))
+        live_body = es_read.get_pipeline("sandbox-es", pipeline_id)
+        live_sha = sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(live_body)))
 
-    if latest_unrevoked is None:
-        if raise_alarm_on_mismatch:
-            _raise_reconcile_alarm(
+        if latest_unrevoked is None:
+            if raise_alarm_on_mismatch:
+                _raise_reconcile_alarm(
+                    reason_code=ReasonCode.UNAPPROVED_WRITE,
+                    cas_digests=[],
+                    adapter_is_mock=es_read.meta.is_mock,
+                    db=db,
+                    outbox=outbox,
+                    config=config,
+                )
+            return ReconcileResult(
+                ok=False,
+                stream=stream,
+                expected_sha256=None,
+                live_sha256=live_sha,
                 reason_code=ReasonCode.UNAPPROVED_WRITE,
-                cas_digests=[],
-                adapter_is_mock=es_read.meta.is_mock,
-                db=db,
-                outbox=outbox,
-                config=config,
+                detail=f"Stream '{stream}' has live pipeline on sandbox-es without an approved activation",
             )
-        return ReconcileResult(
-            ok=False,
-            stream=stream,
-            expected_sha256=None,
-            live_sha256=live_sha,
-            reason_code=ReasonCode.UNAPPROVED_WRITE,
-            detail=f"Stream '{stream}' has live pipeline on sandbox-es without an approved activation",
-        )
 
-    if live_sha != latest_unrevoked.parser_sha256:
-        if raise_alarm_on_mismatch:
-            _raise_reconcile_alarm(
+        if live_sha != latest_unrevoked.parser_sha256:
+            if raise_alarm_on_mismatch:
+                _raise_reconcile_alarm(
+                    reason_code=ReasonCode.UNAPPROVED_WRITE,
+                    cas_digests=[latest_unrevoked.parser_sha256],
+                    adapter_is_mock=es_read.meta.is_mock,
+                    db=db,
+                    outbox=outbox,
+                    config=config,
+                )
+            return ReconcileResult(
+                ok=False,
+                stream=stream,
+                expected_sha256=latest_unrevoked.parser_sha256,
+                live_sha256=live_sha,
                 reason_code=ReasonCode.UNAPPROVED_WRITE,
-                cas_digests=[latest_unrevoked.parser_sha256],
-                adapter_is_mock=es_read.meta.is_mock,
-                db=db,
-                outbox=outbox,
-                config=config,
+                detail=(
+                    f"Out-of-band sandbox-es mutation detected on '{stream}': "
+                    f"expected {latest_unrevoked.parser_sha256}, found {live_sha}"
+                ),
             )
+
         return ReconcileResult(
-            ok=False,
+            ok=True,
             stream=stream,
             expected_sha256=latest_unrevoked.parser_sha256,
             live_sha256=live_sha,
-            reason_code=ReasonCode.UNAPPROVED_WRITE,
-            detail=(
-                f"Out-of-band sandbox-es mutation detected on '{stream}': "
-                f"expected {latest_unrevoked.parser_sha256}, found {live_sha}"
-            ),
+            reason_code=None,
+            detail=f"Stream '{stream}' live sandbox-es digest matches approved activation",
         )
 
-    return ReconcileResult(
-        ok=True,
-        stream=stream,
-        expected_sha256=latest_unrevoked.parser_sha256,
-        live_sha256=live_sha,
-        reason_code=None,
-        detail=f"Stream '{stream}' live sandbox-es digest matches approved activation",
-    )
 
-
-def collect_required_cas_digests(db: Database, outbox: OutboxWriter) -> set[str]:
-    """Collect all CAS SHA-256 digests referenced by SQLite tables and flushed outbox records."""
+def collect_required_cas_digests(
+    db: Database,
+    outbox: OutboxWriter,
+    cases_dir: Path | None = None,
+) -> set[str]:
+    """Collect all CAS SHA-256 digests referenced by SQLite tables, outbox records, and cases."""
     required: set[str] = set()
     with db.read_conn() as rconn:
         for query in (
@@ -197,6 +234,26 @@ def collect_required_cas_digests(db: Database, outbox: OutboxWriter) -> set[str]
         for digest in rec.get("cas_digests", []):
             if isinstance(digest, str) and digest.startswith("sha256:") and len(digest) == 71:
                 required.add(digest)
+
+    if cases_dir is not None and cases_dir.is_dir():
+        for case_file in sorted(cases_dir.glob("*.json")):
+            if (
+                case_file.name.startswith(".tmp_")
+                or case_file.name == "manifest.json"
+                or case_file.name.endswith(".manual.json")
+            ):
+                continue
+            try:
+                doc = json.loads(case_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            for key in ("base_sha256", "oracle_sha256", "incident_sha256"):
+                val = doc.get(key)
+                if isinstance(val, str) and val.startswith("sha256:") and len(val) == 71:
+                    required.add(val)
+
     return required
 
 

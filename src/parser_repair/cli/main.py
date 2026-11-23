@@ -826,14 +826,14 @@ def _dispatch_direct(
     if cmd == "status":
         alarm_state = outbox.get_system_alarm_state()
         head_seq, _ = db.get_chain_head()
-        queued = db.list_jobs(state="queued", limit=100)
+        queue_depth = db.count_jobs(status="queued")
         running = db.list_jobs(state="running", limit=10)
         payload: dict[str, Any] = {
             "adapter_mode": "mock" if (es_read.meta.is_mock or resolved_llm.meta.is_mock) else "live",
             "rsigma_mode": "live" if shutil.which(config.rsigma_bin) is not None else "mock",
             "refuse_run": alarm_state.refuse_run,
             "open_alarms": alarm_state.open_alarms,
-            "queue_depth": len(queued),
+            "queue_depth": queue_depth,
             "running_job_id": running[0].job_id if running else None,
             "active_streams": db.list_active_streams(),
             "chain_head_seq": head_seq,
@@ -945,15 +945,23 @@ def _dispatch_direct(
         return _EXIT_OK
 
     if cmd == "jobs":
-        rows = db.list_jobs(
-            state=args.state,
-            case_id=args.case_id,
-            method=args.method,
-            limit=args.limit,
-        )
+        with db.read_conn() as rconn:
+            rows = db.list_jobs(
+                state=args.state,
+                case_id=args.case_id,
+                method=args.method,
+                limit=args.limit,
+                conn=rconn,
+            )
+            total = db.count_jobs(
+                state=args.state,
+                case_id=args.case_id,
+                method=args.method,
+                conn=rconn,
+            )
         _emit(
             {
-                "total": len(rows),
+                "total": total,
                 "jobs": [
                     {
                         "job_id": r.job_id,
