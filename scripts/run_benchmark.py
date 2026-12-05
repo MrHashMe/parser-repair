@@ -163,6 +163,7 @@ def run_benchmark_cli(
         "adapter_mode": mode,
         "adapter_is_mock": is_mock,
         "git_dirty": bool(git_dirty),
+        "git_commit": config.resolve_commit_sha() if git_err is None else None,
         "allow_dirty_override": bool(allow_dirty),
         "banner": (
             "[TIER 1 SANDBOX BENCHMARK — MOCKED ADAPTERS; LIVE MAC T2 PENDING]"
@@ -256,8 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"  Paired gain: {payload['paired_gain']['point']:+.1%} "
         f"(95% CI [{payload['paired_gain']['ci_lo']:+.1%}, {payload['paired_gain']['ci_hi']:+.1%}]) "
-        f"| MDE(80%)={payload['mde_80']:.2%} | Verdict={payload['verdict']} "
-        f"(smoke={payload.get('directional_smoke_verdict', 'N/A')})"
+        f"| Observed direction={payload.get('observed_direction')} | Verdict={payload['verdict']}"
     )
     return 0
 

@@ -1,0 +1,22 @@
+{
+  "schema": "execution-host-capabilities.v1",
+  "observed_utc": "2026-11-23T17:35:07.736544+00:00",
+  "os": "Windows",
+  "machine": "AMD64",
+  "python": "3.11.7",
+  "loopback_tcp": {
+    "passed": false,
+    "exception": "PermissionError",
+    "winerror": 10013
+  },
+  "ubuntu_uname": {
+    "exit_code": 4294967295,
+    "observed": "Wsl/E_ACCESSDENIED"
+  },
+  "docker_server": {
+    "exit_code": 1,
+    "observed": "Docker engine pipe missing"
+  },
+  "rsigma_on_path": false,
+  "terraform_on_path": false
+}

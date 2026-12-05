@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:dc7d3ad3-81ab-47d8-a62c-87316bb8a0da",
+  "serialNumber": "urn:uuid:4aa0f478-50c5-4183-b205-4fd49eac7dca",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-23T15:35:22Z",
+    "timestamp": "2026-12-05T20:10:16Z",
     "tools": [
       {
         "vendor": "MAAI-7102-002",
@@ -178,7 +178,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "eacb2c36973b8a8e3e0cb675469cf68b7aeebabdd9e1154dd4c0ed976dc0214a"
+          "content": "a451262ad2ce0c55d1aa7117e5d263154fa19373cbff34f49b01cf96d7c30bf0"
         }
       ]
     },
@@ -256,7 +256,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "cd3fd27d1f6ab9935ce05b6ae976f2586da97cdfd5ee9b06a75f6b42217cabe3"
+          "content": "970169dad7265a5c41cb18c0ad52599f7bf8a606c4bcef33ec9a95980fae6249"
         }
       ]
     },
@@ -274,13 +274,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "112"
+          "value": "113"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d459db2a66275fe193c0e9b2a58c6f380e6e62ea5ab34f120622fec57897fe4b"
+          "content": "38784ac1712b4835c2121fc39885ec91f5791e69b45082d743f905c172c99ffa"
         }
       ]
     },
@@ -350,13 +350,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "54"
+          "value": "55"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "a937b4873df0c603eac4d7e1d095b3d1868313c2a4c73a824febbbdfda865dc5"
+          "content": "97446cb8e787f19fbba3a74d158869619645696693f24749dd56bd36b0ced1f6"
         }
       ]
     },
@@ -424,13 +424,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "57"
+          "value": "58"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "91151bad4737abfc252611c853e57e3d14dc7e64151a2dd0949766ad33886c22"
+          "content": "a46706a2a36b51fce33891f83bc0b815e050e7f13d89051faee0304776722614"
         }
       ]
     },
@@ -474,13 +474,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "76"
+          "value": "77"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8a65ace9e32b983f9103df125b4ea77aaf7fe0d7d9b9c693f6e1c5aa27cadee3"
+          "content": "cd5790ff2708af49e4c39a33b0b3fb7504f87f9b9069d2c0721aa1f33e607358"
         }
       ]
     },
@@ -580,7 +580,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "49a62fd16aed48abb17cacee4277190bf68b556aaf39d0d13d8a290b16efa273"
+          "content": "7cf32a46342a84b86766e4f5fe8a4470e028ea79ec715232e8d9d3f7e3a64c5c"
         }
       ]
     },
@@ -606,7 +606,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "f39048ceab508686b6e649cbf49b190a3dd51e3bd20a9d9e0a4dac4710607983"
+          "content": "4a0fd9307c62fc44e0e67f74b69fd487742745aed8ae1e2ef6705e9c33a7b5af"
         }
       ]
     },
@@ -657,13 +657,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "2975"
+          "value": "2976"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8997353bb8feda292902c5f53c6b5000adc28b34ced2a48d1daadb6d74a10537"
+          "content": "70591f3a327db16efc962fb05fbada2beef4e24f378ef1233f66968f478de753"
         }
       ]
     },
@@ -811,7 +811,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "ea554b096af0ca296b6b8c31ec67aabea6faab78912961492ce3fff7f668b742"
+          "content": "4567522e0049c37d667c21b41180db4a94ea27ccb8fd5d03946e2c40d1d97b48"
         }
       ]
     },
@@ -837,7 +837,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d0945ba15449c56bc66c972a72fa46fec744ecc0ee1d17e551e3a9c29dc23cd0"
+          "content": "aa3277fc208a2ac449463bbad11cefd85ef829823175e56dd9a255e58890c547"
         }
       ]
     },
@@ -885,7 +885,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "cf9e01e1479669573f425aac78d86fe04d5d0675e5f0911b9df40fa968e2b738"
+          "content": "3d966ea1b300b569557266b63a027651c55608aab663814ac3be7bf11927655f"
         }
       ]
     },
@@ -957,13 +957,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "43"
+          "value": "44"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d07e699a5fe110f4796559b6399ac26b94a75a12bc20c0b353d462fb8c3564f1"
+          "content": "df409c93c973cb95ec3145e6e804645daa3e683af305cfbd80202ac7266524e5"
         }
       ]
     },
@@ -1007,13 +1007,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "356"
+          "value": "357"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "6e7732f12cb0bc6306deb1b4d9a91f57734986fd6dbdf68533ae92cf5ca8a920"
+          "content": "fb280b36d7714ca52776009246de3a947a73e8b22f551a08df63900cda9a73b6"
         }
       ]
     },
@@ -1057,13 +1057,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "10"
+          "value": "11"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "bd427fbec87f8f7fe6b4edbdf59fadadf6866383277973e8b40c9d964b152073"
+          "content": "f9935cc340eeedd227fae7aed864ee66daa28a8f17f3d9ff47aa477dfd0aa051"
         }
       ]
     },
@@ -1083,13 +1083,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "2492"
+          "value": "2493"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "db9a9385a09a2bfbc71059906ac1019216bc7b2ccb2ebf999a305eec1e97bba1"
+          "content": "99bfa157b9484ed6558b89d41459062195dc7bc7929f17504819db60d8c8fff2"
         }
       ]
     },
@@ -1107,13 +1107,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "570"
+          "value": "569"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d624fbbad5243c19f6b400c809a21f859150cf01afd61bcb38461626422e409f"
+          "content": "d92c77bac0fd1a6bdc6ebbbf19bdb280cb6f8eeed2837b9e8e4aa8d1211d8204"
         }
       ]
     },
@@ -1183,13 +1183,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "12"
+          "value": "13"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "0f234fdb5c5f4bcf09ea3360a0f861cab61d1c9380df9ba99c33ac8ecb046db8"
+          "content": "412e13e29b4b6bb679c516721acbb449c0e6b7e5c1b8512070bebc2eb213e77a"
         }
       ]
     },
@@ -1281,13 +1281,13 @@
       "properties": [
         {
           "name": "maai:record_entries",
-          "value": "88"
+          "value": "89"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "6820f12b37c5e3210da4c1e6c0ea8b99b84d8fd00051728bb16d0e1a7d795e5d"
+          "content": "3b749111d6b83890bf00fa7736b6ba531627ba8e51cfe80ac56fe09d7cb2016d"
         }
       ]
     }

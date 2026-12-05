@@ -45,6 +45,7 @@ from parser_repair.core.schemas import (
     strip_es_pipeline_timestamps,
 )
 from parser_repair.core.worker import RepairWorker
+from tests.release_fixtures import enroll_baseline
 
 _ASA_STREAM = "cisco-asa"
 _ASA_PIPE = "logs-cisco_asa.log-default"
@@ -206,6 +207,8 @@ def test_five_cycle_persistent_multi_stream_soak(
         var_dir=var_dir,
         adapter_mode="mock",
     )
+    enroll_baseline(cfg, _ASA_STREAM, _ASA_PIPE, asa_p0)
+    enroll_baseline(cfg, _FORTI_STREAM, _FORTI_PIPE, forti_p0)
     cfg.ensure_var_dirs()
 
     token = secrets.token_hex(24)

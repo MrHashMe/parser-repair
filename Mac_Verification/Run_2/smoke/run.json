@@ -1,0 +1,23 @@
+{
+  "target": "smoke",
+  "started_utc": "2026-11-23T18:38:52.892291+00:00",
+  "finished_utc": "2026-11-23T18:38:54.117561+00:00",
+  "command": [
+    "~/user/Downloads/04_MacBook_Retry/.venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_gate_boundaries.py"
+  ],
+  "returncode": 0,
+  "commit": "8f688a27b7a17c85e11102f67ce6b9961f33c01c",
+  "tracked_changes_before": "",
+  "chip": "Apple M5 Pro",
+  "macos": "27.2.1",
+  "machine": "arm64",
+  "python": "3.11.15",
+  "refreshed_artifacts": {},
+  "console_sha256": "e2289c230135b682d66e48107f8caab30f5b37878e8daf2e9fb92df9aebb1375",
+  "original_receipt_sha256": "6300feb21b4fa3589dc940c69c09071dc68cfa5ce0b8cc812ecb68f108ed0851",
+  "published_console_sha256": "e2289c230135b682d66e48107f8caab30f5b37878e8daf2e9fb92df9aebb1375"
+}

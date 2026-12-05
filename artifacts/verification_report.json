@@ -1,7 +1,7 @@
 {
   "ok": true,
   "strict": true,
-  "generated_at": "2026-11-23T15:35:34Z",
+  "generated_at": "2026-12-05T20:10:35Z",
   "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
   "checks": {
     "docs_specs_immutable": {
@@ -33,7 +33,9 @@
     "mutation_report": {
       "ok": true,
       "kill_rate": 1.0,
-      "total_mutants": 100
+      "total_mutants": 100,
+      "baseline_controlled_evidence": true,
+      "source_tree_matches": true
     },
     "chaos_report": {
       "ok": true,
@@ -44,6 +46,9 @@
       "ok": true,
       "rows": 64,
       "unique_cases": 16
+    },
+    "paired_summary_matches_runs": {
+      "ok": true
     },
     "figures": {
       "ok": true,
@@ -60,7 +65,7 @@
       "missing": false,
       "valid_pdf_header": true,
       "fitz_available": true,
-      "page_count": 13,
+      "page_count": 10,
       "matched_sections": [
         1,
         2,
@@ -82,10 +87,33 @@
       ],
       "leaks": []
     },
-    "historical_windows_spikes": {
+    "test_and_coverage_evidence": {
       "ok": true,
+      "pytest.xml": {
+        "tests": 701,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "coverage.xml": {
+        "lines-valid": 13500,
+        "lines-covered": 12644,
+        "branches-valid": 5228,
+        "branches-covered": 4425,
+        "combined_rate": 0.9114160615121742
+      }
+    },
+    "full_test_run_provenance": {
+      "ok": true,
+      "detail": "current inputs, complete inventory and matching output files"
+    },
+    "historical_windows_spikes": {
       "validation_dir_present": false,
-      "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2"
+      "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
+      "ok": true,
+      "status": "archived_predecessor_records",
+      "file_count": 8,
+      "current_deployment_verified": false
     }
   },
   "warnings": [],

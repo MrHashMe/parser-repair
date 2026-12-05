@@ -364,7 +364,9 @@ def _api_request(
             "WORKBENCH_API_URL is not configured",
             http_status=503,
         )
-    token = control_plane.load_api_bearer_token(config)
+    token = control_plane.load_api_bearer_token(
+        config, approval=control_plane.approval_route(path), check_distinct=False
+    )
 
     parsed = urlparse(config.api_url)
     host = parsed.hostname or "127.0.0.1"

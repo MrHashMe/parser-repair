@@ -12,11 +12,12 @@
 #   5. `parser-repair startup-recover` (crash recovery / reconcile)
 #   6. exec uvicorn parser_repair.api.app:app on 127.0.0.1:8000
 #
-# Non-Darwin hosts: pf and caffeinate steps are skipped with a warning.
+# Non-Darwin hosts can preview the runbook with --dry-run.
 #
 # Usage: scripts/startup_mac.sh [--dry-run] [--apply-pf] [--help]
 # =============================================================================
 set -eu
+umask 077
 
 DRY_RUN=0
 APPLY_PF=0
@@ -93,6 +94,7 @@ loaded_pf_rules() {
 step_pf() {
     log "step 1/6: pf anchor '$PF_ANCHOR' vs $PF_CONF"
     if [ "$IS_DARWIN" -ne 1 ]; then
+        [ "$DRY_RUN" -eq 1 ] || die "live Tier-2 bring-up requires macOS and active pf"
         warn "non-Darwin host ($(uname -s)): skipping pf anchor check"
         return 0
     fi
@@ -121,10 +123,10 @@ step_pf() {
         die "pf anchor '$PF_ANCHOR' contains no block rules; rerun with --apply-pf"
     fi
     if ! sudo pfctl -s info 2>/dev/null | grep -q 'Status: Enabled'; then
-        warn "pf is not enabled (sudo pfctl -E); anchor rules are inactive"
+        die "pf is not enabled (sudo pfctl -E); anchor rules are inactive"
     fi
     if ! sudo pfctl -s rules 2>/dev/null | grep -q "anchor \"$PF_ANCHOR\""; then
-        warn "main ruleset does not reference anchor \"$PF_ANCHOR\"; add: anchor \"$PF_ANCHOR\""
+        die "main ruleset does not reference anchor \"$PF_ANCHOR\"; add: anchor \"$PF_ANCHOR\""
     fi
     log "pf anchor '$PF_ANCHOR' OK ($loaded rules loaded, $expected expected)"
 }
@@ -185,6 +187,37 @@ step_llm_health() {
         printf "[dry-run] curl -fsS --noproxy '*' --max-time 5 %s\n" "$LLM_HEALTH_URL"
         return 0
     fi
+    for account in _assistant _llama; do
+        account_uid=$(id -u "$account") || die "required dedicated account $account is absent"
+        [ "$account_uid" != "$(id -u)" ] || die "operator must be distinct from $account"
+    done
+    [ "$(id -u)" != 0 ] || die "run the API as the unprivileged operator"
+    # Inspect effective permissions as the dedicated account. Never print secret contents.
+    state_dir="${WORKBENCH_VAR_DIR:-$ROOT/var}"
+    token_file="${WORKBENCH_API_TOKEN_FILE:-$state_dir/secrets/api.token}"
+    [ -d "$state_dir" ] && [ -s "$token_file" ] || die "initialize private workbench state and API token"
+    sudo -u _assistant id -u >/dev/null || die "could not check _assistant access"
+    if sudo -u _assistant test -x "$state_dir" || sudo -u _assistant test -r "$token_file"; then
+        die "_assistant has access to Workbench state; check ownership and directory permissions"
+    fi
+    docker_endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+    case "$docker_endpoint" in
+        unix:///*) docker_socket=${docker_endpoint#unix://} ;;
+        *) die "Tier-2 macOS requires a local Docker socket" ;;
+    esac
+    [ -S "$docker_socket" ] || die "local Docker socket unavailable"
+    if sudo -u _assistant test -w "$docker_socket"; then
+        die "_assistant has access to the Docker socket"
+    fi
+    listeners=$(sudo lsof -nP -a -iTCP:8080 -sTCP:LISTEN -Fun) || die "cannot verify llama listener ownership"
+    printf '%s\n' "$listeners" | grep -qx "u$(id -u _llama)" || die "llama listener must be owned by _llama"
+    if printf '%s\n' "$listeners" | grep '^u' | grep -qvx "u$(id -u _llama)"; then
+        die "unexpected additional listener owner on port 8080"
+    fi
+    printf '%s\n' "$listeners" | grep -q '^n' || die "cannot verify llama listener address"
+    if printf '%s\n' "$listeners" | grep '^n' | grep -qvx 'n127\.0\.0\.1:8080'; then
+        die "llama listener must bind IPv4 loopback only"
+    fi
     curl -fsS --noproxy '*' --max-time 5 "$LLM_HEALTH_URL" >/dev/null \
         || die "llama-server health check failed at $LLM_HEALTH_URL"
     log "llama-server healthy"
@@ -211,6 +244,9 @@ step_serve() {
     exec uvicorn parser_repair.api.app:create_app --factory --host "$API_HOST" --port "$API_PORT"
 }
 
+# Refuse a misleading mock run on the target-host path.
+[ "${WORKBENCH_ADAPTER_MODE:-live}" = live ] || die "Tier-2 startup requires WORKBENCH_ADAPTER_MODE=live"
+export WORKBENCH_ADAPTER_MODE=live
 step_pf
 step_caffeinate
 step_docker

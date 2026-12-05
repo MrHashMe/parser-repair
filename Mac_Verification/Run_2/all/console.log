@@ -1,0 +1,41 @@
+
+=== [ruff] ===
+$ ~/user/Downloads/04_MacBook_Retry/.venv/bin/python -m ruff check src/parser_repair tests tools scripts
+All checks passed!
+--- [ruff] PASS (0.63s) ---
+
+=== [mypy] ===
+$ ~/user/Downloads/04_MacBook_Retry/.venv/bin/python -m mypy src/parser_repair
+Success: no issues found in 40 source files
+--- [mypy] PASS (41.81s) ---
+
+=== [ast-check] ===
+$ ~/user/Downloads/04_MacBook_Retry/.venv/bin/python tools/ast_check.py
+[ast_check] PASS: checked 40 files, 0 violations
+--- [ast-check] PASS (0.57s) ---
+
+=== [spec-lints] ===
+$ ~/user/Downloads/04_MacBook_Retry/.venv/bin/python tools/lints.py
+[lints] PASS: 0 errors
+  - specs_integrity: OK {'spec_files': 16, 'schemas_valid': 14, 'sqlite_tables': 9, 'sqlite_triggers': 23, 'sqlite_indexes': 9}
+  - allowlist_parity: OK {'allowed_processors': ['convert', 'date', 'dissect', 'grok', 'gsub', 'json', 'kv', 'rename', 'set', 'split']}
+  - reason_codes_and_states: OK {'reason_codes_count': 30, 'job_states_count': 11}
+  - mermaid_html_clean: OK {'mermaid_blocks_checked': 19}
+--- [spec-lints] PASS (0.16s) ---
+
+=== [mutate-check] ===
+$ ~/user/Downloads/04_MacBook_Retry/.venv/bin/python tools/mutate_check.py --min-kill 0.85
+[mutate_check] FAIL: 88 killed, 0 timed_out, 0 survived, 12 invalid / 100 total (34 modules) = 88.0% (min 85.0%) in 38.98s
+  ! invalid M021: core/db.py:645 in claim_next_job (== -> !=; baseline_non_assertion_failure)
+  ! invalid M022: core/db.py:681 in transition_job (== -> !=; baseline_non_assertion_failure)
+  ! invalid M023: core/db.py:1098 in resolve_activation (== -> !=; baseline_non_assertion_failure)
+  ! invalid M024: core/db.py:1301 in select_monotonic_restore_target (is -> is not; baseline_non_assertion_failure)
+  ! invalid M025: core/db.py:688 in transition_job (== -> !=; baseline_non_assertion_failure)
+  ! invalid M030: core/outbox.py:86 in empty_timings_ms (is not -> is; baseline_non_assertion_failure)
+  ! invalid M031: core/outbox.py:249 in _validate_and_clean_non_lf_tail_unlocked (== -> !=; baseline_non_assertion_failure)
+  ! invalid M032: core/outbox.py:380 in _verify_sqlite_chain (!= -> ==; baseline_non_assertion_failure)
+  ! invalid M033: core/outbox.py:409 in _verify_sqlite_chain (!= -> ==; baseline_non_assertion_failure)
+  ! invalid M034: core/outbox.py:496 in _verify_and_recover_jsonl_unlocked (== -> !=; baseline_non_assertion_failure)
+  ! invalid M060: core/platform_io.py:219 in check_secret_file_permissions (guard: disable POSIX 0600 secret permission enforcement (if mode & 0o077 -> False); baseline_non_assertion_failure)
+  ! invalid M100: core/platform_io.py:521 in _sample_windows_process_rss_bytes (guard: disable non-win32 guard on Win64 GetProcessMemoryInfo RSS sampler (if -> False); non_assertion_failure)
+--- [mutate-check] FAIL (exit=1) (39.07s) ---

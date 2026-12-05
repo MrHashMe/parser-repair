@@ -1,5 +1,7 @@
 # State-of-the-Art Implementation Plan: AI-Assisted Security-Log Parser Repair
 
+> Planning and implementation history. For current acceptance, deployment requirements and measured results, use the [implementation report](IMPLEMENTATION_REPORT.md) and [evidence register](TESTING_AND_EVALUATION_EVIDENCE.md).
+
 **Project:** AI-Assisted Security-Log Parser Repair — *Frozen Tests, Human Approval, and Reversible Releases*  
 **Course:** `MAAI-7102-002` (MBZUAI MSc Applied AI) · **Instructor:** Professor Manzoor  
 **Author:** Ahmed Mohamed Alhashmi (`26021248`) · **Plan Version:** `v1.1` (`2026-11-23`, Red-Team Hardened against Board `#65`)  

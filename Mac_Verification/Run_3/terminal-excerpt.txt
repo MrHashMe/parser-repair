@@ -1,0 +1,22 @@
+Darwin 27.2.1 / arm64 / Python 3.11.15
+Source checkout 68fc94aabd400e35110146e72670bc631e064429
+[smoke] Exit 0, 0s
+TOTAL                                       13500    911   5228    721    91%
+FAILED tests/integration/test_api_fastapi.py::test_api_health_api_token_ok_live_host_testserver_and_replay_receive_disconnect
+FAILED tests/unit/test_tier2_live_tools.py::test_startup_mac_sh_dry_run_executes_nothing
+FAILED tests/unit/test_tier2_live_tools.py::test_http_llm_adapter_lmstudio_200_error_fallback_and_gbnf_normalize
+3 failed, 698 passed, 5 warnings in 174.59s (0:02:54)
+[test] Exit 1, 179s
+[mutate_check] PASS: 100 killed, 0 timed_out, 0 survived, 0 invalid / 100 total (34 modules) = 100.0% (min 85.0%) in 27.77s
+[check-arch] Exit 0, 32s
+[infra-plan] Exit 0, 0s
+[chaos] Exit 0, 3s
+[figures] Exit 0, 12s
+[sbom] Exit 0, 0s
+  PASS: 8/8 Chaos drills passed
+=== DEMO COMPLETE: ALL 7 STAGES PASSED in 5.39s ===
+[demo] Exit 0, 6s
+[verify_submission] FAIL (strict=True): 1 errors, 0 warnings
+  ! error: Invalid artifacts/pytest.xml: JUnit contains failed or errored tests
+[verify] Exit 1, 1s
+Incomplete run. Failed stages: test, verify

@@ -18,6 +18,7 @@ import ctypes
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -404,7 +405,7 @@ class MemorySample:
 
     used_bytes: int
     total_bytes: int
-    swap_used_bytes: int
+    swap_used_bytes: int | None
 
 
 class _MemoryStatusEx(ctypes.Structure):
@@ -561,7 +562,7 @@ def sample_process_rss_bytes() -> int:
         if _is_posix_host():
             return _fallback_posix_ru_maxrss_bytes()
     except Exception as exc:
-        logger.debug("Process RSS sampling unavailable (%s); defaulting to 0", type(exc).__name__)
+        logger.warning("Process RSS sampling unavailable (%s); defaulting to 0", type(exc).__name__)
         return 0
     return 0
 
@@ -598,55 +599,43 @@ def _sample_linux_meminfo() -> MemorySample:
     )
 
 
+def _darwin_probe(program: str, *args: str) -> str:
+    """Read a short, local telemetry command without confusing failure with zero usage."""
+    binary = shutil.which(program)
+    if binary is None:
+        return ""
+    try:
+        proc = subprocess.run(  # noqa: S603
+            [binary, *args], capture_output=True, text=True, encoding="utf-8",
+            timeout=2.0, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
 def _sample_darwin_memory() -> MemorySample:
-    """Sample macOS physical RAM via `sysctl` and `vm_stat`, falling back to current `ps` RSS."""
-    sysctl_bin = shutil.which("sysctl")
-    vm_stat_bin = shutil.which("vm_stat")
-    total = 0
-    if sysctl_bin is not None:
-        out = subprocess.run(  # noqa: S603
-            [sysctl_bin, "-n", "hw.memsize"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=2.0,
-            check=False,
-        )
-        if out.returncode == 0 and out.stdout.strip().isdigit():
-            total = int(out.stdout.strip())
-    used = 0
-    if vm_stat_bin is not None:
-        out = subprocess.run(  # noqa: S603
-            [vm_stat_bin],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=2.0,
-            check=False,
-        )
-        if out.returncode == 0:
-            page_size = 4096
-            pages_active = 0
-            pages_wired = 0
-            for line in out.stdout.splitlines():
-                if "page size of" in line:
-                    for tok in line.split():
-                        if tok.isdigit():
-                            page_size = int(tok)
-                            break
-                elif line.startswith("Pages active:"):
-                    raw = line.split(":", 1)[1].strip().rstrip(".")
-                    if raw.isdigit():
-                        pages_active = int(raw)
-                elif line.startswith("Pages wired down:"):
-                    raw = line.split(":", 1)[1].strip().rstrip(".")
-                    if raw.isdigit():
-                        pages_wired = int(raw)
-            used = (pages_active + pages_wired) * page_size
-    if used == 0:
-        ps_rss = _sample_darwin_ps_rss_bytes()
-        used = ps_rss if ps_rss is not None else _fallback_posix_ru_maxrss_bytes()
-    return MemorySample(used_bytes=used, total_bytes=total, swap_used_bytes=0)
+    """Estimate host use as physical RAM minus free/inactive pages, and read kernel swap use."""
+    total_text = _darwin_probe("sysctl", "-n", "hw.memsize")
+    stats = _darwin_probe("vm_stat")
+    page_size = re.search(r"page size of (\d+) bytes", stats)
+    free = re.search(r"^Pages free:\s*(\d+)\.", stats, re.MULTILINE)
+    inactive = re.search(r"^Pages inactive:\s*(\d+)\.", stats, re.MULTILINE)
+    swap_text = _darwin_probe("sysctl", "-n", "vm.swapusage")
+    used_swap = re.search(r"\bused\s*=\s*(\d+(?:\.\d+)?)\s*([BKMG])\b", swap_text)
+    swap = None
+    if used_swap:
+        unit = {"B": 1, "K": 1024, "M": 1024**2, "G": 1024**3}[used_swap[2]]
+        swap = int(float(used_swap[1]) * unit)
+    if not (total_text.isdigit() and page_size and free and inactive):
+        logger.warning("Darwin host RAM counters unavailable")
+        return MemorySample(0, 0, swap)
+    total = int(total_text)
+    available = (int(free[1]) + int(inactive[1])) * int(page_size[1])
+    if total <= 0 or available > total:
+        logger.warning("Inconsistent Darwin host RAM counters")
+        return MemorySample(0, 0, swap)
+    return MemorySample(total - available, total, swap)
 
 
 def sample_host_memory() -> MemorySample:
@@ -666,22 +655,19 @@ def sample_host_memory() -> MemorySample:
                     total_bytes=total_phys,
                     swap_used_bytes=swap_used,
                 )
-            return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
+            return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=None)
         if sys.platform.startswith("linux"):
             try:
                 return _sample_linux_meminfo()
             except OSError:
-                return MemorySample(
-                    used_bytes=sample_process_rss_bytes(),
-                    total_bytes=0,
-                    swap_used_bytes=0,
-                )
+                logger.warning("Linux host RAM counters unavailable")
+                return MemorySample(0, 0, None)
         if sys.platform == "darwin":
             return _sample_darwin_memory()
     except Exception as exc:
-        logger.debug("Host memory sampling failed; returning zeroed sample: %s", exc)
-        return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
-    return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
+        logger.warning("Host memory sampling failed (%s)", type(exc).__name__)
+        return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=None)
+    return MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=None)
 
 
 __all__ = [

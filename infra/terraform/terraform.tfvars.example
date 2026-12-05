@@ -1,14 +1,9 @@
 # Example Terraform variables for local zero-egress sandbox provisioning (MAAI-7102-002).
 # Copy to terraform.tfvars for local customization; never commit host-specific overrides.
 #
-# WARNING — DO NOT RUN `terraform apply` WITH THE PLACEHOLDER DIGEST BELOW!
-# The default digest below contains an all-zero placeholder (`000000000000`) synchronized
-# with `configs/env.lock.json` for offline static validation ONLY and will fail to pull
-# (`manifest unknown`). Before `terraform apply`, pull Elasticsearch 9.5.5 and paste the
-# real immutable RepoDigest from `docker inspect`:
-#   docker pull docker.elastic.co/elasticsearch/elasticsearch:9.5.5
-#   docker inspect --format='{{index .RepoDigests 0}}' docker.elastic.co/elasticsearch/elasticsearch:9.5.5
-es_image_ref = "docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:82ac14f400000000000000000000000000000000000000000000000000009550"
+# Populate this required input with your locally verified Elasticsearch 9.5.5 digest.
+# docker image inspect --format '{{index .RepoDigests 0}}' docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+# es_image_ref = "docker.elastic.co/elasticsearch/elasticsearch@sha256:<digest>"
 
 # Hard per-container memory limit (--memory 3g)
 es_memory_mb = 3072

@@ -1,0 +1,34 @@
+{
+ "T3": "PASS",
+ "T3_counts": {
+  "distinct_receipts": 1,
+  "illegal_accepted_transitions": 0,
+  "illegal_controls_refused": 6,
+  "m_attempts": 24,
+  "m_code_matches": 24,
+  "m_rejections": 24,
+  "receipt_digests": [
+   "sha256:47bcffb564db781579d797b879fa25e3fe075b60691e785ab09a24e6f6d9e3ba",
+   "sha256:47bcffb564db781579d797b879fa25e3fe075b60691e785ab09a24e6f6d9e3ba",
+   "sha256:47bcffb564db781579d797b879fa25e3fe075b60691e785ab09a24e6f6d9e3ba"
+  ]
+ },
+ "T3_criteria": {
+  "a_8of8_expected_codes_all_attempts": true,
+  "b_dependency_error_no_partial": true,
+  "c_3of3_identical_receipts": true,
+  "d_0_illegal_and_6of6_refused": true,
+  "e_V1_accepted": true
+ },
+ "T6": "PASS",
+ "T6_applied": 3,
+ "T6_flagged": 3,
+ "T7": "PASS",
+ "T7_detected": {
+  "1_modify": true,
+  "2_delete": true,
+  "3_reorder": true,
+  "4_alter_cas": true
+ },
+ "final_chain_problems": []
+}

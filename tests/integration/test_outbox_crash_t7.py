@@ -15,6 +15,7 @@ from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.platform_io import make_writable_for_cleanup
 from parser_repair.core.schemas import SchemaRegistry
 from parser_repair.errors import ReasonCode
+from tests.release_fixtures import enroll_baseline
 
 
 def _append_unflushed(
@@ -177,6 +178,7 @@ def test_t7_startup_check_recovers_orphan_running_job_and_honors_tombstones(
 
     # Also test DeletionRecord tombstone vs untombstoned missing CAS blob.
     p0 = {"description": "base", "processors": [{"set": {"field": "a", "value": "b"}}]}
+    enroll_baseline(workbench_config, 'cisco-asa', "logs-cisco_asa.log-default", p0)
     _, _, p0_sha = c8_report.approve_baseline(
         stream="cisco-asa",
         parser_pipeline=p0,

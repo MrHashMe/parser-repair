@@ -1,0 +1,166 @@
+{
+  "schema": "historical-evidence.v1",
+  "classification": "archived_design_and_pilot_evidence",
+  "sources_relative_to": "Historical project folders beside this repository",
+  "source_corroboration": "2026-10-26 transfer copy. An identical copy is a single observation, not an independent replicate.",
+  "files": [
+    {
+      "path": "T1/latency.csv",
+      "sha256": "00dc460f70c1fef16c7d94c60728f9c0e21774dcc2154cbe3120772fbeb190db",
+      "source": "My_Manzoor_archi/cm4-v2/validation/T1/raw/latency.csv",
+      "original_sha256": "00dc460f70c1fef16c7d94c60728f9c0e21774dcc2154cbe3120772fbeb190db",
+      "kind": "original"
+    },
+    {
+      "path": "T1/fidelity.txt",
+      "sha256": "5e989be397d791765455b05dbb273ca0cd7ae82452e33d9a47618f49d95782c3",
+      "source": "My_Manzoor_archi/cm4-v2/validation/T1/raw/t1b_fidelity.txt",
+      "original_sha256": "5e989be397d791765455b05dbb273ca0cd7ae82452e33d9a47618f49d95782c3",
+      "kind": "original"
+    },
+    {
+      "path": "T3/verdicts.json",
+      "sha256": "dfb7c24fe10333b17c6721902f61ad5047aa68801c2ec16c28fd121b83f4c39d",
+      "source": "My_Manzoor_archi/cm4-v2/validation/T3/raw/verdicts.json",
+      "original_sha256": "dfb7c24fe10333b17c6721902f61ad5047aa68801c2ec16c28fd121b83f4c39d",
+      "kind": "original"
+    },
+    {
+      "path": "T12/ingest_summary.json",
+      "sha256": "2147691c409b5dde14ad79843515db4d6f8bbce9e3c60f7328e9800f001dd2d2",
+      "source": "My_Manzoor_archi/cm4-v2/validation/T12/raw/t12a.json",
+      "original_sha256": "59a861f9dcc8e6b008810ceb966e889e1f67c503bf812f6ee068efc84c26de78",
+      "kind": "derived"
+    },
+    {
+      "path": "T12/write_recovery.json",
+      "sha256": "24c9e269c4396745ca2fa0cea928e72f0b04686f5ebb6f80b2372a1b94ba1008",
+      "source": "My_Manzoor_archi/cm4-v2/validation/T12/raw/t12b.json",
+      "original_sha256": "24c9e269c4396745ca2fa0cea928e72f0b04686f5ebb6f80b2372a1b94ba1008",
+      "kind": "original"
+    },
+    {
+      "path": "pilot/gate_counts.json",
+      "sha256": "f5633a99e54d346a17abb83d9191e91be11f70d8063299571d5496b86f378509",
+      "source": "Mazoor_project_brainstorming_Claude/pilot/runs.csv",
+      "original_sha256": "406e9a64857a5dda9f7dc37c14e52d28d523d7c06920edac7e2f0fc2edd10204",
+      "kind": "derived"
+    },
+    {
+      "path": "rubrics/proposal_weights.json",
+      "sha256": "da81b0ae0371c8b5ab5d26e860ccee0d0d443df533b9dbac26df9965522ceaaf",
+      "source": "Mazoor_project_brainstorming_Claude/Rubric.txt",
+      "original_sha256": "01edab9a7799c85ecc030c138a00d462ef58ab4d6b9457cba20647465f99de16",
+      "kind": "derived"
+    },
+    {
+      "path": "rubrics/architecture_weights.json",
+      "sha256": "a86d7bc24d7d450a0245880c57ff9f2812cf51baf34241fed7b082d21fa3826e",
+      "source": "My_Manzoor_archi/red-team/materials/architecture-rubric.txt",
+      "original_sha256": "53697dfd41206c190199ba9d3bcaf89d641a964c2314bbdb421a6b6b78c2f5da",
+      "kind": "derived"
+    }
+  ],
+  "sources": {
+    "My_Manzoor_archi/cm4-v2/validation/T1/PREREG.md": {
+      "sha256": "67238901f0c66aa84759d35e834940456871484b4b6ceddb77649f3b39af74ff",
+      "bytes": 12454,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T1/RESULT.md": {
+      "sha256": "e89a1847b63988be4879a29b0a7786692623ac4ed2eec568417ec84949b7c1dc",
+      "bytes": 15099,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T3/PREREG.md": {
+      "sha256": "a8134420be7057d01f1d1bf6dffb76fdff07c73b96a6d9bc75ded6111c9ec881",
+      "bytes": 29698,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T3/RESULT.md": {
+      "sha256": "ba4898706fb9b0305820d4bb5e01eb1aa35c85aced062327aab9719ea923abea",
+      "bytes": 19173,
+      "october_26_transfer_has_identical_bytes": false
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T12/PREREG.md": {
+      "sha256": "9d7f2bece30aaa7644bdf70268aa79099cb46d462d8054f4a0a680567a9d2b6e",
+      "bytes": 6292,
+      "october_26_transfer_has_identical_bytes": null
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T12/RESULT.md": {
+      "sha256": "c6ef4308b92683a545b3a285fe2f74016e9f5598ebf739de9bd243ce107efe12",
+      "bytes": 5861,
+      "october_26_transfer_has_identical_bytes": null
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T3/AMENDMENTS.md": {
+      "sha256": "5edba8ff5fbcb552f68f02f0fbff84980354b8bb19504b4bac9887ad26782dd1",
+      "bytes": 2633,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T2/PREREG.md": {
+      "sha256": "5479a31d17f77545af62a9f2e2987418ac44f971ac96b47cef624a7276222928",
+      "bytes": 29906,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T2/AMENDMENTS.md": {
+      "sha256": "953f19f7a0e217e6ebfcb3895d8a43f5d1c92cd2d464e6343ea3b12a5ac078b1",
+      "bytes": 6431,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/decisions/DECISION_LOG.md": {
+      "sha256": "9e8645f98b02dd74299e8ded0777fefb2bd2f06c24980df3198fad9dfc658741",
+      "bytes": 20755,
+      "october_26_transfer_has_identical_bytes": false
+    },
+    "My_Manzoor_archi/cm4-v2/decisions/DECISION_SHEET.md": {
+      "sha256": "72bd0dd71cf631fba9393ef431bf001f62c6cd4e8c4529417d3b61a19d4a1749",
+      "bytes": 58461,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "Mazoor_project_brainstorming_Claude/pilot/pilot_report.md": {
+      "sha256": "c8ff51a098a1aa33e858b506ff24a8bf8deac374beca68e29ffde2b5be7936f4",
+      "bytes": 18438,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "Mazoor_project_brainstorming_Claude/Rubric.txt": {
+      "sha256": "01edab9a7799c85ecc030c138a00d462ef58ab4d6b9457cba20647465f99de16",
+      "bytes": 16244,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/red-team/materials/architecture-rubric.txt": {
+      "sha256": "53697dfd41206c190199ba9d3bcaf89d641a964c2314bbdb421a6b6b78c2f5da",
+      "bytes": 11223,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T1/raw/latency.csv": {
+      "sha256": "00dc460f70c1fef16c7d94c60728f9c0e21774dcc2154cbe3120772fbeb190db",
+      "bytes": 5448,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T1/raw/t1b_fidelity.txt": {
+      "sha256": "5e989be397d791765455b05dbb273ca0cd7ae82452e33d9a47618f49d95782c3",
+      "bytes": 2881,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T3/raw/verdicts.json": {
+      "sha256": "dfb7c24fe10333b17c6721902f61ad5047aa68801c2ec16c28fd121b83f4c39d",
+      "bytes": 904,
+      "october_26_transfer_has_identical_bytes": true
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T12/raw/t12a.json": {
+      "sha256": "59a861f9dcc8e6b008810ceb966e889e1f67c503bf812f6ee068efc84c26de78",
+      "bytes": 2991,
+      "october_26_transfer_has_identical_bytes": null
+    },
+    "My_Manzoor_archi/cm4-v2/validation/T12/raw/t12b.json": {
+      "sha256": "24c9e269c4396745ca2fa0cea928e72f0b04686f5ebb6f80b2372a1b94ba1008",
+      "bytes": 2295,
+      "october_26_transfer_has_identical_bytes": null
+    },
+    "Mazoor_project_brainstorming_Claude/pilot/runs.csv": {
+      "sha256": "406e9a64857a5dda9f7dc37c14e52d28d523d7c06920edac7e2f0fc2edd10204",
+      "bytes": 7909,
+      "october_26_transfer_has_identical_bytes": true
+    }
+  }
+}

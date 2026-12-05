@@ -1,0 +1,23 @@
+{
+  "target": "all",
+  "started_utc": "2026-11-23T18:38:54.182945+00:00",
+  "finished_utc": "2026-11-23T18:40:16.473929+00:00",
+  "command": [
+    "~/user/Downloads/04_MacBook_Retry/.venv/bin/python",
+    "tools/tasks.py",
+    "all"
+  ],
+  "returncode": 1,
+  "commit": "8f688a27b7a17c85e11102f67ce6b9961f33c01c",
+  "tracked_changes_before": "",
+  "chip": "Apple M5 Pro",
+  "macos": "27.2.1",
+  "machine": "arm64",
+  "python": "3.11.15",
+  "refreshed_artifacts": {
+    "mutation_report.json": "9d849d650402b279e14ce2e7ceb5ddd36cde903bd33622fe3702f216443b4ef0"
+  },
+  "console_sha256": "c0fec4dd7a3661ec2c8361101a70cad1d082744f8e28c3a55f1be0257e9508bd",
+  "original_receipt_sha256": "7420a92f16277ba8d887ea463a97c44a9194229ebc79b86c05381118339bb6e4",
+  "published_console_sha256": "ef3367cf54c3007bb0887261e6abcf26851ca1f951cb9210af15ae9a881c0363"
+}

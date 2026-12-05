@@ -8,6 +8,7 @@ and ADR-020 C9 write-chokepoint boundaries.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import math
@@ -24,7 +25,7 @@ from parser_repair.adapters.es_docker import DockerESAdapter
 from parser_repair.adapters.es_mock import MockESAdapter
 from parser_repair.adapters.llm_http import HttpLLMAdapter
 from parser_repair.adapters.llm_mock import MockLLMAdapter
-from parser_repair.config import WorkbenchConfig
+from parser_repair.config import MAX_MANUAL_PATCH_BYTES, WorkbenchConfig
 from parser_repair.core import (
     c1_monitor,
     c2_store,
@@ -36,7 +37,7 @@ from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database, JobRow
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
-from parser_repair.core.platform_io import check_secret_file_permissions
+from parser_repair.core.platform_io import check_secret_file_permissions, durable_fsync
 from parser_repair.core.schemas import (
     SchemaRegistry,
     canonical_json_bytes,
@@ -49,7 +50,6 @@ from parser_repair.errors import ReasonCode, WorkbenchError
 
 logger = logging.getLogger(__name__)
 
-MAX_MANUAL_PATCH_BYTES: int = 65_536
 _HEX64_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}\Z")
 _SIGMA_ALLOWED_SUFFIXES: frozenset[str] = frozenset({".yml", ".yaml"})
 _TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
@@ -140,11 +140,11 @@ def rsigma_mode_for(config: WorkbenchConfig) -> Literal["live", "mock"]:
     return "live" if shutil.which(config.rsigma_bin) is not None else "mock"
 
 
-def load_api_bearer_token(config: WorkbenchConfig) -> str:
-    """Validate permissions and read the loopback API bearer token file fail-closed."""
-    check_secret_file_permissions(config.api_token_file)
+def _read_token(path: Path) -> str:
+    """Read one owner-only credential without including its value in diagnostics."""
+    check_secret_file_permissions(path)
     try:
-        token = config.api_token_file.read_text(encoding="utf-8").strip()
+        token = path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError) as exc:
         raise WorkbenchError(
             ReasonCode.DEPENDENCY_ERROR,
@@ -158,6 +158,29 @@ def load_api_bearer_token(config: WorkbenchConfig) -> str:
             http_status=503,
         )
     return token
+
+
+def approval_route(path: str) -> bool:
+    """Identify the two operations which can create a release approval."""
+    return path == "/v1/approvals/baseline" or bool(
+        re.fullmatch(r"/v1/jobs/[^/]+/approve", path)
+    )
+
+
+def load_api_bearer_token(
+    config: WorkbenchConfig, *, approval: bool = False, check_distinct: bool = True
+) -> str:
+    """Select the configured role credential and refuse ambiguous dual-role setup."""
+    if not approval or config.approval_token_file is None:
+        return _read_token(config.api_token_file)
+    reviewer = _read_token(config.approval_token_file)
+    if check_distinct and hmac.compare_digest(
+        _read_token(config.api_token_file).encode(), reviewer.encode()
+    ):
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR, "Role credentials must differ", http_status=503
+        )
+    return reviewer
 
 
 def _sigma_violation(detail: str) -> WorkbenchError:
@@ -846,6 +869,40 @@ def encode_manual_patch_bytes(payload: dict[str, Any] | str | None) -> bytes | N
     return raw
 
 
+def _persist_new_manual_patch(directory: Path, job_id: str, data: bytes) -> None:
+    """Durably stage input while the new queue row is still invisible to other workers."""
+    path = directory / f"{job_id}.manual.json"
+    created = False
+    try:
+        with path.open("xb") as output:
+            created = True
+            output.write(data)
+            output.flush()
+            durable_fsync(output.fileno())
+        if os.name == "posix":
+            parent_fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+    except OSError as exc:
+        if created:
+            path.unlink(missing_ok=True)
+        raise WorkbenchError(
+            ReasonCode.DEPENDENCY_ERROR, "Could not persist manual input", http_status=503
+        ) from exc
+
+
+def clean_uncommitted_manual_inputs(db: Database, directory: Path) -> None:
+    """Remove only generated manual inputs whose queue insert never committed."""
+    with db.write_tx() as conn:
+        for path in directory.glob("job-*.manual.json"):
+            if re.fullmatch(r"job-[a-f0-9]{12}\.manual\.json", path.name):
+                job_id = path.name.removesuffix(".manual.json")
+                if db.get_job(job_id, conn=conn) is None:
+                    path.unlink(missing_ok=True)
+
+
 def submit_job(
     *,
     case_id: str,
@@ -868,7 +925,11 @@ def submit_job(
             http_status=503,
         )
 
-    c2_store.load_case_bundle(case_id, config.cases_dir)
+    bundle = c2_store.load_case_bundle(case_id, config.cases_dir)
+    if bundle.stream != stream:
+        raise WorkbenchError(
+            ReasonCode.SCHEMA_VIOLATION, "Case belongs to a different stream", http_status=409
+        )
 
     if method == "manual":
         if manual_bytes is None:
@@ -885,18 +946,12 @@ def submit_job(
             )
 
     job_id = f"job-{uuid.uuid4().hex[:12]}"
-    job = db.enqueue_job(
-        job_id=job_id,
-        stream=stream,
-        case_id=case_id,
-        method=method,
-        mode=mode,
-    )
-    if manual_bytes is not None:
-        manual_file = config.cases_dir / f"{job_id}.manual.json"
-        manual_file.parent.mkdir(parents=True, exist_ok=True)
-        manual_file.write_bytes(manual_bytes)
-
+    with db.write_tx() as conn:
+        job = db.enqueue_job(
+            job_id=job_id, stream=stream, case_id=case_id, method=method, mode=mode, conn=conn
+        )
+        if method == "manual" and manual_bytes is not None:
+            _persist_new_manual_patch(config.cases_dir, job_id, manual_bytes)
     if run_immediately:
         job = worker.run_job_by_id(job_id, manual_patch_bytes=manual_bytes)
     return job

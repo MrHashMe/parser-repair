@@ -466,6 +466,7 @@ class RSigmaRunner:
                     str(rules_path),
                     "--output-format",
                     "ndjson",
+                    "--include-event",
                     "-e",
                     f"@{tmp_path}",
                 ],
@@ -484,7 +485,7 @@ class RSigmaRunner:
                     continue
                 rec = json.loads(stripped)
                 if not isinstance(rec, dict):
-                    continue
+                    raise ValueError("Invalid Sigma match record")
                 header = rec.get("header")
                 event_obj = rec.get("event")
                 if isinstance(header, dict) or isinstance(event_obj, dict):
@@ -501,8 +502,9 @@ class RSigmaRunner:
                 else:
                     eid = str(rec.get("_workbench_event_id") or rec.get("event_id") or "")
                     rule_id = str(rec.get("rule_id") or rec.get("id") or "")
-                if eid in hits_by_event and rule_id:
-                    hits_by_event[eid].add(rule_id)
+                if eid not in hits_by_event or not rule_id:
+                    raise ValueError("Unattributable Sigma match record")
+                hits_by_event[eid].add(rule_id)
             return hits_by_event
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -536,6 +538,16 @@ class RSigmaRunner:
             try:
                 exp_hits = self._run_live_rsigma(resolved_bin, rules_path, expected_events)
                 act_hits = self._run_live_rsigma(resolved_bin, rules_path, actual_events)
+                known_rules = {
+                    str(r.get("id") or r.get("title") or f"rule-{i + 1}")
+                    for i, r in enumerate(rules)
+                }
+                if any(
+                    not hits.issubset(known_rules)
+                    for matrix in (exp_hits, act_hits)
+                    for hits in matrix.values()
+                ):
+                    raise ValueError("Unknown rule in Sigma match record")
             except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                 logger.error("Live rsigma evaluation failed closed: %s", type(exc).__name__)
                 return SigmaEvalResult(

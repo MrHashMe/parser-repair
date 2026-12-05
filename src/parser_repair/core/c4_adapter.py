@@ -310,7 +310,7 @@ def invoke_c4(
             observed = exc.context.get("observed_tok_s")
             if isinstance(observed, (int, float)) and not isinstance(observed, bool):
                 threshold = _THROTTLE_SPEED_RATIO * config.t2_median_tok_s
-                if float(observed) < threshold:
+                if 0 <= observed < threshold:
                     raise WorkbenchError(
                         ReasonCode.DEPENDENCY_ERROR,
                         "LLM timed out under severe throttling (<75% T2 median speed)",

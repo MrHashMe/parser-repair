@@ -41,7 +41,7 @@
     "p50": 3117.726,
     "p95": 6483.894
   },
-  "gate_threshold_schema_valid_rate": 0.95,
+  "gate_threshold_schema_valid_rate": 0.99,
   "gate_pass": false,
   "per_call": [
     {
@@ -1676,5 +1676,12 @@
       "completion_tokens": 312,
       "latency_ms": 3893.922
     }
-  ]
+  ],
+  "screen_type": "diagnostic_replay",
+  "historical_threshold": 0.95,
+  "required_distinct_prompts": 100,
+  "verified_distinct_prompt_count": null,
+  "first_schema_valid_by_slug": 26,
+  "first_attempt_case_count": 32,
+  "qualification_status": "insufficient_distinct_prompt_evidence"
 }

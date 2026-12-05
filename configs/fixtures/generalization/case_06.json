@@ -1,0 +1,172 @@
+[
+  {
+    "event_id": "kv-asa-1",
+    "message": "Dec 18 2026 04:30:01 asa-lab-2 %ASA-6-113039: VPN source.ip=192.0.2.11;group=ops;user.name=ria",
+    "expected": {
+      "message": "Dec 18 2026 04:30:01 asa-lab-2 %ASA-6-113039: VPN source.ip=192.0.2.11;group=ops;user.name=ria",
+      "cisco": {
+        "asa": {
+          "timestamp": "Dec 18 2026 04:30:01",
+          "severity": "6",
+          "kv_body": "source.ip=192.0.2.11;group=ops;user.name=ria",
+          "group": "ops"
+        }
+      },
+      "observer": {
+        "hostname": "asa-lab-2"
+      },
+      "event": {
+        "code": "113039",
+        "module": "cisco_asa"
+      },
+      "user": {
+        "name": "ria"
+      },
+      "@timestamp": "2026-12-18T04:30:01Z",
+      "source": {
+        "ip": "192.0.2.11"
+      }
+    }
+  },
+  {
+    "event_id": "kv-asa-2",
+    "message": "Dec 18 2026 04:30:02 asa-lab-2 %ASA-6-113039: VPN user.name=\"team blue\";source.ip=192.0.2.12;group=ops-east",
+    "expected": {
+      "message": "Dec 18 2026 04:30:02 asa-lab-2 %ASA-6-113039: VPN user.name=\"team blue\";source.ip=192.0.2.12;group=ops-east",
+      "cisco": {
+        "asa": {
+          "timestamp": "Dec 18 2026 04:30:02",
+          "severity": "6",
+          "kv_body": "user.name=\"team blue\";source.ip=192.0.2.12;group=ops-east",
+          "group": "ops-east"
+        }
+      },
+      "observer": {
+        "hostname": "asa-lab-2"
+      },
+      "event": {
+        "code": "113039",
+        "module": "cisco_asa"
+      },
+      "user": {
+        "name": "team blue"
+      },
+      "@timestamp": "2026-12-18T04:30:02Z",
+      "source": {
+        "ip": "192.0.2.12"
+      }
+    }
+  },
+  {
+    "event_id": "kv-asa-3",
+    "message": "Dec 18 2026 04:30:03 asa-lab-2 %ASA-6-113039: VPN group=eng;trace=quiet;source.ip=192.0.2.13;user.name=li",
+    "expected": {
+      "message": "Dec 18 2026 04:30:03 asa-lab-2 %ASA-6-113039: VPN group=eng;trace=quiet;source.ip=192.0.2.13;user.name=li",
+      "cisco": {
+        "asa": {
+          "timestamp": "Dec 18 2026 04:30:03",
+          "severity": "6",
+          "kv_body": "group=eng;trace=quiet;source.ip=192.0.2.13;user.name=li",
+          "group": "eng"
+        }
+      },
+      "observer": {
+        "hostname": "asa-lab-2"
+      },
+      "event": {
+        "code": "113039",
+        "module": "cisco_asa"
+      },
+      "user": {
+        "name": "li"
+      },
+      "@timestamp": "2026-12-18T04:30:03Z",
+      "source": {
+        "ip": "192.0.2.13"
+      }
+    }
+  },
+  {
+    "event_id": "kv-asa-4",
+    "message": "Dec 18 2026 04:30:04 asa-lab-2 %ASA-6-113039: VPN user.name=amina;group=lab",
+    "expected": {
+      "message": "Dec 18 2026 04:30:04 asa-lab-2 %ASA-6-113039: VPN user.name=amina;group=lab",
+      "cisco": {
+        "asa": {
+          "timestamp": "Dec 18 2026 04:30:04",
+          "severity": "6",
+          "kv_body": "user.name=amina;group=lab",
+          "group": "lab"
+        }
+      },
+      "observer": {
+        "hostname": "asa-lab-2"
+      },
+      "event": {
+        "code": "113039",
+        "module": "cisco_asa"
+      },
+      "user": {
+        "name": "amina"
+      },
+      "@timestamp": "2026-12-18T04:30:04Z"
+    }
+  },
+  {
+    "event_id": "kv-asa-5",
+    "message": "Dec 18 2026 04:30:05 asa-lab-2 %ASA-6-113039: VPN source.ip=192.0.2.14;user.name=wei",
+    "expected": {
+      "message": "Dec 18 2026 04:30:05 asa-lab-2 %ASA-6-113039: VPN source.ip=192.0.2.14;user.name=wei",
+      "cisco": {
+        "asa": {
+          "timestamp": "Dec 18 2026 04:30:05",
+          "severity": "6",
+          "kv_body": "source.ip=192.0.2.14;user.name=wei"
+        }
+      },
+      "observer": {
+        "hostname": "asa-lab-2"
+      },
+      "event": {
+        "code": "113039",
+        "module": "cisco_asa"
+      },
+      "user": {
+        "name": "wei"
+      },
+      "@timestamp": "2026-12-18T04:30:05Z",
+      "source": {
+        "ip": "192.0.2.14"
+      }
+    }
+  },
+  {
+    "event_id": "kv-asa-6",
+    "message": "Dec 18 2026 04:30:06 asa-lab-2 %ASA-6-113039: VPN group=\"lab;blue\";user.name=salim;source.ip=192.0.2.15",
+    "expected": {
+      "message": "Dec 18 2026 04:30:06 asa-lab-2 %ASA-6-113039: VPN group=\"lab;blue\";user.name=salim;source.ip=192.0.2.15",
+      "cisco": {
+        "asa": {
+          "timestamp": "Dec 18 2026 04:30:06",
+          "severity": "6",
+          "kv_body": "group=\"lab;blue\";user.name=salim;source.ip=192.0.2.15",
+          "group": "lab;blue"
+        }
+      },
+      "observer": {
+        "hostname": "asa-lab-2"
+      },
+      "event": {
+        "code": "113039",
+        "module": "cisco_asa"
+      },
+      "user": {
+        "name": "salim"
+      },
+      "@timestamp": "2026-12-18T04:30:06Z",
+      "source": {
+        "ip": "192.0.2.15"
+      }
+    }
+  }
+]

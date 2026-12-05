@@ -1,0 +1,39 @@
+{
+  "source": "04_MacBook_test_1.zip",
+  "publication": "Selected original receipt fields; home-directory prefix replaced in the published console logs.",
+  "runs": [
+    {
+      "target": "smoke",
+      "chip": "Apple M5 Pro",
+      "macos": "27.2.1",
+      "machine": "arm64",
+      "python": "3.11.15",
+      "started_utc": "2026-11-23T18:21:48.780578+00:00",
+      "finished_utc": "2026-11-23T18:21:50.983669+00:00",
+      "returncode": 0,
+      "commit": "a7e08cee2fd843b1601f66e8ea8a29ebc498bc56",
+      "tracked_changes_before": "",
+      "refreshed_artifacts": {},
+      "original_receipt_sha256": "6f4abf9c61421136238028fb6a5c82e4c0f2889325954c0d821cf4504c18f13e",
+      "original_console_sha256": "e2289c230135b682d66e48107f8caab30f5b37878e8daf2e9fb92df9aebb1375",
+      "published_log_sha256": "e2289c230135b682d66e48107f8caab30f5b37878e8daf2e9fb92df9aebb1375"
+    },
+    {
+      "target": "all",
+      "chip": "Apple M5 Pro",
+      "macos": "27.2.1",
+      "machine": "arm64",
+      "python": "3.11.15",
+      "started_utc": "2026-11-23T18:21:51.048699+00:00",
+      "finished_utc": "2026-11-23T18:22:44.058125+00:00",
+      "returncode": 1,
+      "commit": "a7e08cee2fd843b1601f66e8ea8a29ebc498bc56",
+      "tracked_changes_before": "",
+      "refreshed_artifacts": {},
+      "original_receipt_sha256": "bab6578ec8519b48bacb7a1dfae2c38a77c263189e0e33d3252881355e9699d6",
+      "original_console_sha256": "64f635faf4ecb9b55f9adeef526f036bc0dea339797ee493a9997958423d057c",
+      "published_log_sha256": "516823f84846e1a7d47ca80e0b781debd547495c67da2948e10d6040dba6d8a7"
+    }
+  ],
+  "source_zip_sha256": "a86ca8633432e3890faa83fd31cac8b3dc9c653c3747d4e1f79f8ec4c544a6d4"
+}

@@ -1,0 +1,117 @@
+{
+ "b1": {
+  "after_restore": {
+   "digest": "fc76fdf36b6ca016539a8213e5cd6fb3d45a7158d4c5888b5fd5d9e620280373",
+   "names": [
+    "t12-active",
+    "t12-keep"
+   ],
+   "status": 200,
+   "wall": 0.216
+  },
+  "curl_after_client_timeout": 1,
+  "curl_exit_s": 0.4,
+  "curl_left": 0,
+  "hung_readback": {
+   "outcome": "client_timeout",
+   "wall": 5.006
+  },
+  "landed": "v1",
+  "put": {
+   "outcome": "client_timeout",
+   "wall": 5.022
+  },
+  "readback_after_curl": {
+   "digest": "c8cee7f9e3d51921a0162d47f7873b66228f52e8f66f465acd94e9676a268c24",
+   "names": [
+    "t12-active",
+    "t12-keep"
+   ],
+   "status": 200,
+   "wall": 0.221
+  },
+  "readback_at_once": {
+   "outcome": "returned",
+   "value": {
+    "digest": "c8cee7f9e3d51921a0162d47f7873b66228f52e8f66f465acd94e9676a268c24",
+    "names": [
+     "t12-active",
+     "t12-keep"
+    ],
+    "status": 200,
+    "wall": 0.214
+   },
+   "wall": 0.214
+  },
+  "restore_put": 200
+ },
+ "b2": {
+  "after_restart": {
+   "digest": "fc76fdf36b6ca016539a8213e5cd6fb3d45a7158d4c5888b5fd5d9e620280373",
+   "names": [
+    "t12-active",
+    "t12-keep"
+   ],
+   "status": 200,
+   "wall": 0.293
+  },
+  "before": {
+   "digest": "fc76fdf36b6ca016539a8213e5cd6fb3d45a7158d4c5888b5fd5d9e620280373",
+   "names": [
+    "t12-active",
+    "t12-keep"
+   ],
+   "status": 200,
+   "wall": 0.215
+  },
+  "put": {
+   "outcome": "client_timeout",
+   "wall": 5.026
+  }
+ },
+ "b3": {
+  "after_restart": {
+   "digest": "858b2dde85f72b5a27193391a804d28ab0fe38aec32f6546d7aa458b8e1bcd25",
+   "names": [
+    "t12-active",
+    "t12-keep"
+   ],
+   "status": 200,
+   "wall": 0.31
+  },
+  "before": {
+   "digest": "858b2dde85f72b5a27193391a804d28ab0fe38aec32f6546d7aa458b8e1bcd25",
+   "names": [
+    "t12-active",
+    "t12-keep"
+   ],
+   "status": 200,
+   "wall": 0.219
+  },
+  "put": 200
+ },
+ "base": {
+  "digest": "fc76fdf36b6ca016539a8213e5cd6fb3d45a7158d4c5888b5fd5d9e620280373",
+  "names": [
+   "t12-active",
+   "t12-keep"
+  ],
+  "status": 200,
+  "wall": 0.222
+ },
+ "base_equals_local_v0": true,
+ "expect": {
+  "0": "fc76fdf36b6ca016",
+  "1": "c8cee7f9e3d51921",
+  "2": "f53db3c9eba3555b",
+  "3": "858b2dde85f72b5a"
+ },
+ "pass": true,
+ "verdicts": {
+  "1_timeouts": true,
+  "2_after_curl_v0_or_v1": true,
+  "3_restore_v0": true,
+  "4_b2_previous": true,
+  "5_b3_persists": true
+ }
+}

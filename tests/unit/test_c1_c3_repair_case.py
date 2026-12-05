@@ -452,16 +452,10 @@ def test_c3_localizer_detects_all_four_divergence_kinds(project_root: Path) -> N
     r9 = localize_suspects(
         pipeline=c9["base_pipeline_body"], shown_failing=c9["shown_failing"], es_read=es1
     )
-    assert r9.suspects[0] == {
-        "rank": 1,
-        "pointer": "/processors/1",
-        "divergence_kind": "pipeline_error",
-    }
-    assert r9.suspects[1] == {
-        "rank": 2,
-        "pointer": "/processors/0",
-        "divergence_kind": "upstream_setter",
-    }
+    assert list(r9.suspects[:2]) == [
+        {"rank": 1, "pointer": "/processors/1", "divergence_kind": "pipeline_error"},
+        {"rank": 2, "pointer": "/processors/0", "divergence_kind": "upstream_setter"},
+    ]
     # Hints must NEVER leak raw log line content
     for h in r9.hints:
         assert "%ASA-" not in h and "%FTD-" not in h

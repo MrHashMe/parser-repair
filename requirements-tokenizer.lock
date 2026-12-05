@@ -1,0 +1,2 @@
+# Optional offline token counting integration exercised in CI.
+tokenizers==0.22.2

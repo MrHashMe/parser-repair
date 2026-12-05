@@ -1,0 +1,316 @@
+{
+  "schema": "paired-sensitivity.v1",
+  "source_csv_sha256": "e9a683f931bcc12b95afbbb7f12ec9c427987ded0e3a3d22f6999f19934861c1",
+  "population": "Recorded C4 and B1 v1 outcomes on the same cases; ablations excluded.",
+  "recorded_adapter_flags": {
+    "llm_is_mock": [
+      "0"
+    ],
+    "es_is_mock": [
+      "1"
+    ],
+    "rsigma_is_mock": [
+      "1"
+    ]
+  },
+  "outcome": "Automated gate pass",
+  "counts": {
+    "cases": 32,
+    "c4_passed": 7,
+    "b1_passed": 16,
+    "both": 3,
+    "c4_only": 4,
+    "b1_only": 13,
+    "neither": 12,
+    "gain_pp": -28.125
+  },
+  "exact_paired_case_test": {
+    "b_c4_only": 4,
+    "c_b1_only": 13,
+    "p_value": 0.049042
+  },
+  "by_family": {
+    "group_count": 14,
+    "groups": {
+      "checkpoint": {
+        "cases": 1,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 1,
+        "gain_pp": 0.0
+      },
+      "cisco_asa_acl": {
+        "cases": 3,
+        "c4_passed": 3,
+        "b1_passed": 2,
+        "both": 2,
+        "c4_only": 1,
+        "b1_only": 0,
+        "neither": 0,
+        "gain_pp": 33.333333
+      },
+      "cisco_asa_admin": {
+        "cases": 2,
+        "c4_passed": 0,
+        "b1_passed": 1,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 1,
+        "neither": 1,
+        "gain_pp": -50.0
+      },
+      "cisco_asa_auth": {
+        "cases": 3,
+        "c4_passed": 1,
+        "b1_passed": 1,
+        "both": 0,
+        "c4_only": 1,
+        "b1_only": 1,
+        "neither": 1,
+        "gain_pp": 0.0
+      },
+      "cisco_asa_conn": {
+        "cases": 6,
+        "c4_passed": 1,
+        "b1_passed": 6,
+        "both": 1,
+        "c4_only": 0,
+        "b1_only": 5,
+        "neither": 0,
+        "gain_pp": -83.333333
+      },
+      "cisco_asa_ips": {
+        "cases": 3,
+        "c4_passed": 1,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 1,
+        "b1_only": 0,
+        "neither": 2,
+        "gain_pp": 33.333333
+      },
+      "cisco_asa_nat": {
+        "cases": 4,
+        "c4_passed": 1,
+        "b1_passed": 2,
+        "both": 0,
+        "c4_only": 1,
+        "b1_only": 2,
+        "neither": 1,
+        "gain_pp": -25.0
+      },
+      "cisco_asa_vpn": {
+        "cases": 2,
+        "c4_passed": 0,
+        "b1_passed": 2,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 2,
+        "neither": 0,
+        "gain_pp": -100.0
+      },
+      "fortinet": {
+        "cases": 1,
+        "c4_passed": 0,
+        "b1_passed": 1,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 1,
+        "neither": 0,
+        "gain_pp": -100.0
+      },
+      "fortinet_ips": {
+        "cases": 1,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 1,
+        "gain_pp": 0.0
+      },
+      "fortinet_transfer": {
+        "cases": 1,
+        "c4_passed": 0,
+        "b1_passed": 1,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 1,
+        "neither": 0,
+        "gain_pp": -100.0
+      },
+      "fortinet_vpn": {
+        "cases": 1,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 1,
+        "gain_pp": 0.0
+      },
+      "linux_ssh": {
+        "cases": 2,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 2,
+        "gain_pp": 0.0
+      },
+      "paloalto": {
+        "cases": 2,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 2,
+        "gain_pp": 0.0
+      }
+    },
+    "equal_group_weight_gain_pp": -27.97619,
+    "case_weight_gain_percentile_95_interval_pp": [
+      -55.5556,
+      0.0
+    ],
+    "exact_group_sign_test": {
+      "pos_clusters": 2,
+      "neg_clusters": 6,
+      "tied_clusters": 6,
+      "p_value": 0.289062
+    }
+  },
+  "by_stream": {
+    "group_count": 5,
+    "groups": {
+      "checkpoint-firewall": {
+        "cases": 1,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 1,
+        "gain_pp": 0.0
+      },
+      "cisco-asa": {
+        "cases": 23,
+        "c4_passed": 7,
+        "b1_passed": 14,
+        "both": 3,
+        "c4_only": 4,
+        "b1_only": 11,
+        "neither": 5,
+        "gain_pp": -30.434783
+      },
+      "fortinet-firewall": {
+        "cases": 4,
+        "c4_passed": 0,
+        "b1_passed": 2,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 2,
+        "neither": 2,
+        "gain_pp": -50.0
+      },
+      "linux-sshd": {
+        "cases": 2,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 2,
+        "gain_pp": 0.0
+      },
+      "panw-panos": {
+        "cases": 2,
+        "c4_passed": 0,
+        "b1_passed": 0,
+        "both": 0,
+        "c4_only": 0,
+        "b1_only": 0,
+        "neither": 2,
+        "gain_pp": 0.0
+      }
+    },
+    "equal_group_weight_gain_pp": -16.086957,
+    "case_weight_gain_percentile_95_interval_pp": [
+      -37.5,
+      0.0
+    ],
+    "exact_group_sign_test": {
+      "pos_clusters": 0,
+      "neg_clusters": 2,
+      "tied_clusters": 3,
+      "p_value": 0.5
+    }
+  },
+  "leave_one_stream_out": {
+    "checkpoint-firewall": {
+      "cases": 31,
+      "c4_passed": 7,
+      "b1_passed": 16,
+      "both": 3,
+      "c4_only": 4,
+      "b1_only": 13,
+      "neither": 11,
+      "gain_pp": -29.032258
+    },
+    "cisco-asa": {
+      "cases": 9,
+      "c4_passed": 0,
+      "b1_passed": 2,
+      "both": 0,
+      "c4_only": 0,
+      "b1_only": 2,
+      "neither": 7,
+      "gain_pp": -22.222222
+    },
+    "fortinet-firewall": {
+      "cases": 28,
+      "c4_passed": 7,
+      "b1_passed": 14,
+      "both": 3,
+      "c4_only": 4,
+      "b1_only": 11,
+      "neither": 10,
+      "gain_pp": -25.0
+    },
+    "linux-sshd": {
+      "cases": 30,
+      "c4_passed": 7,
+      "b1_passed": 16,
+      "both": 3,
+      "c4_only": 4,
+      "b1_only": 13,
+      "neither": 10,
+      "gain_pp": -30.0
+    },
+    "panw-panos": {
+      "cases": 30,
+      "c4_passed": 7,
+      "b1_passed": 16,
+      "both": 3,
+      "c4_only": 4,
+      "b1_only": 13,
+      "neither": 10,
+      "gain_pp": -30.0
+    }
+  },
+  "bootstrap_seed": 42,
+  "bootstrap_replicates": 10000,
+  "interpretation": [
+    "Gain is C4 minus B1 in percentage points. Counts reconstruct every denominator.",
+    "Each retained case has equal weight in the overall and leave-one-stream-out rows.",
+    "Equal-group estimates give each observed family or stream one vote irrespective of size.",
+    "Percentile intervals resample entire observed groups with replacement. Few groups limit precision.",
+    "The paired exact test assumes independent cases. Group sign tests assume independent group signs and omit ties.",
+    "These retrospective diagnostics do not establish calibration, an audited gain or an adoption verdict."
+  ]
+}

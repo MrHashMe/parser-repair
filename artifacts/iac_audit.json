@@ -1,6 +1,10 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T15:35:33Z",
+  "generated_at": "2026-12-05T20:10:34Z",
+  "static_validation_ok": true,
+  "mode": "configuration_audit",
+  "preflight_passed": null,
+  "deployment_verified": false,
   "terraform": {
     "ok": true,
     "errors": [],
@@ -13,7 +17,8 @@
       ],
       "tfvars_example_present": true,
       "tmpfs_mode_bound_to_var": true,
-      "es_digest_is_placeholder": true,
+      "es_digest_required_input": true,
+      "es_digest_is_placeholder": false,
       "terraform_cli": "not_installed"
     }
   },

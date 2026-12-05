@@ -244,6 +244,32 @@ def test_rsigma_live_cli_dispatch_mocked(monkeypatch: pytest.MonkeyPatch) -> Non
     assert res.vacuous is False
 
 
+@pytest.mark.parametrize("result_kind", ["valid", "unattributed", "unknown_event", "unknown_rule", "malformed"])
+def test_flat_match_requires_correlation_and_known_rule(monkeypatch, result_kind) -> None:
+    eid = _eid("wire-contract")
+    monkeypatch.setattr("shutil.which", lambda _: "/test/rsigma")
+
+    def run(cmd, **kwargs):
+        assert "--include-event" in cmd
+        match = {"rule_id": "asa-001-tcp-conn-built", "event": {"_workbench_event_id": eid}}
+        if result_kind == "unattributed":
+            del match["event"]
+        elif result_kind == "unknown_event":
+            match["event"]["_workbench_event_id"] = "unseen"
+        elif result_kind == "unknown_rule":
+            match["rule_id"] = "absent"
+        data = json.dumps([] if result_kind == "malformed" else match)
+        return subprocess.CompletedProcess(cmd, 0, data + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = RSigmaRunner().evaluate(rules_path=SIGMA_RULES_PATH,
+                                     expected_events=[(eid, {})], actual_events=[(eid, {})])
+    assert result.engine_errors == (0 if result_kind == "valid" else 1)
+    if result_kind == "valid":
+        assert not result.vacuous
+        assert any(row["actual_alert"] for row in result.per_event_verdicts)
+
+
 def test_rsigma_023_live_cli_contract_nested_ndjson(monkeypatch: pytest.MonkeyPatch) -> None:
     """Contract fixture verifying exact rsigma 0.23.0 CLI args and nested NDJSON parsing."""
     runner = RSigmaRunner(rsigma_bin="rsigma")
@@ -258,9 +284,8 @@ def test_rsigma_023_live_cli_contract_nested_ndjson(monkeypatch: pytest.MonkeyPa
 
     def fake_rsigma_023(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         captured_cmds.append(list(cmd))
-        # Assert exact rsigma 0.23.0 CLI wire syntax:
-        # [bin, "engine", "eval", "-r", <rules_path>, "--output-format", "ndjson", "-e", "@<tmp_jsonl>"]
-        assert cmd[:7] == [
+        # Event bodies carry the per-input ID needed to attribute a reported alert.
+        assert cmd[:8] == [
             "/usr/local/bin/rsigma",
             "engine",
             "eval",
@@ -268,10 +293,11 @@ def test_rsigma_023_live_cli_contract_nested_ndjson(monkeypatch: pytest.MonkeyPa
             str(SIGMA_RULES_PATH),
             "--output-format",
             "ndjson",
+            "--include-event",
         ]
-        assert cmd[7] == "-e"
-        assert cmd[8].startswith("@")
-        event_file = Path(cmd[8][1:])
+        assert cmd[8] == "-e"
+        assert cmd[9].startswith("@")
+        event_file = Path(cmd[9][1:])
         assert event_file.is_file()
         loaded = [
             json.loads(line)

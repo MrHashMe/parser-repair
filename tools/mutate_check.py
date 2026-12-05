@@ -1,22 +1,19 @@
-"""Non-Destructive Fast Parallel AST Mutation Testing Gate.
+"""Run a curated sample of AST mutations against temporary source copies.
 
-NEVER modifies `src/` in-place! Copies `src/parser_repair/` into an isolated
-`tempfile.TemporaryDirectory()`, applies curated high-value decision mutations
-(`34` balanced core FSM/gate/persistence mutants + `66` surgical security,
-concurrency, and pipeline guard mutants = `100` total mutants across all 34
-functional non-init modules, with `>= 2` mutants per module), runs targeted fast
-pytest suites in parallel subprocesses (`timeout=45 s`) with `PYTHONPATH` +
-pytest `pythonpath` override pointing strictly to the mutated copy, writes
-`artifacts/mutation_report.json`, and exits `0` iff `timed_out == 0` AND strict
-`kill_rate = killed / total >= --min-kill` (default `0.85`).
+A kill requires a passing baseline and a matching test's call-phase assertion
+under the mutated source. The gate requires zero invalid runs, zero timeouts,
+and at least the selected minimum kill fraction (default 85%). The JSON report
+records the source digest, sampling counts and evidence for each outcome.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import concurrent.futures
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -24,21 +21,27 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import pytest
+
 # Target trusted modules -> fast focused pytest files exercising their invariants
+_CLI_LIFECYCLE = "tests/e2e/test_e2e_asa_lifecycle.py::test_e2e_cli_subcommands_direct_mode"
 MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
     "core/c5_linter.py": (
         "tests/unit/test_c4_c5.py",
     ),
     "core/c6_c7_gates.py": (
+        _CLI_LIFECYCLE,
         "tests/adversarial/test_rt3_gates_es_sigma.py::test_rt3_high4_g6_broadened_captures_and_thompson_prefixed_redos",
         "tests/unit/test_gates_c6_c7.py",
     ),
     "core/c8_report.py": (
+        _CLI_LIFECYCLE,
         "tests/unit/test_c8_c9_ops.py::test_c8_escape_html_bidi_and_control_chars",
         "tests/unit/test_c8_c9_ops.py::test_c8_render_csp_mock_banner_and_strips_llm_rationale",
         "tests/unit/test_c8_c9_ops.py::test_c8_approve_reject_superseded_and_revoke",
@@ -55,6 +58,7 @@ MODULE_TEST_MAP: dict[str, tuple[str, ...]] = {
         "tests/unit/test_c8_c9_ops.py::test_h3_activate_job_commits_superseded_on_concurrent_revocation",
     ),
     "core/db.py": (
+        _CLI_LIFECYCLE,
         "tests/unit/test_storage_spine.py",
         "tests/unit/test_c8_c9_ops.py::test_c9_monotonic_outcome_alarm_restore_p2_p1_p0_manual_recovery",
     ),
@@ -190,7 +194,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="Duplicate zip member names",
         description="guard: disable duplicate zip member check in verify_evidence_zip (if -> False)",
         test_files=(
-            "tests/adversarial/test_rt1_security_fuzz.py::test_rt1_03_evidence_zip_blocks_duplicates_drive_letters_and_symlinks",
+            "tests/unit/test_tools_and_iac.py::test_verify_archive_manifest_blocks_zip_slip_duplicates_symlinks_and_corrupt_files",
         ),
     ),
     TargetedGuardSpec(
@@ -208,10 +212,10 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
     TargetedGuardSpec(
         guard_key="evaluator_adr033_n_clusters",
         rel_module="core/evaluator.py",
-        function_name="symmetric_verdict",
+        function_name="symmetric_verdict_reason",
         mode="disable_if",
         test_substr="n_clusters < 2",
-        body_substr="Inconclusive",
+        body_substr="below_min_clusters_k2",
         description="guard: disable ADR-033 n_clusters < 2 -> Inconclusive guard (if -> False)",
         test_files=(
             "tests/adversarial/test_rt3_pipeline_eval.py::test_crit2_symmetric_verdict_adr033_all_branches",
@@ -358,7 +362,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="Invalid bearer token",
         description="guard: disable constant-time Bearer token comparison (if not hmac.compare_digest -> False)",
         test_files=(
-            "tests/integration/test_api_fastapi.py::test_api_auth_boundaries_and_health_degradation",
+            "tests/unit/test_evidence_integrity.py::test_request_header_policy_without_transport",
         ),
     ),
     TargetedGuardSpec(
@@ -370,7 +374,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="return True",
         description="guard: bypass loopback Host header DNS-rebinding check (if -> True)",
         test_files=(
-            "tests/adversarial/test_rt1_security_fuzz.py::test_rt1_06_07_09_13_14_api_auth_host_size_strict_json_and_headers",
+            "tests/unit/test_evidence_integrity.py::test_request_header_policy_without_transport",
         ),
     ),
     TargetedGuardSpec(
@@ -563,6 +567,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         description="guard: disable MockESAdapter banned/unknown processor rejection (if handler is None -> False)",
         test_files=(
             "tests/unit/test_adapters.py::test_mock_es_convert_errors_ignore_failure_and_banned_processor",
+            "tests/e2e/test_e2e_asa_lifecycle.py::test_cli_scan_reports_drift_with_an_unknown_optional_processor",
         ),
     ),
     TargetedGuardSpec(
@@ -598,7 +603,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="ReasonCode.OVERSIZE",
         description="guard: disable HttpLLMAdapter 64 KiB inner completion content cap (if -> False)",
         test_files=(
-            "tests/unit/test_adapters.py::test_http_llm_adapter_large_tokenize_and_inner_content_cap",
+            "tests/unit/test_evidence_integrity.py::test_llm_byte_limit_at_boundary_without_transport",
         ),
     ),
     TargetedGuardSpec(
@@ -610,7 +615,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="ReasonCode.OVERSIZE",
         description="guard: disable HttpLLMAdapter non-JSON reply 64 KiB cap (if -> False)",
         test_files=(
-            "tests/unit/test_adapters.py::test_http_llm_adapter_loopback_validation_live_server_and_caps",
+            "tests/unit/test_evidence_integrity.py::test_llm_byte_limit_at_boundary_without_transport",
         ),
     ),
     TargetedGuardSpec(
@@ -718,7 +723,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="return _EXIT_REFUSAL",
         description="guard: disable CLI exit-code-2 mapping for policy/refuse_run ReasonCodes (if -> False)",
         test_files=(
-            "tests/integration/test_api_fastapi.py::test_cli_timeout_manual_utf8_streams_map_and_branch_coverage",
+            "tests/unit/test_evidence_integrity.py::test_cli_refusal_and_timeout_contract_without_transport",
         ),
     ),
     TargetedGuardSpec(
@@ -730,7 +735,7 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
         body_substr="http_timeout must be a finite positive number",
         description="guard: disable CLI non-finite/non-positive HTTP timeout guard (if -> False)",
         test_files=(
-            "tests/integration/test_api_fastapi.py::test_cli_timeout_manual_utf8_streams_map_and_branch_coverage",
+            "tests/unit/test_evidence_integrity.py::test_cli_refusal_and_timeout_contract_without_transport",
         ),
     ),
     TargetedGuardSpec(
@@ -832,10 +837,10 @@ TARGETED_GUARD_MUTANTS: tuple[TargetedGuardSpec, ...] = (
     TargetedGuardSpec(
         guard_key="evaluator_adr033_min_cases_guard",
         rel_module="core/evaluator.py",
-        function_name="symmetric_verdict",
+        function_name="symmetric_verdict_reason",
         mode="disable_if",
         test_substr="c4_ci.n_cases < min_req",
-        body_substr="Inconclusive",
+        body_substr="below_min_cases_n",
         description="guard: disable ADR-033 n < require_min_cases -> Inconclusive power gate (if -> False)",
         test_files=(
             "tests/unit/test_b1_evaluator.py::test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict",
@@ -957,8 +962,10 @@ class MutantOutcome:
     line: int
     kind: str
     description: str
-    status: str  # "killed" | "survived" | "timeout"
+    status: str  # "killed" | "survived" | "timeout" | "invalid"
     elapsed_s: float
+    reason: str
+    failing_test: str | None = None
 
 
 def _is_type_checking_if(node: ast.If) -> bool:
@@ -1497,56 +1504,196 @@ def select_curated_mutants(
     return selected
 
 
+@dataclass(frozen=True)
+class _TestRun:
+    """Only bounded test identifiers and outcomes leave the temporary report."""
+
+    state: str
+    passed: frozenset[tuple[str, str]] = frozenset()
+    failed: tuple[str, str] | None = None
+
+
+def _violated_raises_expectation(item: pytest.Item, error: BaseException) -> bool:
+    """Recognize a wrong exception escaping an explicit single-type pytest.raises block."""
+    if isinstance(error, (OSError, ImportError, MemoryError)) or not isinstance(error, Exception):
+        return False
+    frame = error.__traceback__
+    path = Path(str(item.path))
+    while frame is not None:
+        if frame.tb_frame.f_code.co_filename == str(path):
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError, SyntaxError):
+                return False
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.With) or len(node.items) != 1:
+                    continue
+                if not node.body[0].lineno <= frame.tb_lineno <= (node.end_lineno or 0):
+                    continue
+                call = node.items[0].context_expr
+                if not isinstance(call, ast.Call) or len(call.args) != 1:
+                    continue
+                if ast.unparse(call.func) != "pytest.raises" or not isinstance(call.args[0], ast.Name):
+                    continue
+                scope = frame.tb_frame
+                # Resolve only a simple class name from the actual test frame; never execute source.
+                name = call.args[0].id
+                expected = scope.f_locals.get(name, scope.f_globals.get(name, vars(builtins).get(name)))
+                if (scope.f_globals.get("pytest") is pytest and isinstance(expected, type)
+                        and issubclass(expected, Exception) and not isinstance(error, expected)):
+                    return True
+        frame = frame.tb_next
+    return False
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> None:
+    """Mark the final call exception by type before pytest emits its JUnit result."""
+    if call.when == "call" and call.excinfo is not None:
+        is_assertion = call.excinfo.errisinstance((AssertionError, pytest.fail.Exception))
+        if is_assertion:
+            item.user_properties.append(("mutation_call_assertion", "assertion_failed"))
+        elif _violated_raises_expectation(item, call.excinfo.value):
+            item.user_properties.append(("mutation_call_assertion", "wrong_exception_type"))
+
+
+def _run_selectors(
+    src: Path,
+    root: Path,
+    selectors: tuple[str, ...],
+    xml: Path,
+    timeout: float,
+) -> _TestRun:
+    """Run the exact selectors with one source root and collect pytest call-phase evidence."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(src), str(Path(__file__).resolve().parent), env.get("PYTHONPATH", "")]
+    )
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # The isolated child run owns its arguments and writes only its private JUnit evidence.
+    env.pop("PYTEST_ADDOPTS", None)
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:pytest_cov",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "mutate_check",
+        "-o",
+        "addopts=",
+        "-o",
+        f"pythonpath={src}",
+        "--junitxml",
+        str(xml),
+        *selectors,
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=root,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            return _TestRun(f"pytest_exit_{result.returncode}")
+        root_node = ET.parse(xml).getroot()  # noqa: S314 -- private report written by pytest
+    except subprocess.TimeoutExpired:
+        return _TestRun("timeout")
+    except (OSError, ET.ParseError):
+        return _TestRun("unreadable_result")
+
+    passed: set[tuple[str, str]] = set()
+    failed: tuple[str, str] | None = None
+    failure_kind = ""
+    other_failure = None
+    other_id = None
+    for case in root_node.iter("testcase"):
+        test_id = case.get("classname", ""), case.get("name", "")
+        if not all(test_id) or case.find("error") is not None:
+            other_failure = "setup_collection_or_teardown_error"
+            other_id = test_id
+            continue
+        if case.find("skipped") is not None:
+            continue
+        failure = case.find("failure")
+        if failure is None:
+            passed.add(test_id)
+        else:
+            # Only pytest assertions or explicit pytest failures establish an assertion kill.
+            # A transport failure, filesystem error, or interpreter exit is inconclusive.
+            marker = case.find("./properties/property[@name='mutation_call_assertion']")
+            kind = marker.get("value") if marker is not None else None
+            if kind not in ("assertion_failed", "wrong_exception_type"):
+                other_failure = other_failure or "non_assertion_failure"
+                other_id = other_id or test_id
+            elif failed is None:
+                failed = test_id
+                failure_kind = kind
+    if result.returncode == 0 and passed and failed is None and other_failure is None:
+        return _TestRun("passed", frozenset(passed))
+    if result.returncode == 1 and failed is not None:
+        return _TestRun(failure_kind, frozenset(passed), failed)
+    return _TestRun(other_failure or "no_matching_test_evidence", frozenset(passed), other_id)
+
+
+def _source_tree_digest(root: Path) -> str:
+    """Identify the exact Python source snapshot tested, including uncommitted changes."""
+    digest = hashlib.sha256()
+    for source in sorted(root.rglob("*.py")):
+        digest.update(source.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
+    return "sha256:" + digest.hexdigest()
+
+
 def _execute_single_mutant(
     spec: MutantSpec,
     project_root: Path,
     base_src_copy: Path,
     work_root: Path,
     timeout_s: float,
+    baseline: _TestRun | None = None,
 ) -> MutantOutcome:
     """Run targeted pytest against an isolated mutated copy of `src/parser_repair/`."""
     t0 = time.monotonic()
     mutant_dir = work_root / spec.mutant_id
     mutant_src = mutant_dir / "src"
-    shutil.copytree(base_src_copy, mutant_src)
-
-    target_file = mutant_src / "parser_repair" / spec.rel_module
-    orig_source = target_file.read_text(encoding="utf-8")
-    mutated_source = apply_single_mutation(orig_source, spec.kind)
-    target_file.write_text(mutated_source, encoding="utf-8")
-
-    env = os.environ.copy()
-    existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{mutant_src}{os.pathsep}{existing_pp}" if existing_pp else str(mutant_src)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-
-    cmd = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-x",
-        "-q",
-        "--no-cov",
-        "-o",
-        "addopts=",
-        "-o",
-        f"pythonpath={mutant_src}",
-        *spec.test_files,
-    ]
+    mutant_dir.mkdir()
+    failed_id = None
+    status = "invalid"
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(project_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=timeout_s,
-            check=False,
-        )
-        status = "killed" if proc.returncode != 0 else "survived"
-    except subprocess.TimeoutExpired:
-        status = "timeout"
+        if baseline is None:
+            baseline = _run_selectors(
+                base_src_copy, project_root, spec.test_files, mutant_dir / "baseline.xml", timeout_s
+            )
+        failed_id = "::".join(baseline.failed) if baseline.failed else None
+        reason = "baseline_" + baseline.state
+        if baseline.state == "timeout":
+            status = "timeout"
+        elif baseline.state == "passed":
+            shutil.copytree(base_src_copy, mutant_src)
+            target_file = mutant_src / "parser_repair" / spec.rel_module
+            source = target_file.read_text(encoding="utf-8")
+            target_file.write_text(apply_single_mutation(source, spec.kind), encoding="utf-8")
+            run = _run_selectors(
+                mutant_src, project_root, spec.test_files, mutant_dir / "mutant.xml", timeout_s
+            )
+            failed_id = "::".join(run.failed) if run.failed else None
+            reason = run.state
+            if run.state == "timeout":
+                status = "timeout"
+            elif run.state == "passed" and run.passed == baseline.passed:
+                status = "survived"
+            elif run.state in {"assertion_failed", "wrong_exception_type"} and run.failed in baseline.passed:
+                status = "killed"
+    except (OSError, RuntimeError, SyntaxError) as exc:
+        reason = "mutation_setup_" + type(exc).__name__
     finally:
         shutil.rmtree(mutant_dir, ignore_errors=True)
 
@@ -1559,6 +1706,8 @@ def _execute_single_mutant(
         description=spec.description,
         status=status,
         elapsed_s=round(time.monotonic() - t0, 3),
+        reason=reason,
+        failing_test=failed_id,
     )
 
 
@@ -1588,6 +1737,7 @@ def run_mutation_check(
             "survived": 0,
             "timed_out": 0,
             "timeout": 0,
+            "invalid": 0,
             "kill_rate": 0.0,
             "min_kill": min_kill,
             "modules_covered": 0,
@@ -1607,10 +1757,29 @@ def run_mutation_check(
             base_src_copy,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"),
         )
+        source_digest = _source_tree_digest(base_src_copy / "parser_repair")
+        generic_sites = 0
+        for module in sorted({m.rel_module for m in mutants}):
+            module_path = base_src_copy / "parser_repair" / module
+            tree = ast.parse(module_path.read_text(encoding="utf-8"), filename=module)
+            generic_sites += len(_collect_candidates_in_tree(tree, module, ()))
         work_root = tmp_path / "runs"
         work_root.mkdir(parents=True, exist_ok=True)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            selector_groups = dict.fromkeys(spec.test_files for spec in mutants)
+            baseline_jobs = {
+                selectors: pool.submit(
+                    _run_selectors,
+                    base_src_copy,
+                    project_root,
+                    selectors,
+                    tmp_path / f"baseline-{i}.xml",
+                    timeout_s,
+                )
+                for i, selectors in enumerate(selector_groups)
+            }
+            baselines = {selectors: future.result() for selectors, future in baseline_jobs.items()}
             futs = [
                 pool.submit(
                     _execute_single_mutant,
@@ -1619,6 +1788,7 @@ def run_mutation_check(
                     base_src_copy,
                     work_root,
                     timeout_s,
+                    baselines[spec.test_files],
                 )
                 for spec in mutants
             ]
@@ -1630,19 +1800,28 @@ def run_mutation_check(
     killed = sum(1 for o in outcomes if o.status == "killed")
     timed_out = sum(1 for o in outcomes if o.status == "timeout")
     survived = sum(1 for o in outcomes if o.status == "survived")
+    invalid = sum(1 for o in outcomes if o.status == "invalid")
     # Strict kill rate: NEVER mask timeouts as kills!
     kill_rate = round(killed / total, 4) if total > 0 else 0.0
     modules_covered = len({o.rel_module for o in outcomes})
     elapsed_s = round(time.monotonic() - t_start, 3)
 
     return {
-        "ok": (timed_out == 0) and (kill_rate >= min_kill),
+        "ok": not (timed_out or invalid) and killed / total >= min_kill,
+        "evidence_protocol": "passing_baseline_matched_assertion_v1",
+        "sample_type": "curated",
+        "generic_candidate_sites_in_sampled_modules": generic_sites,
+        "sampled_generic_mutants": sum(not m.kind.startswith("guard:") for m in mutants),
+        "sampled_targeted_guards": sum(m.kind.startswith("guard:") for m in mutants),
+        "source_tree_sha256": source_digest,
+        "baseline_selector_groups": len(baselines),
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "total_mutants": total,
         "killed": killed,
         "survived": survived,
         "timed_out": timed_out,
         "timeout": timed_out,
+        "invalid": invalid,
         "kill_rate": kill_rate,
         "min_kill": min_kill,
         "modules_covered": modules_covered,
@@ -1717,16 +1896,17 @@ def main(argv: list[str] | None = None) -> int:
     status = "PASS" if report["ok"] else "FAIL"
     print(
         f"[mutate_check] {status}: {report['killed']} killed, {report['timed_out']} timed_out, "
-        f"{report['survived']} survived / {report['total_mutants']} total "
+        f"{report['survived']} survived, {report['invalid']} invalid / {report['total_mutants']} total "
         f"({report['modules_covered']} modules) = {report['kill_rate']:.1%} "
         f"(min {report['min_kill']:.1%}) in {report['elapsed_s']:.2f}s"
     )
-    for bad_status, prefix in (("survived", "~ survived"), ("timeout", "! timed_out")):
+    for bad_status, prefix in (("survived", "~ survived"), ("timeout", "! timed_out"), ("invalid", "! invalid")):
         for m in report["mutants"]:
             if m["status"] == bad_status:
                 print(
                     f"  {prefix} {m['mutant_id']}: {m['rel_module']}:{m['line']} "
-                    f"in {m['function_name']} ({m['description']})"
+                    f"in {m['function_name']} ({m['description']}; {m['reason']})"
+                    + (f" [{m['failing_test']}]" if m.get("failing_test") else "")
                 )
     return 0 if report["ok"] else 1
 

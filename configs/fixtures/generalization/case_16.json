@@ -1,0 +1,127 @@
+[
+  {
+    "event_id": "kv-forti-1",
+    "message": "action=deny;devname=lab01;srcip=198.51.100.1;dstip=192.0.2.11",
+    "expected": {
+      "message": "action=deny;devname=lab01;srcip=198.51.100.1;dstip=192.0.2.11",
+      "fortinet": {
+        "firewall": {
+          "devname": "lab01"
+        }
+      },
+      "event": {
+        "module": "fortinet",
+        "action": "deny"
+      },
+      "source": {
+        "ip": "198.51.100.1"
+      },
+      "destination": {
+        "ip": "192.0.2.11"
+      }
+    }
+  },
+  {
+    "event_id": "kv-forti-2",
+    "message": "dstport=443;action=accept;msg=\"tls traffic\";srcport=65535",
+    "expected": {
+      "message": "dstport=443;action=accept;msg=\"tls traffic\";srcport=65535",
+      "fortinet": {
+        "firewall": {
+          "msg": "tls traffic"
+        }
+      },
+      "event": {
+        "module": "fortinet",
+        "action": "accept"
+      },
+      "source": {
+        "port": 65535
+      },
+      "destination": {
+        "port": 443
+      }
+    }
+  },
+  {
+    "event_id": "kv-forti-3",
+    "message": "msg=\"inside;quoted\";srcip=192.0.2.1;action=deny",
+    "expected": {
+      "message": "msg=\"inside;quoted\";srcip=192.0.2.1;action=deny",
+      "fortinet": {
+        "firewall": {
+          "msg": "inside;quoted"
+        }
+      },
+      "event": {
+        "module": "fortinet",
+        "action": "deny"
+      },
+      "source": {
+        "ip": "192.0.2.1"
+      }
+    }
+  },
+  {
+    "event_id": "kv-forti-4",
+    "message": "type=traffic;dstip=192.0.2.6;srcport=1;action=accept",
+    "expected": {
+      "message": "type=traffic;dstip=192.0.2.6;srcport=1;action=accept",
+      "fortinet": {
+        "firewall": {
+          "type": "traffic"
+        }
+      },
+      "event": {
+        "module": "fortinet",
+        "action": "accept"
+      },
+      "source": {
+        "port": 1
+      },
+      "destination": {
+        "ip": "192.0.2.6"
+      }
+    }
+  },
+  {
+    "event_id": "kv-forti-5",
+    "message": "devname=lab02;proto=17;action=deny;dstport=53",
+    "expected": {
+      "message": "devname=lab02;proto=17;action=deny;dstport=53",
+      "fortinet": {
+        "firewall": {
+          "devname": "lab02",
+          "proto": "17"
+        }
+      },
+      "event": {
+        "module": "fortinet",
+        "action": "deny"
+      },
+      "destination": {
+        "port": 53
+      }
+    }
+  },
+  {
+    "event_id": "kv-forti-6",
+    "message": "srcip=192.0.2.88;type=traffic;msg=\"key=value comparison\";srcport=1024",
+    "expected": {
+      "message": "srcip=192.0.2.88;type=traffic;msg=\"key=value comparison\";srcport=1024",
+      "fortinet": {
+        "firewall": {
+          "type": "traffic",
+          "msg": "key=value comparison"
+        }
+      },
+      "event": {
+        "module": "fortinet"
+      },
+      "source": {
+        "ip": "192.0.2.88",
+        "port": 1024
+      }
+    }
+  }
+]

@@ -1,5 +1,7 @@
 # Detailed Engineering Implementation Specification (`v1.0`)
 
+> Planning and implementation history. For current acceptance, deployment requirements and measured results, use the [implementation report](IMPLEMENTATION_REPORT.md) and [evidence register](TESTING_AND_EVALUATION_EVIDENCE.md).
+
 **Project:** AI-Assisted Security-Log Parser Repair — *Frozen Tests, Human Approval, and Reversible Releases*  
 **Course:** `MAAI-7102-002` (MBZUAI MSc Applied AI) · **Companion Blueprint:** [`docs/IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) (`v1.1`)  
 **Authoritative Immutable Upstream Contracts:** [`docs/specs/schema.sql`](specs/schema.sql) (9 tables, 23 triggers, 9 custom indexes), [`docs/specs/allowlist-1.0.0.json`](specs/allowlist-1.0.0.json), and all 14 Draft 2020-12 JSON Schemas in [`docs/specs/schemas/`](specs/schemas/).

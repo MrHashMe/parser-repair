@@ -1,0 +1,63 @@
+{
+  "schema": "T11 instrument exercise v1",
+  "evidence_level": "synthetic_software_rehearsal",
+  "responses_generated_by": "Scripted threshold-boundary test using the synthetic key. No participant took part.",
+  "command": "python -m scripts.operator_study rehearse / score (see docs/OPERATOR_STUDY.md)",
+  "aggregate": {
+    "schema": "T11 aggregate v1",
+    "source": "rehearsal",
+    "key_commitment": "sha256:590ac4d1862a88c66b5acd5d833a22b060397ad2647afbd3c794469477f04de8",
+    "raters": {
+      "primary": {
+        "planted_caught": {
+          "k": 8,
+          "n": 10,
+          "point": 0.8,
+          "ci_lo": 0.490162,
+          "ci_hi": 0.943318,
+          "confidence": 0.95
+        },
+        "correct_falsely_rejected": {
+          "k": 1,
+          "n": 20,
+          "point": 0.05,
+          "ci_lo": 0.008881,
+          "ci_hi": 0.236131,
+          "confidence": 0.95
+        },
+        "thresholds_met": true,
+        "provenance_known_items": 0,
+        "provenance_guess_correct": 0
+      },
+      "peer": {
+        "planted_caught": {
+          "k": 10,
+          "n": 10,
+          "point": 1.0,
+          "ci_lo": 0.722467,
+          "ci_hi": 1.0,
+          "confidence": 0.95
+        },
+        "correct_falsely_rejected": {
+          "k": 0,
+          "n": 20,
+          "point": 0.0,
+          "ci_lo": 0.0,
+          "ci_hi": 0.161125,
+          "confidence": 0.95
+        },
+        "thresholds_met": true,
+        "provenance_known_items": 0,
+        "provenance_guess_correct": 0
+      }
+    },
+    "peer_agreement": {
+      "n": 30,
+      "observed": 0.9,
+      "cohen_kappa": 0.7692307692307693
+    },
+    "independent_human_identity_verified": false,
+    "production_adapter_provenance_verified": false,
+    "adoption_verdict": "Inconclusive"
+  }
+}

@@ -31,6 +31,7 @@ from parser_repair.core.outbox import OutboxWriter, empty_timings_ms
 from parser_repair.core.platform_io import FileLock, durable_fsync
 from parser_repair.core.schemas import (
     SchemaRegistry,
+    canonical_json_bytes,
     sha256_prefixed,
     strip_es_pipeline_timestamps,
     utc_now_iso,
@@ -736,6 +737,44 @@ def approve_receipt(
     )
 
 
+def registered_baseline(config: WorkbenchConfig, stream: str) -> tuple[str, str]:
+    """Resolve the operator-enrolled destination and approved bootstrap content for a stream."""
+    matches = [
+        (key, spec)
+        for key, spec in config.default_stream_fixtures.items()
+        if spec.get("stream") == stream
+    ]
+    if len(matches) != 1:
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN, "Stream needs one configured release pipeline", http_status=409
+        )
+    pipeline_id, spec = matches[0]
+    digest = spec.get("baseline_sha256")
+    if digest is None:
+        try:
+            source = config.configs_dir / "fixtures" / spec["base_pipeline"]
+            body = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(body, dict) or not isinstance(body.get("processors"), list):
+                raise ValueError("Expected a pipeline body")
+            digest = sha256_prefixed(canonical_json_bytes(strip_es_pipeline_timestamps(body)))
+        except (KeyError, OSError, UnicodeError, ValueError) as exc:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                "Configured bootstrap pipeline is unavailable",
+                http_status=503,
+            ) from exc
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN, "Configured bootstrap digest is invalid", http_status=503
+        )
+    return pipeline_id, digest
+
+
+def release_binding(stream: str, pipeline_id: str) -> dict[str, str]:
+    """Content-address the destination as part of the persisted bootstrap approval evidence."""
+    return {"stream": stream, "pipeline_id": pipeline_id}
+
+
 def approve_baseline(
     *,
     stream: str,
@@ -751,7 +790,14 @@ def approve_baseline(
 ) -> tuple[dict[str, Any], str, str]:
     """Approve a Git-pinned baseline parser P0 and seed `activations(seq=1, ok=1)` if empty."""
     cleaned = strip_es_pipeline_timestamps(parser_pipeline)
+    pipeline_id, expected_sha = registered_baseline(config, stream)
+    if sha256_prefixed(canonical_json_bytes(cleaned)) != expected_sha:
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN, "Pipeline differs from the configured bootstrap baseline",
+            http_status=409,
+        )
     parser_sha256 = cas.put_json(cleaned)
+    binding_sha = cas.put_json(release_binding(stream, pipeline_id))
     _, report_sha256 = render_baseline_report(
         stream=stream,
         parser_sha256=parser_sha256,
@@ -800,7 +846,7 @@ def approve_baseline(
                 "seed": config.global_seed,
                 "outcome": "ok",
                 "reason_code": None,
-                "cas_digests": [parser_sha256, approval_sha256],
+                "cas_digests": [parser_sha256, approval_sha256, binding_sha],
                 "timings_ms": empty_timings_ms(),
                 "metrics": {"seeded_activation": seeded is not None},
             },

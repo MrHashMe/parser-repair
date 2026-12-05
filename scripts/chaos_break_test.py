@@ -1032,6 +1032,29 @@ def _child_subprocess_env(project_root: Path) -> dict[str, str]:
     return env
 
 
+def _hard_kill_proc(proc: subprocess.Popen[str]) -> None:
+    """Hard-kill child process tree (handles Windows venvlauncher.exe stub -> grandchild)."""
+    if sys.platform == "win32":
+        taskkill = shutil.which("taskkill")
+        if taskkill is not None:
+            try:
+                subprocess.run(
+                    [taskkill, "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                    check=False,
+                    timeout=10,
+                )
+            except OSError:
+                proc.kill()
+            else:
+                if proc.poll() is None:
+                    proc.kill()
+            return
+    proc.kill()
+
+
 def _read_ready_line(proc: subprocess.Popen[str], timeout_s: float = 15.0) -> str:
     """Read one readiness line from child stdout with cross-platform timeout."""
     assert proc.stdout is not None
@@ -1045,7 +1068,7 @@ def _read_ready_line(proc: subprocess.Popen[str], timeout_s: float = 15.0) -> st
     reader_thread.start()
     reader_thread.join(timeout=timeout_s)
     if reader_thread.is_alive():
-        proc.kill()
+        _hard_kill_proc(proc)
         proc.wait(timeout=5)
         raise TimeoutError(f"Child process did not emit readiness signal within {timeout_s:.1f}s")
     line = lines[0].strip() if lines else ""
@@ -1091,7 +1114,7 @@ def _drill_7_os_hard_kill_sqlite_write_and_lock_recovery(project_root: Path) -> 
 
         # Immediately hard-kill child (Win32 TerminateProcess / POSIX SIGKILL).
         child_pid = proc.pid
-        proc.kill()
+        _hard_kill_proc(proc)
         kill_rc = proc.wait(timeout=10)
         if proc.stdout is not None:
             proc.stdout.close()
@@ -1159,7 +1182,7 @@ def _drill_7_os_hard_kill_sqlite_write_and_lock_recovery(project_root: Path) -> 
         )
     finally:
         if proc is not None and proc.poll() is None:
-            proc.kill()
+            _hard_kill_proc(proc)
             proc.wait(timeout=5)
         env.cleanup()
 
@@ -1194,7 +1217,7 @@ def _drill_8_os_hard_kill_cas_publish_orphan_cleanup(project_root: Path) -> Chao
         child_pid = proc.pid
 
         # Immediately hard-kill child while partial .tmp_* staging file is open and unflushed.
-        proc.kill()
+        _hard_kill_proc(proc)
         kill_rc = proc.wait(timeout=10)
         if proc.stdout is not None:
             proc.stdout.close()
@@ -1279,7 +1302,7 @@ def _drill_8_os_hard_kill_cas_publish_orphan_cleanup(project_root: Path) -> Chao
         )
     finally:
         if proc is not None and proc.poll() is None:
-            proc.kill()
+            _hard_kill_proc(proc)
             proc.wait(timeout=5)
         env.cleanup()
 

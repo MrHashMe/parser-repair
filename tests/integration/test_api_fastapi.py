@@ -123,7 +123,7 @@ def test_api_all_21_routes_end_to_end(
         index_mappings={_PIPE_ID: fx["index_mapping"]},
     )
     llm = MockLLMAdapter(scenario="retry_then_valid")
-    app = create_app(workbench_config, es_adapter=es, llm_adapter=llm)
+    app = create_app(workbench_config, es_adapter=es, llm_adapter=llm, allow_test_faults=True)
     client = TestClient(app)
     headers = _auth_headers(workbench_config)
 
@@ -1461,7 +1461,12 @@ def test_api_health_api_token_ok_live_host_testserver_and_replay_receive_disconn
         assert r_missing.json()["status"] == "degraded"
         assert r_missing.json()["api_token_ok"] is False
 
-        workbench_config.api_token_file.write_text("   \n", encoding="utf-8")
+        # Re-create the private file with its intended mode under any process umask.
+        token_path = workbench_config.api_token_file
+        with os.fdopen(os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as empty:
+            empty.write(b"   \n")
+        if os.name == "posix":
+            token_path.chmod(0o600)
         r_empty = client.get("/health")
         assert r_empty.status_code == 503
         assert r_empty.json()["api_token_ok"] is False
@@ -2217,3 +2222,58 @@ def test_compose_http_mock_llm_wiring_real_loopback_http(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_deployed_api_worker_consumes_queue_and_refuses_fault_injection(
+    workbench_config: WorkbenchConfig, project_root: Path
+) -> None:
+    """Real API lifespan consumes the shared in-process queue after returning HTTP 202."""
+    import time
+
+    fx = _load_asa_fixtures(project_root)
+    es = MockESAdapter(initial_pipelines={_PIPE_ID: fx["base_pipeline"]})
+    app = create_app(workbench_config, es_adapter=es, llm_adapter=MockLLMAdapter(), poll_jobs=True)
+    headers = _auth_headers(workbench_config)
+    with TestClient(app) as client:
+        failure = client.post("/v1/backup", headers=headers, json={"simulate_failure": True})
+        assert failure.status_code == 422
+        scan = client.post("/v1/scan", headers=headers, json={
+            "stream": _STREAM, "pipeline_id": _PIPE_ID, "events": fx["drift_events"],
+            "oracle": fx["oracle"],
+        })
+        assert scan.status_code in (200, 201), scan.text
+        created = client.post("/v1/jobs", headers=headers, json={
+            "stream": _STREAM, "case_id": scan.json()["case_ids"][0], "method": "b1_v1",
+        })
+        assert created.status_code == 202, created.text
+        url = "/v1/jobs/" + created.json()["job_id"]
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            state = client.get(url, headers=headers).json()["state"]
+            if state not in {"queued", "running"}:
+                break
+            time.sleep(0.1)
+        assert state == "awaiting_review"
+
+
+def test_separate_review_credential_is_scoped_to_approval(
+    workbench_config: WorkbenchConfig, project_root: Path
+) -> None:
+    from dataclasses import replace
+
+    path = workbench_config.secrets_dir / "approval.token"
+    path.write_text("separate-review-token", encoding="utf-8")
+    path.chmod(0o600)
+    cfg = replace(workbench_config, approval_token_file=path)
+    client = TestClient(create_app(cfg))
+    operator = _auth_headers(cfg)
+    reviewer = {"Authorization": "Bearer separate-review-token"}
+    request = {
+        "stream": _STREAM, "parser_pipeline": _load_asa_fixtures(project_root)["base_pipeline"],
+        "package_version": "1.0.0", "git_commit": "abcdef123456", "approver": "local-review",
+    }
+    assert client.post("/v1/approvals/baseline", headers=operator, json=request).status_code == 403
+    assert client.post("/v1/approvals/baseline", headers=reviewer, json=request).status_code == 201
+    assert client.get("/v1/status", headers=reviewer).status_code == 403
+    path.write_bytes(cfg.api_token_file.read_bytes())
+    assert client.post("/v1/approvals/baseline", headers=operator, json=request).status_code == 503

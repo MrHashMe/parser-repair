@@ -1,0 +1,19 @@
+{
+  "measurement": "October feasibility pilot",
+  "case_count": 10,
+  "designs": {
+    "gold": {
+      "accepted": 7,
+      "rejected": 3
+    },
+    "B0": {
+      "accepted": 0,
+      "rejected": 10
+    },
+    "B1": {
+      "accepted": 1,
+      "rejected": 9
+    }
+  },
+  "B1_accepted_rows_awaiting_lead_audit": 1
+}

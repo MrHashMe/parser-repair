@@ -1,0 +1,46 @@
+{
+  "phase": "architecture",
+  "total": 100,
+  "criteria": [
+    {
+      "criterion": "Requirements and architecture decisions",
+      "points": 10
+    },
+    {
+      "criterion": "System architecture and component design",
+      "points": 15
+    },
+    {
+      "criterion": "Interfaces, protocols and integration",
+      "points": 15
+    },
+    {
+      "criterion": "AI/ML technical architecture",
+      "points": 15
+    },
+    {
+      "criterion": "Data architecture and persistence",
+      "points": 10
+    },
+    {
+      "criterion": "Deployment, infrastructure and scalability",
+      "points": 10
+    },
+    {
+      "criterion": "DevOps/MLOps and lifecycle",
+      "points": 10
+    },
+    {
+      "criterion": "Security, reliability and observability",
+      "points": 5
+    },
+    {
+      "criterion": "Technical validation and feasibility evidence",
+      "points": 5
+    },
+    {
+      "criterion": "Documentation, diagrams and consistency",
+      "points": 5
+    }
+  ]
+}

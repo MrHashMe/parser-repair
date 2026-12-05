@@ -10,8 +10,15 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
+
+if __package__:
+    from . import suite_receipt
+else:
+    import suite_receipt
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 _JUNIT_HOSTNAME_RE: re.Pattern[str] = re.compile(r'\bhostname=(["\'])[^"\']*\1')
@@ -24,6 +31,20 @@ def sanitize_test_xml_artifacts(artifacts_dir: Path) -> None:
     if pytest_xml.is_file():
         raw = pytest_xml.read_text(encoding="utf-8")
         sanitized = _JUNIT_HOSTNAME_RE.sub('hostname="redacted-host"', raw)
+        if any(tag in sanitized for tag in ("<failure", "<error", "<system-out", "<system-err")):
+            # Failed assertions and captured logs can contain local paths, tokens or fixture data.
+            # Preserve test IDs, statuses, timings and counts in the distributed XML.
+            root = ET.fromstring(sanitized)  # noqa: S314 - generated locally by pytest
+            for element in root.iter():
+                if element.tag in {"failure", "error"}:
+                    diagnostic = (element.get("message") or "") + (element.text or "")
+                    code = re.search(r"\bWinError (\d{1,5})\b", diagnostic)
+                    detail = f"WinError {code[1]}" if code else "See local pytest console output"
+                    element.clear()
+                    element.set("message", detail)
+                elif element.tag in {"system-out", "system-err"}:
+                    element.clear()
+            sanitized = ET.tostring(root, encoding="unicode")
         if sanitized != raw:
             pytest_xml.write_text(sanitized, encoding="utf-8")
 
@@ -56,26 +77,23 @@ def _run_sequence(steps: list[tuple[str, list[str]]]) -> int:
 
 
 def target_test() -> int:
-    py = sys.executable
-    rc = _run_sequence(
-        [
-            (
-                "pytest-cov",
-                [
-                    py,
-                    "-m",
-                    "pytest",
-                    "--cov=parser_repair",
-                    "--cov-branch",
-                    "--cov-report=term-missing",
-                    "--cov-report=xml:artifacts/coverage.xml",
-                    "--junitxml=artifacts/pytest.xml",
-                    "--cov-fail-under=85",
-                ],
-            ),
-        ]
-    )
-    sanitize_test_xml_artifacts(PROJECT_ROOT / "artifacts")
+    artifacts = PROJECT_ROOT / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    (artifacts / suite_receipt.RECEIPT).unlink(missing_ok=True)
+    before = suite_receipt.input_digest(PROJECT_ROOT)
+    expected = suite_receipt.collect_inventory(PROJECT_ROOT)
+    with tempfile.TemporaryDirectory(dir=artifacts) as directory:
+        work = Path(directory)
+        cmd = [sys.executable, "-m", "pytest", "tests", "--cov=parser_repair", "--cov-branch",
+               "--cov-report=term-missing", f"--cov-report=xml:{work / 'coverage.xml'}",
+               f"--junitxml={work / 'pytest.xml'}", "--cov-fail-under=85"]
+        rc = _run_step("pytest-cov", cmd)
+        if not all((work / name).is_file() for name in suite_receipt.REPORTS):
+            return rc or 1
+        sanitize_test_xml_artifacts(work)
+        suite_receipt.write_run_receipt(PROJECT_ROOT, work, before, expected, rc, "native-pytest")
+        for name in (*suite_receipt.REPORTS, suite_receipt.RECEIPT):
+            (work / name).replace(artifacts / name)
     return rc
 
 

@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
@@ -24,7 +27,11 @@ from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.adapters.base import ESAdapter
 from parser_repair.config import WorkbenchConfig
 from parser_repair.core import backup, reconcile
-from parser_repair.core.c8_report import record_revocation_in_tx
+from parser_repair.core.c8_report import (
+    record_revocation_in_tx,
+    registered_baseline,
+    release_binding,
+)
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import ActivationRow, Database, JobRow
 from parser_repair.core.es_access import ROLE_C9, ESReadClient, write_pipeline_c9_only
@@ -293,6 +300,147 @@ def _load_and_verify_approved_receipt(
     return (approval_sha256, receipt_sha256, receipt_doc)
 
 
+def _check_release_binding(
+    stream: str, pipeline_id: str, config: WorkbenchConfig, db: Database
+) -> None:
+    """Verify the enrolled destination and the first activation before any release side effect."""
+    configured_id, expected_sha = registered_baseline(config, stream)
+    if pipeline_id != configured_id:
+        raise WorkbenchError(
+            ReasonCode.REFUSE_RUN,
+            "Destination conflicts with the stream registration",
+            http_status=409,
+        )
+    with db.read_conn() as conn:
+        first = conn.execute(
+            "SELECT parser_sha256, approval_sha256 FROM activations WHERE stream=? AND seq=1",
+            (stream,),
+        ).fetchone()
+        if first is None:
+            return  # The regular lifecycle rejects a missing active baseline.
+        if first["parser_sha256"] != expected_sha:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                "Historical baseline differs from stream registration",
+                http_status=409,
+            )
+        row = conn.execute(
+            "SELECT json_extract(record_json, '$.cas_digests[2]') FROM record_outbox "
+            "WHERE json_extract(record_json, '$.step')='approve_baseline' AND "
+            "json_extract(record_json, '$.cas_digests[1]')=? ORDER BY seq LIMIT 1",
+            (first["approval_sha256"],),
+        ).fetchone()
+    if row is not None and row[0] is not None:
+        binding = release_binding(stream, pipeline_id)
+        expected_binding = sha256_prefixed(canonical_json_bytes(binding))
+        if row[0] != expected_binding:
+            raise WorkbenchError(
+                ReasonCode.REFUSE_RUN,
+                "Destination differs from the original enrolment",
+                http_status=409,
+            )
+
+
+def _record_release_alarm(
+    conn: sqlite3.Connection,
+    config: WorkbenchConfig,
+    outbox: OutboxWriter,
+    reason: ReasonCode,
+    *,
+    job_id: str | None = None,
+) -> None:
+    """Record a durable alarm without depending on the manifest store or an ES call."""
+    outbox.append_in_tx(
+        conn,
+        {
+            "job_id": job_id,
+            "producer": "C9 Activate/restore",
+            "step": "alarm_raised",
+            "commit_sha": config.resolve_commit_sha(),
+            "bundle_sha256": ZERO_SHA256_PREFIXED,
+            "environment_sha256": load_env_sha256(config),
+            "method": None,
+            "mode": "system",
+            "seed": config.global_seed,
+            "outcome": "alarm",
+            "raised_by": "C9 Activate/restore",
+            "reason_code": reason.value,
+            "cas_digests": [],
+            "timings_ms": empty_timings_ms(),
+            "metrics": {"adapter_is_mock": config.adapter_mode == "mock", "refuse_run": True},
+        },
+    )
+
+
+def _enforce_release_binding(
+    stream: str, pipeline_id: str, config: WorkbenchConfig, db: Database, outbox: OutboxWriter
+) -> None:
+    """Latch a refusal alarm for unknown, ambiguous or mismatched release destinations."""
+    try:
+        _check_release_binding(stream, pipeline_id, config, db)
+    except WorkbenchError:
+        with db.write_tx() as conn:
+            _record_release_alarm(conn, config, outbox, ReasonCode.UNAPPROVED_WRITE)
+        outbox.flush_pending()
+        raise
+
+
+def _close_interrupted_claims(
+    rows: list[ActivationRow],
+    db: Database,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+) -> None:
+    """Release unfinished slots under the C9 lock and quarantine their unknown ES outcome."""
+    if not rows:
+        return
+    with db.write_tx() as conn:
+        for row in rows:
+            db.resolve_activation(
+                stream=row.stream,
+                seq=row.seq,
+                ok=0,
+                reason_code=ReasonCode.INTERRUPTED.value,
+                conn=conn,
+            )
+            job = db.get_job(row.job_id, conn=conn) if row.job_id is not None else None
+            if job is not None and job.state == "approved":
+                db.transition_job(job.job_id, "approved", "activation_failed", None, conn=conn)
+            _record_release_alarm(conn, config, outbox, ReasonCode.INTERRUPTED, job_id=row.job_id)
+    outbox.flush_pending()
+
+
+@contextmanager
+def _guard_release_claims(
+    stream: str,
+    db: Database,
+    outbox: OutboxWriter,
+    config: WorkbenchConfig,
+) -> Iterator[None]:
+    """Close newly acquired claims on unexpected failure, under the caller's C9 lock."""
+    previous = {(r.stream, r.seq) for r in db.get_inflight_activations()}
+    try:
+        yield
+    except Exception as exc:
+        claims = [
+            r
+            for r in db.get_inflight_activations()
+            if r.stream == stream and (r.stream, r.seq) not in previous
+        ]
+        if claims:
+            logger.exception("C9 release interrupted after a claim on stream %s", stream)
+            _close_interrupted_claims(claims, db, outbox, config)
+        if isinstance(exc, (OSError, sqlite3.Error)) or (
+            claims and not isinstance(exc, WorkbenchError)
+        ):
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR,
+                "Release evidence could not be persisted",
+                http_status=503,
+            ) from exc
+        raise
+
+
 def _validate_activation_preconditions(
     *,
     job_id: str,
@@ -343,6 +491,7 @@ def _validate_activation_preconditions(
         current_bundle_sha256=current_bundle_sha256,
     )
 
+    _enforce_release_binding(job.stream, pipeline_id, config, db, outbox)
     rec_res = reconcile.check_stream(
         stream=job.stream,
         pipeline_id=pipeline_id,
@@ -1068,7 +1217,7 @@ def activate_job(
     run_backup: bool = True,
 ) -> ActivationOutcome:
     """Atomically activate an approved job onto `sandbox-es` with read-back & T12b reinstall."""
-    with FileLock(config.activation_lock_path, blocking=False):
+    with FileLock(config.activation_lock_path, blocking=False), ExitStack() as guard:
         ctx = _validate_activation_preconditions(
             job_id=job_id,
             pipeline_id=pipeline_id,
@@ -1082,6 +1231,7 @@ def activate_job(
             current_env_sha256=current_env_sha256,
             current_bundle_sha256=current_bundle_sha256,
         )
+        guard.enter_context(_guard_release_claims(ctx.job.stream, db, outbox, config))
         prior_act, claimed = _claim_activation_slot(
             ctx=ctx,
             current_env_sha256=current_env_sha256,
@@ -1136,7 +1286,7 @@ def activate_job(
                     )
             if revoked_after_es:
                 logger.warning(
-                    "Approval revoked after ES write job=%s stream=%s; triggering T12b reinstall",
+                    "Approval revoked after ES write job=%s stream=%s; reinstalling",
                     job_id,
                     ctx.job.stream,
                 )
@@ -1176,6 +1326,7 @@ def activate_job(
             schemas=schemas,
             config=config,
         )
+
 
 
 def _select_restore_target(
@@ -1379,7 +1530,12 @@ def _commit_restore_success(
                 },
             },
         )
-    outbox.flush_pending()
+    try:
+        outbox.flush_pending()
+    except (OSError, sqlite3.Error):
+        # The SQLite transaction contains both the completed restore and its outbox record.
+        # A retry here could revoke another generation. Flush is replayable at startup.
+        logger.exception("Restore committed; JSONL evidence flush pending for stream %s", stream)
     return ActivationOutcome(
         ok=True,
         stream=stream,
@@ -1492,7 +1648,13 @@ def restore_stream(
     env_sha = load_env_sha256(config)
     commit_sha = config.resolve_commit_sha()
 
-    with FileLock(config.activation_lock_path, blocking=False):
+    with FileLock(config.activation_lock_path, blocking=False), ExitStack() as guard:
+        _enforce_release_binding(stream, pipeline_id, config, db, outbox)
+        # Possession of the global writer lock proves no live writer owns an older slot.
+        # This also unblocks recovery if a previous storage outage outlasted its error handler.
+        interrupted = [row for row in db.get_inflight_activations() if row.stream == stream]
+        _close_interrupted_claims(interrupted, db, outbox, config)
+        guard.enter_context(_guard_release_claims(stream, db, outbox, config))
         target_parser_sha, target_approval_sha, target_receipt_sha = _select_restore_target(
             stream=stream,
             reason_code=reason_code,
@@ -1576,6 +1738,7 @@ def restore_stream(
             schemas=schemas,
             config=config,
         )
+
 
 
 def _probe_live_pipeline_sha(
@@ -1824,6 +1987,7 @@ def _verify_all_active_streams_clean(
     streams_to_check = sorted(set(active_streams) | set(stream_map.keys()))
     for target_stream in streams_to_check:
         target_pipeline = stream_map[target_stream]
+        _check_release_binding(target_stream, target_pipeline, config, db)
         try:
             rec_res = reconcile.check_stream(
                 stream=target_stream,

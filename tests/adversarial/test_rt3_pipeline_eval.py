@@ -39,9 +39,11 @@ from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.evaluator import (
     BootstrapCI,
+    VerdictEvidence,
     cluster_bootstrap_ci,
     compute_mde_80,
     compute_mde_80_details,
+    paired_conditional_mde,
     run_paired_benchmark,
     symmetric_verdict,
     symmetric_verdict_reason,
@@ -80,56 +82,38 @@ def test_crit2_symmetric_verdict_adr033_all_branches() -> None:
     single_fail_gain = BootstrapCI(-0.5, -0.5, -0.5, 1, 35, 10000)
     assert symmetric_verdict(single_fail_c4, single_fail_gain) == "Inconclusive"
 
-    # 3. Pre-registered ADR-033 n >= 30 gate: Tier-1 n=16 MUST be formal Inconclusive,
-    #    while directional smoke (require_min_cases=1) tracks Positive/Negative harness signal!
-    c4_tier1 = BootstrapCI(0.9375, 0.8125, 1.0, 8, 16, 10000)
-    gain_tier1 = BootstrapCI(0.25, 0.04, 0.46, 8, 16, 10000)
-    assert symmetric_verdict(c4_tier1, gain_tier1) == "Inconclusive"
-    assert symmetric_verdict_reason(c4_tier1, gain_tier1) == "below_min_cases_n30"
-    assert symmetric_verdict(c4_tier1, gain_tier1, require_min_cases=1) == "Positive"
+    # The minimum cannot be relaxed for a smoke run.
+    c4 = BootstrapCI(0.55, 0.35, 0.75, 8, 30, 10000)
+    gain = BootstrapCI(0.25, 0.05, 0.45, 8, 30, 10000)
+    from dataclasses import replace
 
-    c4_neg_16 = BootstrapCI(0.20, 0.05, 0.35, 8, 16, 10000)
-    gain_neg_16 = BootstrapCI(-0.10, -0.30, 0.05, 8, 16, 10000)
-    assert symmetric_verdict(c4_neg_16, gain_neg_16) == "Inconclusive"
-    assert symmetric_verdict(c4_neg_16, gain_neg_16, require_min_cases=1) == "Negative"
-
-    # 4. Tiny gain +5 pp CI [+1 pp, +9 pp], C4 60% [45%, 75%] at n=30 -> Negative (gain_ci.ci_hi < 0.15)
-    c4_60 = BootstrapCI(0.60, 0.45, 0.75, 8, 30, 10000)
-    gain_tiny = BootstrapCI(0.05, 0.01, 0.09, 8, 30, 10000)
-    assert symmetric_verdict(c4_60, gain_tiny) == "Negative"
-
-    # 5. Regression -30 pp CI [-50 pp, -10 pp], C4 50% [40%, 60%] at n=30 -> Negative
-    c4_50 = BootstrapCI(0.50, 0.40, 0.60, 8, 30, 10000)
-    gain_reg = BootstrapCI(-0.30, -0.50, -0.10, 8, 30, 10000)
-    assert symmetric_verdict(c4_50, gain_reg) == "Negative"
-
-    # 6. Exact tie 0.0 [0.0, 0.0], C4 50% [40%, 60%] at n=30 -> Negative (gain_ci.ci_hi < 0.15)
-    gain_tie = BootstrapCI(0.0, 0.0, 0.0, 8, 30, 10000)
-    assert symmetric_verdict(c4_50, gain_tie) == "Negative"
-
-    # 7. C4 55% [35%, 75%] (point >= 0.40 even with ci_lo < 0.40), gain +25 pp [+5 pp, +45 pp] at n=30 -> Positive
-    c4_55 = BootstrapCI(0.55, 0.35, 0.75, 8, 30, 10000)
-    gain_25 = BootstrapCI(0.25, 0.05, 0.45, 8, 30, 10000)
-    assert symmetric_verdict(c4_55, gain_25) == "Positive"
-
-    # 8. Optional post-cutoff check-set gain veto (ADR-033 Table 21)
-    assert symmetric_verdict(c4_55, gain_25, check_set_gain=0.12) == "Positive"
-    assert symmetric_verdict(c4_55, gain_25, check_set_gain=0.0) == "Inconclusive"
-    assert symmetric_verdict_reason(c4_55, gain_25, check_set_gain=0.0) == "check_set_gain_veto"
-    assert symmetric_verdict(c4_55, gain_25, check_set_gain=-0.05) == "Inconclusive"
-    assert symmetric_verdict(c4_55, gain_25, check_set_gain=float("nan")) == "Inconclusive"
-
-    # 9. Failing C4 floor (c4_ci.ci_hi < 0.40) even with positive gain at n=61 -> Negative
-    c4_low = BootstrapCI(0.22, 0.10, 0.36, 8, 61, 10000)
-    gain_61 = BootstrapCI(0.25, 0.05, 0.45, 8, 61, 10000)
-    assert symmetric_verdict(c4_low, gain_61) == "Negative"
-
-    # 10. Straddling thresholds at n=61 -> Inconclusive (never "Neutral")
-    c4_cliff = BootstrapCI(0.39, 0.27, 0.52, 8, 61, 10000)
-    c4_60_61 = BootstrapCI(0.60, 0.45, 0.75, 8, 61, 10000)
-    gain_straddle = BootstrapCI(0.18, -0.02, 0.38, 8, 61, 10000)
-    assert symmetric_verdict(c4_cliff, gain_straddle) == "Inconclusive"
-    assert symmetric_verdict(c4_60_61, gain_straddle) == "Inconclusive"
+    evidence = VerdictEvidence(30, True, 3, 3, 2, 2, True, True)
+    small = replace(c4, n_cases=16)
+    assert symmetric_verdict(small, gain, require_min_cases=1, evidence=evidence) == "Inconclusive"
+    assert symmetric_verdict(c4, gain, check_set_gain=0.12) == "Inconclusive"
+    assert symmetric_verdict(c4, gain, evidence=evidence) == "Inconclusive"
+    assert symmetric_verdict(c4, gain, evidence=evidence, check_set_gain=0.12) == "Positive"
+    for veto in (0.0, -0.05, float("nan")):
+        assert symmetric_verdict(c4, gain, evidence=evidence, check_set_gain=veto) == "Inconclusive"
+    assert symmetric_verdict_reason(c4, gain, evidence=evidence, check_set_gain=0) == "check_set_gain_veto"
+    low_gain = replace(gain, point=-0.30, ci_lo=-0.50, ci_hi=-0.10)
+    low_c4 = replace(c4, point=0.22, ci_lo=0.10, ci_hi=0.36)
+    for incomplete in (
+        replace(evidence, audited_pairs=29),
+        replace(evidence, gold_audited_before_unblinding=False),
+        replace(evidence, must_reject_controls=0, controls_rejected=0),
+        replace(evidence, controls_rejected=2),
+        replace(evidence, eligible_prospective_b1_cases=0, eligible_b1_passes=0),
+        replace(evidence, eligible_b1_passes=1),
+        replace(evidence, all_adapters_live=False),
+        replace(evidence, intervals_calibrated=False),
+    ):
+        assert symmetric_verdict(c4, gain, evidence=incomplete, check_set_gain=0.1) == "Inconclusive"
+        assert symmetric_verdict(low_c4, low_gain, evidence=incomplete, check_set_gain=0.1) == "Inconclusive"
+    assert symmetric_verdict(low_c4, gain, evidence=evidence, check_set_gain=-0.1) == "Negative"
+    assert symmetric_verdict(c4, low_gain, evidence=evidence, check_set_gain=0.0) == "Negative"
+    assert paired_conditional_mde(16, 4) is None
+    assert paired_conditional_mde(6, 6) == pytest.approx(2 * 0.80 ** (1 / 6) - 1, abs=1e-5)
 
 
 # ---------------------------------------------------------------------------

@@ -56,6 +56,7 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+from tests.release_fixtures import enroll_baseline
 
 _STREAM = "cisco-asa"
 _PIPE_ID = "logs-cisco_asa.log-default"
@@ -225,6 +226,7 @@ def test_rt2_01a_activate_vs_revoke_serialized_by_activation_lock(
     )
     es_read = ESReadClient(es_adapter)
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,
@@ -324,6 +326,7 @@ def test_rt2_01b_activate_tx2_revocation_aborts_into_t12b_reinstall(
     p1 = _pipe("p1_revoked_midflight")
     injected = {"done": False}
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,
@@ -435,6 +438,9 @@ def test_rt2_02_outbox_flush_recovers_torn_unflushed_tail_and_fails_closed_on_fl
     assert flushed == 1
 
     raw = workbench_config.records_path.read_bytes()
+    with db.read_conn() as conn:
+        rows = conn.execute("SELECT record_json FROM record_outbox ORDER BY seq").fetchall()
+    assert raw == b"".join(row["record_json"].encode("utf-8") + b"\n" for row in rows)
     assert raw.endswith(b"\n")
     assert b"}{" not in raw
     lines = raw.splitlines()
@@ -576,6 +582,7 @@ def test_rt2_04_concurrent_reconcile_and_activate_zero_false_alarms(
     )
     es_read = ESReadClient(es_adapter)
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,
@@ -807,6 +814,27 @@ def test_rt2_05_filelock_fast_blocking_multithread_and_subprocess_kill_recovery(
     src_path = str(Path(__file__).resolve().parents[2] / "src")
     env["PYTHONPATH"] = f"{src_path}{os.pathsep}{env.get('PYTHONPATH', '')}"
 
+    def _hard_kill_proc(p: subprocess.Popen[str]) -> None:
+        if sys.platform == "win32":
+            taskkill = shutil.which("taskkill")
+            if taskkill is not None:
+                try:
+                    subprocess.run(  # noqa: S603
+                        [taskkill, "/F", "/T", "/PID", str(p.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        shell=False,
+                        check=False,
+                        timeout=10,
+                    )
+                except OSError:
+                    p.kill()
+                else:
+                    if p.poll() is None:
+                        p.kill()
+                return
+        p.kill()
+
     proc = subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", child_code, str(proc_lock)],
         stdout=subprocess.PIPE,
@@ -829,7 +857,7 @@ def test_rt2_05_filelock_fast_blocking_multithread_and_subprocess_kill_recovery(
         assert nb_elapsed < 0.25
 
         # Hard-kill child process -> OS kernel MUST immediately release byte-range lock!
-        proc.kill()
+        _hard_kill_proc(proc)
         proc.wait(timeout=5.0)
 
         t_rec = time.monotonic()
@@ -838,7 +866,7 @@ def test_rt2_05_filelock_fast_blocking_multithread_and_subprocess_kill_recovery(
         assert rec_elapsed < 0.25
     finally:
         if proc.poll() is None:
-            proc.kill()
+            _hard_kill_proc(proc)
             proc.wait(timeout=5.0)
 
 
@@ -906,6 +934,7 @@ def test_rt2_07_startup_check_respects_active_worker_and_activation_locks(
     es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
     es_read = ESReadClient(es_adapter)
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     _, app0, _ = c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,
@@ -986,6 +1015,7 @@ def test_rt2_08_collect_required_cas_digests_covers_case_bundles(
     es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
     es_read = ESReadClient(es_adapter)
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,

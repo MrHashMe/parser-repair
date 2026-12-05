@@ -20,7 +20,7 @@ from typing import Any, Literal, cast
 
 from parser_repair import ZERO_SHA256_PREFIXED
 from parser_repair.adapters.base import AdapterMeta, ESAdapter, LLMAdapter, LLMCompletionResult
-from parser_repair.config import WorkbenchConfig
+from parser_repair.config import MAX_MANUAL_PATCH_BYTES, WorkbenchConfig
 from parser_repair.core import (
     b1_baseline,
     c2_store,
@@ -52,7 +52,6 @@ from parser_repair.errors import FAILED_JOB_REASON_CODES, ReasonCode, WorkbenchE
 logger = logging.getLogger(__name__)
 
 _WATCHDOG_INTERVAL_S: float = 5.0
-_MAX_MANUAL_PATCH_BYTES: int = 65_536
 
 _sample_process_memory = sample_process_memory
 
@@ -73,8 +72,11 @@ class _MemoryWatchdog:
         ceiling_bytes: int,
         poll_interval_s: float = _WATCHDOG_INTERVAL_S,
         job_id: str = "",
+        require_host_sample: bool = False,
     ) -> None:
         """Initialize the asynchronous memory watchdog."""
+        self._require_host_sample = require_host_sample
+        self._telemetry_lost = threading.Event()
         self._sampler: Callable[[], MemorySample] = sampler
         self._ceiling_bytes: int = int(ceiling_bytes)
         self._poll_interval_s: float = max(0.01, float(poll_interval_s))
@@ -89,7 +91,20 @@ class _MemoryWatchdog:
 
     def _poll_once(self) -> MemorySample:
         """Take one memory sample, update peak bytes, and latch breach on overflow."""
-        sample = self._sampler()
+        try:
+            sample = self._sampler()
+            if self._require_host_sample and sample.total_bytes <= 0:
+                raise ValueError("Host telemetry unavailable")
+        except Exception as exc:
+            if self._require_host_sample:
+                self._telemetry_lost.set()
+                self._breach_event.set()
+                raise WorkbenchError(
+                    ReasonCode.DEPENDENCY_ERROR,
+                    "Host memory telemetry unavailable",
+                    http_status=503,
+                ) from exc
+            raise
         used = int(sample.used_bytes)
         with self._lock:
             self._poll_count += 1
@@ -105,10 +120,12 @@ class _MemoryWatchdog:
             try:
                 self._poll_once()
             except Exception as exc:
-                logger.debug(
+                logger.warning(
                     "Async memory watchdog poll error (%s)",
                     exc.__class__.__name__,
                 )
+                if self._telemetry_lost.is_set():
+                    return
                 continue
             if self._breach_event.is_set():
                 return
@@ -132,6 +149,10 @@ class _MemoryWatchdog:
 
     def check_or_raise(self) -> None:
         """Raise `WorkbenchError(MEMORY_CEILING)` immediately when `breached_event` is set."""
+        if self._telemetry_lost.is_set():
+            raise WorkbenchError(
+                ReasonCode.DEPENDENCY_ERROR, "Host memory telemetry unavailable", http_status=503
+            )
         if self.breached_event.is_set():
             peak = self.peak_bytes
             raise WorkbenchError(
@@ -741,11 +762,11 @@ class RepairWorker:
 
             if (
                 manual_patch_bytes is not None
-                and len(manual_patch_bytes) > _MAX_MANUAL_PATCH_BYTES
+                and len(manual_patch_bytes) > MAX_MANUAL_PATCH_BYTES
             ):
                 raise WorkbenchError(
                     ReasonCode.OVERSIZE,
-                    f"manual_patch_json exceeds maximum allowed {_MAX_MANUAL_PATCH_BYTES} bytes",
+                    f"manual_patch_json exceeds maximum allowed {MAX_MANUAL_PATCH_BYTES} bytes",
                     http_status=422,
                 )
 
@@ -2315,6 +2336,7 @@ class RepairWorker:
 
         with _MemoryWatchdog(
             sampler=self._memory_sampler,
+            require_host_sample=self.config.adapter_mode == "live",
             ceiling_bytes=self.config.memory_ceiling_bytes,
             poll_interval_s=self._watchdog_interval_s,
             job_id=job.job_id,

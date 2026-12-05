@@ -54,6 +54,7 @@ from parser_repair.core.es_access import ESReadClient
 from parser_repair.core.outbox import OutboxWriter
 from parser_repair.core.schemas import SchemaRegistry
 from parser_repair.errors import ReasonCode, WorkbenchError
+from tests.release_fixtures import enroll_baseline
 
 _STREAM = "cisco-asa"
 _PIPE_ID = "logs-cisco_asa.log-default"
@@ -788,6 +789,8 @@ def test_rt4_05_corrupt_sqlite_and_corrupt_case_json_fail_closed(
     cfg_garb = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / "var_garb")
     cfg_garb.ensure_var_dirs()
     cfg_garb.api_token_file.write_text("tok-garb\n", encoding="utf-8")
+    if os.name == "posix":
+        cfg_garb.api_token_file.chmod(0o600)
     cfg_garb.db_path.write_bytes(b"NOT_A_VALID_SQLITE_HEADER_GARBAGE_BYTES")
 
     db_garb = Database(cfg_garb.db_path, cfg_garb.schema_sql_path)
@@ -823,13 +826,17 @@ def test_rt4_05_corrupt_sqlite_and_corrupt_case_json_fail_closed(
     cfg_zero = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / "var_zero")
     cfg_zero.ensure_var_dirs()
     cfg_zero.api_token_file.write_text("tok-zero\n", encoding="utf-8")
+    if os.name == "posix":
+        cfg_zero.api_token_file.chmod(0o600)
     db_zero = Database(cfg_zero.db_path, cfg_zero.schema_sql_path)
     db_zero.init_schema()
     cas_zero = CASStore(cfg_zero.cas_dir)
     outbox_zero = OutboxWriter(db_zero, cfg_zero.records_path, cfg_zero.outbox_lock_path, schemas)
+    p0 = {'description': 'p0', 'processors': [{'set': {'field': 'a', 'value': 'b'}}]}
+    enroll_baseline(cfg_zero, _STREAM, _PIPE_ID, p0)
     c8_report.approve_baseline(
         stream=_STREAM,
-        parser_pipeline={"description": "p0", "processors": [{"set": {"field": "a", "value": "b"}}]},
+        parser_pipeline=p0,
         package_version="1.0.0",
         git_commit="abcdef123456",
         approver="alice",

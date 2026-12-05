@@ -23,13 +23,29 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
-          cache-dependency-path: "requirements.lock"
+          cache-dependency-path: |
+            requirements*.lock
 
-      - name: Install package and verification dependencies
+      - name: Verify Linux wheels and install into a private environment
+        env:
+          LOCK_SHA256: 9d1bbc70a458c7c5f8ea249ef443dd212914cd0d7ffdb4bf96e6f0c536ec1847
         run: |
-          python -m pip install "pip==24.3.1" "wheel==0.45.1" "setuptools==84.0.0"
-          pip install -r requirements.lock
-          pip install --no-build-isolation --no-deps -e .
+          lock=requirements-linux-cp311-x86_64.lock
+          wheels="$RUNNER_TEMP/parser-repair-wheels"
+          venv="$RUNNER_TEMP/parser-repair-venv"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip download --only-binary=:all: --require-hashes -r "$lock" --dest "$wheels"
+          "$venv/bin/python" tools/wheelhouse_lock.py verify --wheelhouse "$wheels" --lock "$lock" \
+            -r requirements.lock requirements-transitive.lock requirements-tokenizer.lock --expected-sha256 "$LOCK_SHA256"
+          "$venv/bin/python" -m pip install --force-reinstall --no-index --find-links "$wheels" --only-binary=:all: --require-hashes -r "$lock"
+          "$venv/bin/python" -m pip install --no-index --no-build-isolation --no-deps -e .
+          "$venv/bin/python" -m pip check
+          echo "$venv/bin" >> "$GITHUB_PATH"
+
+      - name: Check platform-specific Python types
+        run: |
+          python -m mypy --platform darwin src/parser_repair
+          python -m mypy --platform win32 src/parser_repair
 
       - name: Static lint, strict typing, ADR-020 AST gate, spec parity & mutation kill (>=85%)
         run: python tools/tasks.py check-arch
@@ -37,10 +53,10 @@ jobs:
       - name: Declarative local IaC audit (Terraform, Compose, Dockerfile)
         run: python tools/tasks.py infra-plan
 
-      - name: Full test suite with >=85% line & branch coverage
+      - name: Full test suite with >=85% combined line and branch coverage
         run: python tools/tasks.py test
 
-      - name: Lecture 9 Chaos fault-injection suite (6/6 drills)
+      - name: Lecture 9 Chaos fault-injection suite (8 drills)
         run: python tools/tasks.py chaos
 
       - name: 16-case Tier-1 benchmark, vector figures & pandas tables

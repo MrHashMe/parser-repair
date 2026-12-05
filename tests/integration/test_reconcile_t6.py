@@ -23,6 +23,7 @@ from parser_repair.core.schemas import (
 )
 from parser_repair.core.worker import RepairWorker
 from parser_repair.errors import ReasonCode, WorkbenchError
+from tests.release_fixtures import enroll_baseline
 
 _STREAM = "cisco-asa"
 _PIPE_ID = "logs-cisco_asa.log-default"
@@ -61,6 +62,7 @@ def test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored(
         rsigma=rsigma,
     )
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     _, _, p0_sha = c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,
@@ -181,6 +183,7 @@ def test_t6_active_approval_revocation_reconcile_and_ack_gate(
     es_adapter = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
     es_read = ESReadClient(es_adapter)
 
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, p0)
     _, app0, _ = c8_report.approve_baseline(
         stream=_STREAM,
         parser_pipeline=p0,

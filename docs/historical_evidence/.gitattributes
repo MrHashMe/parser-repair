@@ -1,0 +1,4 @@
+# The manifest hashes the exact bytes of these evidence records.
+*.csv -text
+*.txt -text
+*.json -text

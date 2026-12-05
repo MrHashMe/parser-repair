@@ -1,0 +1,16 @@
+{
+  "exit_code": 0,
+  "inputs_sha256": "65e7bd99eb07ede16115c112c49b8f16227740c9b89d54ae761cfb57ec237ada",
+  "inventory": {
+    "count": 701,
+    "sha256": "daf5cad3821ed969c915ff8a5b92f49ab6481accbf5c0ff4ebd3a0eb304f0a81"
+  },
+  "outputs_sha256": {
+    "coverage.xml": "ba46b9cfa107f516fc84f04f087020fdda2445993130b02f8237b1ad36001553",
+    "pytest.xml": "49811ab55fc5986b2b5c3f6b0bcfeb7c7d27869d86350c341d4aef43b673add4"
+  },
+  "platform": "Windows",
+  "python": "3.11.7",
+  "runner": "native-pytest",
+  "schema": "full-test-run.v1"
+}

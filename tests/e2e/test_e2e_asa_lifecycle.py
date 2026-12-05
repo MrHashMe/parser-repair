@@ -408,6 +408,31 @@ def test_e2e_worker_memory_ceiling_and_precharge_case_too_long(
     assert db.count_job_attempts("job-too-long") == 0
 
 
+def test_cli_scan_reports_drift_with_an_unknown_optional_processor(
+    workbench_config: WorkbenchConfig, project_root: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unrecognized optional enrichment must not abort the operator's batch scan."""
+    fx = _load_asa_fixtures(project_root)
+    pipeline = fx["base_pipeline"]
+    pipeline["processors"].insert(0, {"optional_vendor_enrichment": {"ignore_failure": True}})
+    adapter = MockESAdapter(
+        initial_pipelines={_PIPE_ID: pipeline}, index_mappings={_PIPE_ID: fx["index_mapping"]},
+    )
+    fixtures = project_root / "configs" / "fixtures"
+    rc = cli_main(
+        ["--var-dir", str(workbench_config.var_dir), "--json", "scan", "--stream", _STREAM,
+         "--pipeline", _PIPE_ID, "--events", str(fixtures / "asa_events_ftd_drift.jsonl"),
+         "--oracle", str(fixtures / "asa_oracle_expected.json")],
+        es_adapter=adapter, llm_adapter=MockLLMAdapter(),
+    )
+    assert rc == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["case_ids"]
+    for case_id in output["case_ids"]:
+        case = c2_store.load_case_bundle(case_id, workbench_config.cases_dir)
+        assert case.stream == _STREAM and case.base_pipeline == _PIPE_ID
+
+
 def test_e2e_cli_subcommands_direct_mode(
     workbench_config: WorkbenchConfig,
     project_root: Path,

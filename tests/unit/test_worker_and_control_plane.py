@@ -15,7 +15,7 @@ from parser_repair.adapters.base import AdapterMeta, LLMCompletionResult
 from parser_repair.adapters.es_mock import MockESAdapter
 from parser_repair.adapters.llm_http import HttpLLMAdapter
 from parser_repair.config import WorkbenchConfig
-from parser_repair.core import b1_baseline, c2_store, c4_adapter
+from parser_repair.core import b1_baseline, c2_store, c4_adapter, control_plane
 from parser_repair.core.cas import CASStore
 from parser_repair.core.db import Database
 from parser_repair.core.es_access import ESReadClient
@@ -552,3 +552,51 @@ def test_c4_adapter_cancel_event_forwarding_and_legacy_fake_compat(
         )
     assert exc_pre.value.reason_code == ReasonCode.MEMORY_CEILING
     assert skipped_llm.called is False
+
+
+def test_failed_manual_submission_can_be_retried(
+    workbench_config: WorkbenchConfig, db: Database, cas: CASStore, outbox: OutboxWriter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A staging failure rolls back enqueue and never exposes an incomplete manual input."""
+    from unittest.mock import Mock
+
+    case, _, _ = _create_multi_candidate_b1_case(workbench_config=workbench_config, cas=cas)
+    def submit() -> Any:
+        return control_plane.submit_job(
+            case_id=case.case_id, stream=case.stream, method="manual", mode="workflow",
+            manual_bytes=b"{}", run_immediately=False, db=db, outbox=outbox,
+            worker=Mock(spec=RepairWorker), config=workbench_config,
+        )
+
+    def broken_flush(_fd: int) -> None:
+        raise OSError("simulated storage failure")
+
+    with monkeypatch.context() as edit:
+        edit.setattr(control_plane, "durable_fsync", broken_flush)
+        with pytest.raises(WorkbenchError) as caught:
+            submit()
+    assert caught.value.http_status == 503
+    assert db.list_jobs() == []
+    assert list(workbench_config.cases_dir.glob("*.manual.json")) == []
+    job = submit()
+    orphan = workbench_config.cases_dir / "job-aaaaaaaaaaaa.manual.json"
+    orphan.write_bytes(b"{}")
+    control_plane.clean_uncommitted_manual_inputs(db, workbench_config.cases_dir)
+    assert not orphan.exists()
+    assert (workbench_config.cases_dir / f"{job.job_id}.manual.json").read_bytes() == b"{}"
+
+
+def test_live_sampler_failure_is_not_reported_as_measured_memory_pressure() -> None:
+    """Unknown host telemetry stops live work with an explicit dependency error."""
+    def unavailable() -> MemorySample:
+        raise OSError("vm_stat unavailable")
+
+    watchdog = _MemoryWatchdog(sampler=unavailable, ceiling_bytes=10, require_host_sample=True)
+    with pytest.raises(WorkbenchError) as error:
+        watchdog.check()
+    assert error.value.reason_code == ReasonCode.DEPENDENCY_ERROR
+    assert watchdog.breached_event.is_set()
+    with pytest.raises(WorkbenchError) as latched:
+        watchdog.check_or_raise()
+    assert latched.value.reason_code == ReasonCode.DEPENDENCY_ERROR

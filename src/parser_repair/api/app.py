@@ -17,10 +17,11 @@ import json
 import logging
 import math
 import os
+import threading
 import urllib.parse
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -256,11 +257,13 @@ class _WorkbenchSecurityMiddleware:
         app: ASGIApp,
         *,
         token_loader: Callable[[], str],
+        approval_loader: Callable[[], str] | None = None,
         allow_testserver: bool = False,
     ) -> None:
         """Initialize the ASGI security middleware wrapper."""
         self.app = app
         self._token_loader = token_loader
+        self._approval_loader = approval_loader or token_loader
         self._allow_testserver = allow_testserver
 
     def _validate_host(self, raw_headers: list[tuple[bytes, bytes]]) -> _ErrorTuple | None:
@@ -283,7 +286,10 @@ class _WorkbenchSecurityMiddleware:
             return None
         auth_vals = [v for k, v in raw_headers if k.lower() == b"authorization"]
         try:
-            _validate_bearer_headers_raw(auth_vals, self._token_loader)
+            loader = (
+                self._approval_loader if control_plane.approval_route(path) else self._token_loader
+            )
+            _validate_bearer_headers_raw(auth_vals, loader)
         except WorkbenchError as exc:
             return (exc.http_status, exc.reason_code.value, exc.detail)
         return None
@@ -517,6 +523,8 @@ class _ApiState:
     worker: RepairWorker
     db_init_error: str | None
     startup_refuse_run: bool
+    allow_test_faults: bool = False
+    execution_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def adapter_mode(self) -> Literal["live", "mock"]:
         """Return honest effective adapter mode (`mock` if any active adapter is simulated)."""
@@ -534,11 +542,35 @@ class _ApiState:
         """Validate permissions and read the loopback API bearer token."""
         return control_plane.load_api_bearer_token(self.cfg)
 
+    def load_approval_token(self) -> str:
+        """Read the approval credential for receipt and bootstrap sign-off."""
+        return control_plane.load_api_bearer_token(self.cfg, approval=True)
+
     def require_bearer_auth(self, request: Request) -> None:
         """FastAPI dependency enforcing strict Bearer token validation on `/v1/*` routes."""
         raw_headers = request.scope.get("headers", [])
         auth_vals = [bytes(v) for k, v in raw_headers if bytes(k).lower() == b"authorization"]
-        _validate_bearer_headers_raw(auth_vals, self.load_expected_token)
+        loader = (
+            self.load_approval_token
+            if control_plane.approval_route(request.url.path)
+            else self.load_expected_token
+        )
+        _validate_bearer_headers_raw(auth_vals, loader)
+
+    def poll_queue(self, stop: threading.Event) -> None:
+        """Process persisted jobs using the same adapters as the API until shutdown."""
+        while not stop.wait(0.5):
+            try:
+                with self.execution_lock:
+                    if stop.is_set():
+                        return
+                    if self.db.list_jobs(state="queued", limit=1):
+                        self.worker.run_once()
+            except WorkbenchError as exc:
+                if exc.reason_code not in {ReasonCode.SESSION_LOCKED, ReasonCode.REFUSE_RUN}:
+                    logger.error("Queue poll failed (%s)", exc.reason_code.value)
+            except Exception:
+                logger.exception("Queue poll failed")
 
     def build_job_detail(self, job: JobRow) -> JobDetailResponse:
         """Project a `JobRow` into a `JobDetailResponse` via indexed SQLite lookups."""
@@ -613,7 +645,7 @@ def _register_health_routes(app: FastAPI, state: _ApiState) -> None:
     """Register routes 1-3: public `/health`, authenticated `/v1/status`, and `/v1/metrics`."""
 
     @app.get("/health", response_model=HealthResponse)
-    def get_health(response: Response) -> HealthResponse:
+    def get_health(request: Request, response: Response) -> HealthResponse:
         """Report SQLite, bearer-token, ES, LLM, and alarm health with honest mode banner."""
         sqlite_ok = state.db_init_error is None
         head_seq = 0
@@ -633,17 +665,18 @@ def _register_health_routes(app: FastAPI, state: _ApiState) -> None:
         except WorkbenchError:
             api_token_ok = False
 
-        eval_es_ok = bool(state.es_read.health("eval-es"))
-        sandbox_es_ok = bool(state.es_read.health("sandbox-es"))
-        llm_ok = bool(state.llm_adapter.health())
-
+        # Detailed probes may launch Docker or call a model endpoint. Only an
+        # authenticated request may trigger those operations in a deployed stack.
+        external = state.cfg.adapter_mode == "live" or state.cfg.use_http_mock_llm
+        probe = not external or "authorization" in request.headers
+        if external and probe:
+            state.require_bearer_auth(request)
+        eval_es_ok = bool(state.es_read.health("eval-es")) if probe else None
+        sandbox_es_ok = bool(state.es_read.health("sandbox-es")) if probe else None
+        llm_ok = bool(state.llm_adapter.health()) if probe else None
         healthy = (
-            sqlite_ok
-            and api_token_ok
-            and eval_es_ok
-            and sandbox_es_ok
-            and llm_ok
-            and (not refuse_run)
+            sqlite_ok and api_token_ok and not refuse_run
+            and False not in (eval_es_ok, sandbox_es_ok, llm_ok)
         )
         amode = state.adapter_mode()
         rmode = state.rsigma_mode()
@@ -765,19 +798,20 @@ def _register_scan_and_submit_routes(app: FastAPI, state: _ApiState) -> None:
             if req.method == "manual"
             else None
         )
-        job = control_plane.submit_job(
-            case_id=req.case_id,
-            stream=req.stream,
-            method=req.method,
-            mode=req.mode,
-            manual_bytes=manual_bytes,
-            run_immediately=req.run_immediately,
-            db=state.db,
-            outbox=state.outbox,
-            worker=state.worker,
-            config=state.cfg,
-            extra_refuse_run=state.startup_refuse_run,
-        )
+        with state.execution_lock if req.run_immediately else nullcontext():
+            job = control_plane.submit_job(
+                case_id=req.case_id,
+                stream=req.stream,
+                method=req.method,
+                mode=req.mode,
+                manual_bytes=manual_bytes,
+                run_immediately=req.run_immediately,
+                db=state.db,
+                outbox=state.outbox,
+                worker=state.worker,
+                config=state.cfg,
+                extra_refuse_run=state.startup_refuse_run,
+            )
         response.status_code = 201 if req.run_immediately else 202
         return state.build_job_detail(job)
 
@@ -1109,6 +1143,10 @@ def _register_ops_maintenance_routes(app: FastAPI, state: _ApiState) -> None:
     )
     def post_backup(req: BackupRequest, response: Response) -> BackupResponse:
         """Create an immutable snapshot under `var/backups` with `MANIFEST.sha256`."""
+        if req.simulate_failure and not state.allow_test_faults:
+            raise WorkbenchError(
+                ReasonCode.SCHEMA_VIOLATION, "Fault injection is disabled", http_status=422
+            )
         res = backup.create_snapshot(
             db=state.db,
             outbox=state.outbox,
@@ -1285,6 +1323,8 @@ def create_app(
     es_adapter: ESAdapter | None = None,
     llm_adapter: LLMAdapter | None = None,
     rsigma: RSigmaRunner | None = None,
+    poll_jobs: bool | None = None,
+    allow_test_faults: bool = False,
 ) -> FastAPI:
     """Create and wire the 21-route loopback-only FastAPI Workbench Control Plane."""
     cfg = WorkbenchConfig.from_env() if config is None else config
@@ -1299,6 +1339,10 @@ def create_app(
         llm_adapter=llm_adapter,
         rsigma=rsigma,
     )
+
+    state.allow_test_faults = allow_test_faults and cfg.adapter_mode == "mock"
+    # The normal ASGI factory owns its worker; embedded callers can manage a worker themselves.
+    enable_worker = (config is None) if poll_jobs is None else poll_jobs
 
     @asynccontextmanager
     async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
@@ -1330,7 +1374,19 @@ def create_app(
                     len(res.recovered_jobs),
                     res.recovered_activations,
                 )
-        yield
+        stop = threading.Event()
+        thread = None
+        if not state.startup_refuse_run:
+            control_plane.clean_uncommitted_manual_inputs(state.db, state.cfg.cases_dir)
+            if enable_worker:
+                thread = threading.Thread(target=state.poll_queue, args=(stop,), name="api-worker")
+                thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if thread is not None:
+                thread.join()
 
     app = FastAPI(
         title="Parser Repair Workbench Control API",
@@ -1359,6 +1415,7 @@ def create_app(
     app.add_middleware(
         _WorkbenchSecurityMiddleware,
         token_loader=state.load_expected_token,
+        approval_loader=state.load_approval_token,
         allow_testserver=allow_testserver,
     )
 

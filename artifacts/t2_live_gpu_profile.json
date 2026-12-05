@@ -23,7 +23,6 @@
   ],
   "vram_peak_mib_overall": 10670,
   "nfr1_ceiling_s": 200.0,
-  "all_within_nfr1": true,
   "steps": [
     {
       "target_prompt_tokens": 128,
@@ -130,5 +129,8 @@
       "within_nfr1": true,
       "error": null
     }
-  ]
+  ],
+  "sweep_observations_within_limit": true,
+  "target_host_nfr1_pass": null,
+  "measurement_scope": "Short RTX 5090 sweep, two repeats and a 128-token output cap; target Mac p95 unmeasured."
 }

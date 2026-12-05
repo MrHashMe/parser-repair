@@ -364,12 +364,12 @@ def test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict() -> Non
     gain_pos_16 = BootstrapCI(0.25, 0.05, 0.50, 8, 16, 10000)
     assert symmetric_verdict(c4_pos_16, gain_pos_16) == "Inconclusive"
     assert symmetric_verdict_reason(c4_pos_16, gain_pos_16) == "below_min_cases_n30"
-    assert symmetric_verdict(c4_pos_16, gain_pos_16, require_min_cases=1) == "Positive"
+    assert symmetric_verdict(c4_pos_16, gain_pos_16, require_min_cases=1) == "Inconclusive"
 
     c4_pos_30 = BootstrapCI(0.85, 0.70, 0.98, 8, 30, 10000)
     gain_pos_30 = BootstrapCI(0.25, 0.05, 0.50, 8, 30, 10000)
-    assert symmetric_verdict(c4_pos_30, gain_pos_30) == "Positive"
-    assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=0.10) == "Positive"
+    assert symmetric_verdict(c4_pos_30, gain_pos_30) == "Inconclusive"
+    assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=0.10) == "Inconclusive"
     assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=0.0) == "Inconclusive"
     assert symmetric_verdict(c4_pos_30, gain_pos_30, check_set_gain=-0.05) == "Inconclusive"
 
@@ -380,7 +380,7 @@ def test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict() -> Non
 
     # Truly failing model: 95% upper bound < 0.40 -> Negative (at n >= 30)
     c4_neg = BootstrapCI(0.20, 0.08, 0.36, 8, 61, 10000)
-    assert symmetric_verdict(c4_neg, gain_inconclusive) == "Negative"
+    assert symmetric_verdict(c4_neg, gain_inconclusive) == "Inconclusive"
 
 
 def test_run_paired_benchmark_16_cases_end_to_end(
@@ -415,7 +415,13 @@ def test_run_paired_benchmark_16_cases_end_to_end(
     # Formal ADR-033 verdict MUST be Inconclusive when n=16 < 30; directional smoke tracks signal!
     assert summary.verdict == "Inconclusive"
     assert summary.verdict_reason == "below_min_cases_n30"
-    assert summary.directional_smoke_verdict == "Positive"
+    assert summary.observed_direction == "c4_higher"
+    assert summary.study_kind == "scripted_smoke_test"
+    for arm in summary.pareto_summary:
+        assert arm["audited_pass_rate"] is None and arm["audit_reject_rate"] is None
+        assert arm["expected_abstentions"] == 1
+        assert arm["b1_fixture_expected_pass_cases"] == 11
+        assert arm["correct_abstentions"] <= 1
     assert summary.mde_80 == pytest.approx(0.3125, abs=1e-6)
     assert summary.mde_80_unclamped == pytest.approx(0.332038, abs=1e-6)
     assert summary.mde_80_reachable is False
@@ -467,7 +473,7 @@ def test_run_paired_benchmark_16_cases_end_to_end(
     loaded_summary = json.loads(out_summary.read_text(encoding="utf-8"))
     assert loaded_summary["verdict"] == "Inconclusive"
     assert loaded_summary["verdict_reason"] == "below_min_cases_n30"
-    assert loaded_summary["directional_smoke_verdict"] == "Positive"
+    assert loaded_summary["observed_direction"] == "c4_higher"
     assert loaded_summary["mde_80"] == pytest.approx(0.3125, abs=1e-6)
     assert loaded_summary["mde_80_unclamped"] == pytest.approx(0.332038, abs=1e-6)
     assert loaded_summary["mde_80_reachable"] is False
@@ -719,7 +725,8 @@ def test_make_figures_uses_10k_summary_cis_and_honest_tier1_framing(tmp_path: Pa
         "seed": 42,
         "verdict": "Inconclusive",
         "verdict_reason": "below_min_cases_n30",
-        "directional_smoke_verdict": "Positive",
+        "observed_direction": "c4_higher",
+        "paired_mde_80": None,
         "require_min_cases": 30,
         "mde_80": 0.3125,
         "mde_80_unclamped": 0.332038,
@@ -797,9 +804,9 @@ def test_make_figures_uses_10k_summary_cis_and_honest_tier1_framing(tmp_path: Pa
             doc.close()
 
     f1 = _pdf_text("fig1_paired_pass_rate.pdf")
-    assert "MDE(80%)=31.25%" in f1
+    assert "Paired MDE: unreachable" in f1
     assert "Inconclusive (n=16 < 30)" in f1
-    assert "Smoke: Positive" in f1
+    assert "Scripted smoke test" in f1
     assert "Automated Gate-Pass Rate (%; Unaudited — T11 Pending)" in f1
     assert "[11.1%, 44.4%]" in f1
     assert "[55.5%, 94.4%]" in f1

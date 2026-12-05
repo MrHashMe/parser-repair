@@ -19,14 +19,21 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import re
 import stat
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+
+if __package__:
+    from . import suite_receipt
+else:
+    import suite_receipt
 
 # Immutable 16-file docs/specs manifest (synchronized with docs/CHANGE_LOG_AND_REDTEAM_REPORT.md)
 EXPECTED_SPECS_SHA256: dict[str, str] = {
@@ -224,6 +231,173 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_report_xml(path: Path) -> ET.Element:
+    """Read a local UTF-8 report without accepting XML document type declarations."""
+    data = path.read_text(encoding="utf-8-sig")
+    if "<!DOCTYPE" in data.upper():
+        raise ValueError("XML document type declarations are unsupported")
+    return ET.fromstring(data)  # noqa: S314 -- DTDs are disallowed above
+
+
+def _junit_counts(root: ET.Element) -> dict[str, int]:
+    """Cross-check suite totals against the executed test case elements."""
+    if root.tag not in {"testsuites", "testsuite"}:
+        raise ValueError("expected a JUnit testsuite or testsuites element")
+    if next(root.iter("testsuite"), None) is None:
+        raise ValueError("no test suites")
+    totals: dict[str, int] = {}
+    for suite in root.iter():
+        if suite.tag not in {"testsuite", "testsuites"}:
+            continue
+        cases = list(suite.iter("testcase"))
+        actual = {
+            "tests": len(cases),
+            "failures": sum(c.find("failure") is not None for c in cases),
+            "errors": sum(c.find("error") is not None for c in cases),
+            "skipped": sum(c.find("skipped") is not None for c in cases),
+        }
+        if suite is root:
+            totals = actual
+        for key, value in actual.items():
+            if suite.tag == "testsuites" and key not in suite.attrib:
+                continue
+            if int(suite.attrib[key]) != value:
+                raise ValueError(f"JUnit {key} disagrees with individual test cases")
+    if totals["errors"] or totals["failures"]:
+        raise ValueError("JUnit contains failed or errored tests")
+    if totals["tests"] <= totals["skipped"]:
+        raise ValueError("no successful tests executed")
+    return totals
+
+
+def _coverage_counts(root: ET.Element) -> dict[str, int | float]:
+    """Compute branch-inclusive coverage from actual file/line entries and check totals."""
+    if root.tag != "coverage":
+        raise ValueError("expected a Cobertura coverage element")
+    line_count = covered_lines = branch_count = covered_branches = 0
+    seen: set[tuple[str, int]] = set()
+    for cls in root.findall("./packages/package/classes/class"):
+        for line in cls.findall("./lines/line"):
+            location = cls.attrib["filename"], int(line.attrib["number"])
+            hits = int(line.attrib["hits"])
+            if location in seen or location[1] < 1 or hits < 0:
+                raise ValueError("invalid or duplicate coverage location")
+            seen.add(location)
+            line_count += 1
+            covered_lines += int(hits > 0)
+            if line.get("branch") == "true":
+                match = re.fullmatch(r"\d+% \((\d+)/(\d+)\)", line.attrib["condition-coverage"])
+                if match is None:
+                    raise ValueError("invalid branch coverage entry")
+                covered, total = map(int, match.groups())
+                if total < 1 or covered > total:
+                    raise ValueError("invalid branch coverage count")
+                branch_count += total
+                covered_branches += covered
+    counts = {
+        "lines-valid": line_count,
+        "lines-covered": covered_lines,
+        "branches-valid": branch_count,
+        "branches-covered": covered_branches,
+    }
+    if any(int(root.attrib[k]) != n for k, n in counts.items()):
+        raise ValueError("coverage totals disagree with individual lines and branches")
+    if not line_count or not branch_count:
+        raise ValueError("line and branch coverage evidence required")
+    for label, rate in (
+        ("line-rate", covered_lines / line_count),
+        ("branch-rate", covered_branches / branch_count),
+    ):
+        if not abs(float(root.attrib[label]) - rate) <= 0.00005:
+            raise ValueError(f"coverage {label} disagrees with counts")
+    combined = (covered_lines + covered_branches) / (line_count + branch_count)
+    if combined < 0.85:
+        raise ValueError(f"combined coverage {combined:.2%} below 85%")
+    return {**counts, "combined_rate": combined}
+
+
+def check_test_evidence(artifacts_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
+    """Verify both test and coverage evidence, reporting missing or malformed files."""
+    errors: list[str] = []
+    details: dict[str, Any] = {}
+    for name, inspect in (("pytest.xml", _junit_counts), ("coverage.xml", _coverage_counts)):
+        try:
+            details[name] = inspect(_read_report_xml(artifacts_dir / name))
+        except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+            message = type(exc).__name__ if isinstance(exc, OSError) else str(exc)
+            errors.append(f"Invalid artifacts/{name}: {message}")
+    return not errors, errors, details
+
+
+def _mutation_evidence_valid(report: dict[str, Any]) -> bool:
+    """Reconcile totals with individual baseline-controlled mutant outcomes."""
+    if report.get("evidence_protocol") != "passing_baseline_matched_assertion_v1":
+        return False
+    mutants = report.get("mutants")
+    if (
+        not isinstance(mutants, list)
+        or not mutants
+        or not all(isinstance(m, dict) for m in mutants)
+    ):
+        return False
+    ids = [m.get("mutant_id") for m in mutants]
+    if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
+        return False
+    counts = {s: 0 for s in ("killed", "survived", "invalid", "timeout")}
+    for m in mutants:
+        state = m.get("status")
+        if not isinstance(state, str) or state not in counts:
+            return False
+        counts[state] += 1
+        if m["status"] == "killed" and (
+            m.get("reason") not in {"assertion_failed", "wrong_exception_type"} or not m.get("failing_test")
+        ):
+            return False
+    return (
+        report.get("total_mutants") == len(mutants)
+        and report.get("killed") == counts["killed"]
+        and report.get("survived") == counts["survived"]
+        and report.get("invalid") == counts["invalid"]
+        and report.get("timed_out") == counts["timeout"]
+        and report.get("kill_rate") == round(counts["killed"] / len(mutants), 4)
+    )
+
+
+def _current_mutation_source_digest(root: Path) -> str:
+    """Independently identify the source file names and bytes covered by the mutation run."""
+    package = root / "src" / "parser_repair"
+    digest = hashlib.sha256()
+    for path in sorted(package.rglob("*.py")):
+        digest.update(path.relative_to(package).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return "sha256:" + digest.hexdigest()
+
+
+def _check_paired_summary(summary: dict[str, Any], rows: list[dict[str, str]]) -> bool:
+    """Recompute primary-arm pass rates from paired case outcomes."""
+    cases: dict[str, dict[str, int]] = {"c4": {}, "b1_v1": {}}
+    for row in rows:
+        arm = row.get("arm", "")
+        if arm not in cases:
+            continue
+        case = row.get("case_id", "")
+        if not case or case in cases[arm] or row.get("passed") not in {"0", "1"}:
+            return False
+        cases[arm][case] = int(row["passed"])
+    if not cases["c4"] or cases["c4"].keys() != cases["b1_v1"].keys():
+        return False
+    for arm, key in (("c4", "c4_rate"), ("b1_v1", "b1_rate")):
+        estimate = summary.get(key)
+        if not isinstance(estimate, dict) or estimate.get("n_cases") != len(cases[arm]):
+            return False
+        point = estimate.get("point")
+        if not isinstance(point, (int, float)) or not math.isclose(
+            point, sum(cases[arm].values()) / len(cases[arm]), abs_tol=0.000001
+        ):
+            return False
+    return not summary.get("human_audit_pending") or summary.get("verdict") == "Inconclusive"
+
+
 def _run_tool_json(root: Path, rel_script: str, extra_args: list[str] | None = None) -> tuple[bool, dict[str, Any]]:
     cmd = [sys.executable, str(root / rel_script), "--json", *(extra_args or [])]
     proc = subprocess.run(
@@ -250,6 +424,16 @@ def _to_repo_relative_posix(path: Path, root: Path) -> str:
         return path.name
 
 
+def _evidence_files(artifacts_dir: Path, zip_path: Path) -> dict[str, Path]:
+    """Select exactly the evidence members of the archive, with normalized POSIX names."""
+    return {
+        path.relative_to(artifacts_dir).as_posix(): path
+        for path in sorted(artifacts_dir.rglob("*"))
+        if path.is_file() and path.resolve() != zip_path.resolve()
+        and path.suffix != ".zip" and path != artifacts_dir / "archive_summary.json"
+    }
+
+
 def build_and_verify_zip(
     artifacts_dir: Path,
     zip_path: Path,
@@ -259,20 +443,8 @@ def build_and_verify_zip(
     """Build `validation-artifacts.zip` with sorted POSIX `MANIFEST.sha256` and self-verify."""
     errors: list[str] = []
     zip_path.parent.mkdir(parents=True, exist_ok=True)
-    zip_resolved = zip_path.resolve()
     base_root = project_root.resolve() if project_root is not None else artifacts_dir.resolve().parent
-
-    collected: list[tuple[str, bytes]] = []
-    if artifacts_dir.is_dir():
-        for file_path in sorted(artifacts_dir.rglob("*")):
-            if not file_path.is_file():
-                continue
-            if file_path.resolve() == zip_resolved:
-                continue
-            rel_posix = file_path.relative_to(artifacts_dir).as_posix()
-            if rel_posix.endswith(".zip") or rel_posix == "archive_summary.json":
-                continue
-            collected.append((rel_posix, file_path.read_bytes()))
+    collected = [(name, file.read_bytes()) for name, file in _evidence_files(artifacts_dir, zip_path).items()]
 
     manifest_lines = [f"{_sha256_hex(data)}  {rel_posix}" for rel_posix, data in collected]
     manifest_bytes = ("\n".join(manifest_lines) + "\n").encode("utf-8")
@@ -386,10 +558,56 @@ def verify_archive_manifest(zip_path: Path) -> tuple[bool, list[str]]:
             unlisted = sorted((names - {"MANIFEST.sha256"}) - listed)
             for extra in unlisted:
                 errors.append(f"Unlisted file inside archive: {extra}")
-    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+    except (OSError, zipfile.BadZipFile, RuntimeError, UnicodeDecodeError) as exc:
         return False, [f"Archive read error: {exc}"]
 
     return len(errors) == 0, errors
+
+
+def verify_sealed_archive(artifacts_dir: Path, archive: Path) -> tuple[bool, list[str]]:
+    """Verify both the internal manifest and parity with the current disk evidence."""
+    ok, errors = verify_archive_manifest(archive)
+    if not ok:
+        return False, errors
+    files = _evidence_files(artifacts_dir, archive)
+    with zipfile.ZipFile(archive) as bundle:
+        members = set(bundle.namelist()) - {"MANIFEST.sha256"}
+        for name in sorted(members ^ files.keys()):
+            errors.append(f"Archive member set differs from disk: {name}")
+        for name in sorted(members & files.keys()):
+            if bundle.read(name) != files[name].read_bytes():
+                errors.append(f"Archived bytes differ from disk: {name}")
+    return not errors, errors
+
+
+def check_historical_records(root: Path) -> dict[str, Any]:
+    """Verify packaged predecessor records without promoting them to current deployment evidence."""
+    archive = root / "docs" / "historical_evidence"
+    manifest = archive / "manifest.json"
+    detail = {"validation_dir_present": (root / "validation").is_dir(),
+              "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2"}
+    if not manifest.is_file():
+        return {**detail, "ok": None, "status": "unverified" if detail["validation_dir_present"] else "not_supplied"}
+    try:
+        content = json.loads(manifest.read_bytes())
+        records = content["files"]
+        if content["schema"] != "historical-evidence.v1" or not isinstance(records, list) or not records:
+            raise ValueError("invalid historical manifest")
+        seen = set()
+        for record in records:
+            rel = record["path"]
+            if not _is_safe_archive_relpath(rel) or rel in seen:
+                raise ValueError("invalid historical record path")
+            file = (archive / rel).resolve()
+            if not file.is_relative_to(archive.resolve()) or record["kind"] not in {"original", "derived"}:
+                raise ValueError("invalid historical entry")
+            if _sha256_hex(file.read_bytes()) != record["sha256"]:
+                raise ValueError("historical record digest mismatch")
+            seen.add(rel)
+    except (OSError, KeyError, TypeError, ValueError):
+        return {**detail, "ok": False, "status": "historical_records_invalid"}
+    return {**detail, "ok": True, "status": "archived_predecessor_records",
+            "file_count": len(seen), "current_deployment_verified": False}
 
 
 def verify_submission(
@@ -401,6 +619,9 @@ def verify_submission(
 ) -> dict[str, Any]:
     """Run full submission verification across specs, static gates, and generated artifacts."""
     root = project_root.resolve()
+    # Verification of a sealed submission must never refresh its timestamps or inputs.
+    if strict and build_zip is None:
+        write_report = False
     artifacts_dir = root / "artifacts"
     specs_dir = root / "docs" / "specs"
     errors: list[str] = []
@@ -484,15 +705,29 @@ def verify_submission(
     mut_path = artifacts_dir / "mutation_report.json"
     if mut_path.is_file():
         mut = json.loads(mut_path.read_text(encoding="utf-8"))
-        mut_ok = bool(mut.get("ok")) and float(mut.get("kill_rate", 0.0)) >= 0.85
+        source_matches = mut.get("source_tree_sha256") == _current_mutation_source_digest(root)
+        confirmed = _mutation_evidence_valid(mut) and source_matches
+        rate = mut.get("kill_rate")
+        numeric_pass = isinstance(rate, (int, float)) and rate >= 0.85
+        gate_passed = bool(mut.get("ok")) and numeric_pass and not (
+            mut.get("timed_out") or mut.get("invalid")
+        )
+        mut_ok = gate_passed
+        if not confirmed:
+            _record_missing("Mutation report lacks consistent passing-baseline assertion evidence for these sources; rerun tools/mutate_check.py")
+            if strict:
+                mut_ok = False
         checks["mutation_report"] = {
             "ok": mut_ok,
             "kill_rate": mut.get("kill_rate"),
             "total_mutants": mut.get("total_mutants"),
+            "baseline_controlled_evidence": confirmed,
+            "source_tree_matches": source_matches,
         }
-        if not mut_ok:
+        if not gate_passed:
             errors.append(
-                f"artifacts/mutation_report.json failed threshold: kill_rate={mut.get('kill_rate')}"
+                f"Mutation run failed verification (kill_rate={mut.get('kill_rate')}, "
+                f"invalid={mut.get('invalid')}, timeouts={mut.get('timed_out')})"
             )
     else:
         checks["mutation_report"] = {"ok": False, "missing": True}
@@ -525,6 +760,7 @@ def verify_submission(
 
     # 6. Benchmark runs.csv & eval_summary.json
     runs_csv_path = artifacts_dir / "runs.csv"
+    rows: list[dict[str, str]] = []
     if runs_csv_path.is_file():
         with runs_csv_path.open("r", encoding="utf-8", newline="") as f:
             rows = list(csv.DictReader(f))
@@ -539,6 +775,16 @@ def verify_submission(
     else:
         checks["runs_csv"] = {"ok": False, "missing": True}
         _record_missing("Missing artifacts/runs.csv")
+
+    summary_path = artifacts_dir / "eval_summary.json"
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        paired_ok = isinstance(summary, dict) and _check_paired_summary(summary, rows)
+    except (OSError, ValueError):
+        paired_ok = False
+    checks["paired_summary_matches_runs"] = {"ok": paired_ok}
+    if not paired_ok:
+        _record_missing("Missing or inconsistent artifacts/eval_summary.json primary paired results")
 
     # 7. Vector PDFs & 300-DPI PNGs (fig1..fig4)
     fig_missing: list[str] = []
@@ -584,20 +830,32 @@ def verify_submission(
     checks["xml_metadata_sanitized"] = {"ok": xml_ok, **xml_meta}
     for leak in xml_leaks:
         _record_missing(leak)
+    evidence_ok, evidence_errors, evidence_meta = check_test_evidence(artifacts_dir)
+    checks["test_and_coverage_evidence"] = {"ok": evidence_ok, **evidence_meta}
+    for error in evidence_errors:
+        _record_missing(error)
 
-    # 11. Honest historical Windows spike reference (NEVER crash on absent validation/ dir!)
-    validation_dir_present = (root / "validation").is_dir()
-    checks["historical_windows_spikes"] = {
-        "ok": True,
-        "validation_dir_present": validation_dir_present,
-        "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
-    }
+    receipt_ok, receipt_status = suite_receipt.check_run_receipt(root, artifacts_dir)
+    checks["full_test_run_provenance"] = {"ok": receipt_ok, "detail": receipt_status}
+    if not receipt_ok:
+        _record_missing(f"Full test run provenance: {receipt_status}")
+    elif json.loads((artifacts_dir / suite_receipt.RECEIPT).read_bytes())["exit_code"] and evidence_ok:
+        _record_missing("The full pytest runner returned a nonzero status")
+
+    historical = check_historical_records(root)
+    checks["historical_windows_spikes"] = historical
+    if historical["ok"] is False:
+        errors.append("Historical record manifest or packaged bytes are invalid")
 
     zip_target: Path | None = None
     archive_rel: str | None = None
     if build_zip is not None:
         zip_target = build_zip if build_zip.is_absolute() else (root / build_zip)
         archive_rel = _to_repo_relative_posix(zip_target, root)
+    elif strict:
+        ok, archive_errors = verify_sealed_archive(artifacts_dir, artifacts_dir / "validation-artifacts.zip")
+        checks["sealed_archive_matches_disk"] = {"ok": ok}
+        errors.extend(archive_errors)
 
     report: dict[str, Any] = {
         "ok": len(errors) == 0,
@@ -697,7 +955,7 @@ def main(argv: list[str] | None = None) -> int:
             f"(validation/ present={report['checks']['historical_windows_spikes']['validation_dir_present']})"
         )
         for name, info in report["checks"].items():
-            mark = "OK" if info.get("ok") else "FAIL"
+            mark = info.get("status", "UNVERIFIED") if info.get("ok") is None else ("OK" if info["ok"] else "FAIL")
             print(f"  - {name}: {mark}")
         if "archive" in report:
             arc = report["archive"]

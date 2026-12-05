@@ -26,6 +26,7 @@ from parser_repair.core.schemas import (
     utc_now_iso,
 )
 from parser_repair.errors import ReasonCode, WorkbenchError
+from tests.release_fixtures import enroll_baseline
 
 _PIPE_ID = "logs-cisco_asa.log-default"
 _STREAM = "cisco-asa"
@@ -48,6 +49,12 @@ def _make_pipeline(version_tag: str) -> dict[str, Any]:
             }
         ],
     }
+
+
+@pytest.fixture(autouse=True)
+def _register_release_fixture(workbench_config: WorkbenchConfig) -> None:
+    """Install the test package as the approved Cisco bootstrap."""
+    enroll_baseline(workbench_config, _STREAM, _PIPE_ID, _make_pipeline("p0"))
 
 
 def _make_gate_report(
@@ -2618,7 +2625,8 @@ def test_c9_multi_stream_ack_alarms_blocks_refuse_run_bypass(
     es_adapter = MockESAdapter(initial_pipelines={pipe_a: pa0, pipe_b: pb0})
     es_read = ESReadClient(es_adapter)
 
-    for s_name, p_doc in ((stream_a, pa0), (stream_b, pb0)):
+    for s_name, p_id, p_doc in ((stream_a, pipe_a, pa0), (stream_b, pipe_b, pb0)):
+        enroll_baseline(workbench_config, s_name, p_id, p_doc)
         c8_report.approve_baseline(
             stream=s_name,
             parser_pipeline=p_doc,
@@ -3750,6 +3758,12 @@ def test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards(
         config=workbench_config,
     )
 
+    # First clear the durable refusal raised by the unknown restore destination.
+    assert outbox.get_system_alarm_state().refuse_run
+    c9_release.ack_alarms(stream=_STREAM, pipeline_id=_PIPE_ID, reason="Checked enrollment",
+                          operator="alice", es_read=es_read, db=db, cas=cas, outbox=outbox,
+                          config=workbench_config)
+
     # 2. Pre-activation reconcile failure on OOB mutation -> UNAPPROVED_WRITE (409) + refuse_run
     _, p1_sha, r1 = _seed_awaiting_review_job(
         job_id="job-es-fail-1",
@@ -4267,3 +4281,193 @@ def test_worker_async_memory_watchdog_breach_mid_call_and_zero_thread_leak(
     assert all(
         not t.name.startswith("mem-watchdog-job-async-mem-spike") for t in threading.enumerate()
     )
+
+
+def test_baseline_and_restore_use_registered_destination(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    p0 = _make_pipeline("p0")
+    alternate = _make_pipeline("alternate")
+    common = dict(db=db, cas=cas, outbox=outbox, schemas=schemas, config=workbench_config)
+    approval = dict(package_version="1.0", git_commit="abcdef123456", approver="reviewer")
+    for stream, body in ((_STREAM, alternate), ("new-stream", p0)):
+        with pytest.raises(WorkbenchError) as exc:
+            c8_report.approve_baseline(stream=stream, parser_pipeline=body, **approval, **common)
+        assert exc.value.http_status == 409
+    assert db.list_active_streams() == []
+    c8_report.approve_baseline(stream=_STREAM, parser_pipeline=p0, **approval, **common)
+    es = MockESAdapter(initial_pipelines={_PIPE_ID: p0, "other-pipeline": alternate})
+    reader = ESReadClient(es)
+    restore = dict(
+        stream=_STREAM,
+        operator="reviewer",
+        reason_code=ReasonCode.OUTCOME_ALARM,
+        es_adapter=es,
+        es_read=reader,
+    )
+    with pytest.raises(WorkbenchError) as exc:
+        c9_release.restore_stream(pipeline_id="other-pipeline", **restore, **common)
+    assert exc.value.http_status == 409
+    assert (
+        strip_es_pipeline_timestamps(reader.get_pipeline("sandbox-es", "other-pipeline"))
+        == alternate
+    )
+    latest = db.get_latest_active_activation(_STREAM)
+    assert latest and latest.seq == 1 and not db.is_approval_revoked(latest.approval_sha256)
+    assert outbox.get_system_alarm_state().refuse_run
+
+    # A later configuration change must not retarget the original enrollment.
+    workbench_config.default_stream_fixtures["other-pipeline"] = (
+        workbench_config.default_stream_fixtures.pop(_PIPE_ID)
+    )
+    with pytest.raises(WorkbenchError, match="enrolment"):
+        c9_release.restore_stream(pipeline_id="other-pipeline", **restore, **common)
+    assert (
+        strip_es_pipeline_timestamps(reader.get_pipeline("sandbox-es", "other-pipeline"))
+        == alternate
+    )
+
+
+def test_restore_storage_interruption_closes_claim_and_allows_retry(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p0 = _make_pipeline("p0")
+    common = dict(db=db, cas=cas, outbox=outbox, schemas=schemas, config=workbench_config)
+    c8_report.approve_baseline(
+        stream=_STREAM,
+        parser_pipeline=p0,
+        package_version="1.0",
+        git_commit="abcdef123456",
+        approver="reviewer",
+        **common,
+    )
+    es = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
+    restore = dict(
+        stream=_STREAM,
+        pipeline_id=_PIPE_ID,
+        operator="reviewer",
+        reason_code=ReasonCode.UNAPPROVED_WRITE,
+        es_adapter=es,
+        es_read=ESReadClient(es),
+    )
+
+    def unavailable(**_kwargs: object) -> None:
+        raise OSError("evidence volume unavailable")
+
+    with monkeypatch.context() as injected:
+        injected.setattr(c9_release, "_build_release_manifest", unavailable)
+        with pytest.raises(WorkbenchError) as exc:
+            c9_release.restore_stream(**restore, **common)
+        assert exc.value.http_status == 503
+    assert db.get_inflight_activations() == []
+    assert outbox.get_system_alarm_state().refuse_run
+    with db.read_conn() as conn:
+        assert tuple(
+            conn.execute("SELECT ok, reason_code FROM activations WHERE seq=2").fetchone()
+        ) == (0, "interrupted")
+    assert c9_release.restore_stream(**restore, **common).seq == 3
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_historical_baseline_requires_matching_pin(
+    registered: bool,
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+) -> None:
+    """Pre-enrolment evidence can recover only the configured content to its registered pipeline."""
+    expected = _make_pipeline("p0")
+    archived = expected if registered else _make_pipeline("older")
+    archived_sha = cas.put_json(archived)
+    db.seed_baseline_approval_and_activation(
+        stream=_STREAM,
+        approval_sha256=cas.put_json({"legacy": True}),
+        parser_sha256=archived_sha,
+        report_sha256="sha256:" + "a" * 64,
+    )
+    es = MockESAdapter(initial_pipelines={_PIPE_ID: expected})
+    reader = ESReadClient(es)
+    kwargs = dict(
+        stream=_STREAM,
+        pipeline_id=_PIPE_ID,
+        operator="reviewer",
+        reason_code=ReasonCode.UNAPPROVED_WRITE,
+        es_adapter=es,
+        es_read=reader,
+        db=db,
+        cas=cas,
+        outbox=outbox,
+        schemas=schemas,
+        config=workbench_config,
+    )
+    if registered:
+        assert c9_release.restore_stream(**kwargs).parser_sha256 == archived_sha
+    else:
+        with pytest.raises(WorkbenchError, match="Historical baseline"):
+            c9_release.restore_stream(**kwargs)
+        assert outbox.get_system_alarm_state().refuse_run
+        assert strip_es_pipeline_timestamps(reader.get_pipeline("sandbox-es", _PIPE_ID)) == expected
+
+
+def test_restore_recovers_orphan_and_publishes_committed_evidence_on_retry(
+    workbench_config: WorkbenchConfig,
+    db: Database,
+    cas: CASStore,
+    outbox: OutboxWriter,
+    schemas: SchemaRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recover the open slot and replay an interrupted JSONL flush without another rollback."""
+    p0 = _make_pipeline("p0")
+    common = dict(db=db, cas=cas, outbox=outbox, schemas=schemas, config=workbench_config)
+    _, approval_sha, pipeline_sha = c8_report.approve_baseline(
+        stream=_STREAM,
+        parser_pipeline=p0,
+        package_version="1.0",
+        git_commit="abcdef123456",
+        approver="reviewer",
+        **common,
+    )
+    db.claim_activation(
+        stream=_STREAM,
+        job_id=None,
+        approval_sha256=approval_sha,
+        parser_sha256=pipeline_sha,
+        action="restore",
+        reason_code="unapproved_write",
+    )
+    es = MockESAdapter(initial_pipelines={_PIPE_ID: p0})
+    flush = outbox.flush_pending
+
+    def interrupted_flush() -> int:
+        latest = db.get_latest_active_activation(_STREAM)
+        if latest and latest.seq == 3:
+            raise OSError("JSONL volume unavailable")
+        return flush()
+
+    with monkeypatch.context() as injected:
+        injected.setattr(outbox, "flush_pending", interrupted_flush)
+        result = c9_release.restore_stream(
+            stream=_STREAM,
+            pipeline_id=_PIPE_ID,
+            operator="reviewer",
+            reason_code=ReasonCode.UNAPPROVED_WRITE,
+            es_adapter=es,
+            es_read=ESReadClient(es),
+            **common,
+        )
+    assert result.ok and result.seq == 3
+    assert db.get_inflight_activations() == []
+    assert flush() == 1
+    assert outbox.recover_and_verify().ok

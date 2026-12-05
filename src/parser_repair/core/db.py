@@ -385,34 +385,39 @@ class Database:
                 http_status=503,
             )
 
-        conn = self.connect()
-        try:
+        with self.write_tx() as conn:
             row = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
             ).fetchone()
             if row is not None:
                 return
-            if db_existed and has_prior_state:
+            if has_prior_state:
                 raise WorkbenchError(
                     ReasonCode.REFUSE_RUN,
-                    (
-                        "Refusing silent re-init on empty SQLite database "
-                        "while outbox/CAS state exists"
-                    ),
+                    "Refusing silent re-init on empty SQLite database with existing outbox/CAS",
                     http_status=503,
                 )
             if not self.schema_sql_path.is_file():
                 raise WorkbenchError(
+                    ReasonCode.DEPENDENCY_ERROR, "Missing SQLite schema contract", http_status=503
+                )
+            # executescript commits before running DDL. Execute complete statements
+            # individually so trigger bodies and all tables share the same transaction.
+            sql = ""
+            for line in self.schema_sql_path.read_text(encoding="utf-8").splitlines(True):
+                if not sql and (not line.strip() or line.lstrip().startswith("--")):
+                    continue
+                sql += line
+                if sqlite3.complete_statement(sql):
+                    if not sql.lstrip().upper().startswith("PRAGMA "):
+                        conn.execute(sql)
+                    sql = ""
+            if sql.strip():
+                raise WorkbenchError(
                     ReasonCode.DEPENDENCY_ERROR,
-                    f"Missing SQLite schema contract: {self.schema_sql_path.name}",
+                    "Incomplete SQLite schema contract",
                     http_status=503,
                 )
-            schema_sql = self.schema_sql_path.read_text(encoding="utf-8")
-            conn.executescript(schema_sql)
-        except sqlite3.Error as exc:
-            raise _map_sqlite_error(exc) from exc
-        finally:
-            conn.close()
 
     @contextmanager
     def write_tx(self) -> Iterator[sqlite3.Connection]:

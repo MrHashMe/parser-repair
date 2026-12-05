@@ -1,0 +1,48 @@
+{
+  "after": {
+    "count": 0,
+    "count_status": 200,
+    "indices": []
+  },
+  "recorded_existing_index": {
+    "candidates": {
+      "ok": {
+        "error_types": [],
+        "status": 200
+      },
+      "type": {
+        "error_types": [
+          "document_parsing_exception",
+          "document_parsing_exception",
+          "document_parsing_exception"
+        ],
+        "status": 200
+      },
+      "undecl": {
+        "error_types": [
+          "strict_dynamic_mapping_exception",
+          "strict_dynamic_mapping_exception",
+          "strict_dynamic_mapping_exception"
+        ],
+        "status": 200
+      }
+    },
+    "count_after_simulate": 0,
+    "create": 200,
+    "g5_real_index_autocreate": 403,
+    "g5_real_index_existing": 201
+  },
+  "refusals": {
+    "g5-sim PUT pipeline": 403,
+    "g5-sim simulate t12-other": 403,
+    "l15-read simulate t12-dest": 403
+  },
+  "verdicts": {
+    "1_g5_200": true,
+    "2_errors": true,
+    "3_control_no_error": true,
+    "4_nothing_indexed": true,
+    "5_refusals_403": true
+  },
+  "pass": true
+}

@@ -4,8 +4,8 @@
 #   1. Initialize host secrets FIRST so Docker mounts a populated secrets directory
 #      (avoiding a missing `/app/var/secrets/api.token` or accidental directory-as-file bind mount):
 #        mkdir -p var/secrets
-#        python -c "import secrets,pathlib; pathlib.Path('var/secrets/api.token').write_text(secrets.token_hex(24)+'\n', encoding='utf-8')"
-#        chmod 600 var/secrets/api.token   # POSIX hosts (on native Linux with UID!=1000, chown 1000:1000 or chmod 644 for local mock drills)
+#        (umask 077; python -c "import secrets; f=open('var/secrets/api.token', 'x'); f.write(secrets.token_hex(24)+'\n'); f.close()")
+#        chmod 600 var/secrets/api.token   # POSIX; file owner must match container UID 1000
 #   2. Boot default Tier-1 services (`workbench-api` + `mock-llm`) without pulling Tier-2 ES digests:
 #        docker compose up -d --build
 #   3. Smoke-test both loopback services:
@@ -19,6 +19,11 @@
 #        docker pull docker.elastic.co/elasticsearch/elasticsearch:9.5.5
 #        export ES_IMAGE_REF="$(docker inspect --format='{{index .RepoDigests 0}}' docker.elastic.co/elasticsearch/elasticsearch:9.5.5)"
 #        docker compose --profile es up -d eval-es sandbox-es
+#   - Before starting the live workbench, create the target index/mappings and install the trusted
+#     baseline on the isolated nodes. With the workbench stopped, preview the role/credential plan:
+#        python infra/terraform/bootstrap_es.py --index <destination-index> --release-user <release-role>
+#     Use the release-role value from adapters/es_docker.py. Add --apply to install the role
+#     curlrc files into the existing private tmpfs; set ES_CA_CERT_PATH to the in-container CA path.
 #   - In Tier-2 `live` mode, run `workbench-api` directly on host Python (`WORKBENCH_ADAPTER_MODE=live`)
 #     so `DockerESAdapter` invokes host `docker exec -i` against the `--network none` ES containers and
 #     `HttpLLMAdapter` calls host loopback `llama-server` on `http://127.0.0.1:8080`.
@@ -26,6 +31,9 @@
 #     `workbench-api` routes LLM HTTP calls over `workbench-bridge` to `http://mock-llm:8080`
 #     (`GET /health`, `POST /tokenize`, `POST /v1/chat/completions`) while keeping
 #     `adapter_mode="mock"` and `adapter_is_mock=True` honestly stamped.
+
+volumes:
+  workbench-state:
 
 networks:
   workbench-bridge:
@@ -150,6 +158,7 @@ services:
     volumes:
       # Mount local host secrets directory read-only so /app/var/secrets/api.token is present for /v1/* auth
       # (Create `var/secrets/api.token` BEFORE running `docker compose up` — see Quick-Start above!)
+      - "workbench-state:/app/var"
       - "./var/secrets:/app/var/secrets:ro"
     environment:
       # In Compose mock mode, workbench-api uses MockESAdapter and routes HTTP LLM calls to

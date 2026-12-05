@@ -1,0 +1,11 @@
+
+=== [ruff] ===
+$ ~/Downloads/04_MacBook/.venv/bin/python -m ruff check src/parser_repair tests tools scripts
+All checks passed!
+--- [ruff] PASS (0.62s) ---
+
+=== [mypy] ===
+$ ~/Downloads/04_MacBook/.venv/bin/python -m mypy src/parser_repair
+src/parser_repair/adapters/llm_http.py:219: error: Module has no attribute "windll"  [attr-defined]
+Found 1 error in 1 file (checked 40 source files)
+--- [mypy] FAIL (exit=1) (52.34s) ---

@@ -1288,7 +1288,7 @@ def _eval_g2_heldout(
         )
 
     denom = total_expected + total_actual
-    field_f1 = round((2.0 * tp_fields) / denom, 6) if denom > 0 else 0.0
+    field_f1 = (2.0 * tp_fields) / denom if denom > 0 else 0.0
     g2_pass = (
         len(target_events) >= 1
         and missing_or_wrong == 0

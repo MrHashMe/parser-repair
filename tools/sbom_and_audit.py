@@ -333,8 +333,11 @@ def _parse_requirements_lock(lock_path: Path) -> dict[str, str]:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        if "==" in line:
-            name_part, ver_part = line.split("==", 1)
+        pin, _, marker = line.partition(";")
+        if marker and not _marker_matches(marker.strip(), ""):
+            continue
+        if "==" in pin:
+            name_part, ver_part = pin.split("==", 1)
             ver = ver_part.split()[0].strip()
             pins[_normalize_pkg_name(name_part)] = ver
     return pins
@@ -347,7 +350,11 @@ def format_transitive_lockfile(sbom: dict[str, Any]) -> str:
         components,
         key=lambda c: (_normalize_pkg_name(str(c["name"])), str(c["version"])),
     )
-    count = len(sorted_comps)
+    # Preserve the cross-platform lock when it is regenerated from Linux or macOS.
+    pins_by_name = {c["name"]: c["version"] for c in sorted_comps}
+    if "pytest" in {_normalize_pkg_name(name) for name in pins_by_name}:
+        pins_by_name.setdefault("colorama", "0.4.6")
+    count = len(pins_by_name)
     header = [
         f"# Complete {count}-package transitive dependency closure lockfile rooted at `parser-repair`",
         "# (build-system + core + `api`, `viz`, `dev` extras; sorted alphabetically by PEP 503 name).",
@@ -361,7 +368,10 @@ def format_transitive_lockfile(sbom: dict[str, Any]) -> str:
         "# captured authentically in `artifacts/sbom.cdx.json` via `tools/sbom_and_audit.py`.",
         "",
     ]
-    pins = [f"{comp['name']}=={comp['version']}" for comp in sorted_comps]
+    pins = [
+        f"{name}=={pins_by_name[name]}" + (' ; sys_platform == "win32"' if _normalize_pkg_name(name) == "colorama" else "")
+        for name in sorted(pins_by_name, key=_normalize_pkg_name)
+    ]
     return "\n".join([*header, *pins]) + "\n"
 
 
@@ -373,7 +383,7 @@ def run_dependency_audit(
 ) -> dict[str, Any]:
     """Perform offline dependency, pin-alignment, and banned-package security audit.
 
-    Zero-egress by default: `pip-audit --local` is ONLY invoked when `allow_network=True`,
+    Zero-egress by default: the locked dependencies are scanned only when `allow_network=True`,
     and `network_calls_made` truthfully reflects whether online `pip-audit` actually executed.
     """
     errors: list[str] = []
@@ -522,12 +532,14 @@ def run_dependency_audit(
     # Optional online pip-audit invocation gated strictly behind explicit --allow-network opt-in
     pip_audit_status = "offline_policy_audit_only"
     network_calls_made = False
+    scanned_pins: set[str] = set()
+    vulnerability_ids: dict[str, list[str]] = {}
     if allow_network:
         pip_audit_bin = shutil.which("pip-audit")
         if pip_audit_bin is not None:
             try:
                 proc = subprocess.run(
-                    [pip_audit_bin, "--local", "--format", "json"],
+                    [pip_audit_bin, "-r", str(trans_lock_path), "--no-deps", "--format", "json"],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -535,7 +547,27 @@ def run_dependency_audit(
                     check=False,
                 )
                 network_calls_made = True
-                pip_audit_status = "passed" if proc.returncode == 0 else "findings_or_offline"
+                pip_audit_status = "findings_or_offline"
+                try:
+                    response = json.loads(proc.stdout)
+                except (ValueError, TypeError):
+                    response = {}
+                dependencies = response.get("dependencies") if isinstance(response, dict) else None
+                if isinstance(dependencies, list):
+                    for item in dependencies:
+                        if not isinstance(item, dict) or item.get("skip_reason"):
+                            continue
+                        name = _normalize_pkg_name(str(item.get("name", "")))
+                        findings = item.get("vulns")
+                        if trans_lock_pins.get(name) != item.get("version") or not isinstance(findings, list):
+                            continue
+                        scanned_pins.add(name)
+                        if findings:
+                            vulnerability_ids[name] = [
+                                str(f.get("id", "unspecified")) for f in findings if isinstance(f, dict)
+                            ]
+                    if proc.returncode == 0 and scanned_pins and scanned_pins == set(trans_lock_pins) and not vulnerability_ids:
+                        pip_audit_status = "passed"
             except subprocess.TimeoutExpired:
                 network_calls_made = True
                 pip_audit_status = "findings_or_offline"
@@ -544,12 +576,16 @@ def run_dependency_audit(
                 pip_audit_status = "offline_policy_audit_only"
         else:
             pip_audit_status = "pip_audit_not_installed"
+        if pip_audit_status != "passed":
+            errors.append(f"Requested vulnerability scan did not pass: {pip_audit_status}")
 
     return {
         "ok": len(errors) == 0,
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "audit_mode": pip_audit_status,
         "network_calls_made": network_calls_made,
+        "scanned_package_count": len(scanned_pins),
+        "vulnerability_ids": vulnerability_ids if network_calls_made else None,
         "sbom_scope": "transitive_closure",
         "total_sbom_components": len(sbom.get("components", [])),
         "declared_project_dependencies": sorted(declared_pkgs),
@@ -591,7 +627,7 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-network",
         action="store_true",
         default=False,
-        help="Opt in to online `pip-audit --local` vulnerability lookup (default: zero-egress offline).",
+        help="Opt in to online `pip-audit` lookup of the locked dependencies (default: zero-egress offline).",
     )
     args = parser.parse_args(argv)
 

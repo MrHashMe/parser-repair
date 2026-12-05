@@ -6,11 +6,12 @@ Refuses to tag unless ALL of the following hold:
 2. the working tree is clean (``git status --porcelain`` reports no tracked or
    untracked entries; ignored files are excluded by git itself);
 3. ``tools.verify_submission.verify_submission(root, strict=True, write_report=False)``
-   reports ``ok`` (skippable only via ``--skip-verify`` for tests);
-4. ``refs/tags/<tag>`` does not already exist.
+   reports ``ok`` (dry runs may skip verification);
+4. ``refs/tags/<tag>`` does not already exist;
+5. HEAD verifies under a trusted SSH signature and Git has a local tag signing key.
 
 Default mode is ``--dry-run`` (report only). ``--apply`` runs
-``git tag -a <tag> -m <message>`` (argv list, never a shell). Never pushes.
+``git -c gpg.format=ssh tag -s <tag> -m <message>`` then verifies the signed tag locally. Never pushes.
 
 Usage::
 
@@ -107,6 +108,7 @@ def run_tag_release(
         "verify_errors": [],
         "tag_exists": False,
         "created": False,
+        "signature_verified": False,
         "errors": errors,
     }
 
@@ -124,6 +126,8 @@ def run_tag_release(
             errors.append(f"working tree is not clean ({len(entries)} entries)")
 
     if skip_verify:
+        if apply:
+            errors.append("--skip-verify is permitted only for a dry run")
         result["verify_ok"] = None
     else:
         verify_ok, verify_errors = _run_verify_submission(root)
@@ -143,12 +147,38 @@ def run_tag_release(
     if not errors and apply:
         msg = message if message else f"Release {tag}"
         try:
-            proc = _run_git(root, ["tag", "-a", tag, "-m", msg])
+            for setting in ("user.signingkey", "gpg.ssh.allowedSignersFile"):
+                value = _run_git(root, ["config", "--get", setting])
+                if value.returncode or not value.stdout.strip():
+                    errors.append(f"Configure {setting} before applying a signed release tag")
+            if errors:
+                return result
+            head = _run_git(root, ["rev-parse", "--verify", "HEAD^{commit}"])
+            commit = head.stdout.strip()
+            if head.returncode or not re.fullmatch(r"[a-f0-9]{40,64}", commit):
+                errors.append("Cannot identify release commit")
+                return result
+            commit_object = _run_git(root, ["cat-file", "commit", commit])
+            headers = commit_object.stdout.partition("\n\n")[0].splitlines()
+            if (
+                "gpgsig -----BEGIN SSH SIGNATURE-----" not in headers
+                or _run_git(root, ["verify-commit", commit]).returncode != 0
+            ):
+                errors.append("Release commit requires a valid SSH signature from a trusted signer")
+                return result
+            proc = _run_git(root, ["-c", "gpg.format=ssh", "tag", "-s", tag, commit, "-m", msg])
         except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(f"git tag failed: {type(exc).__name__}: {exc}")
         else:
             if proc.returncode == 0:
                 result["created"] = True
+                try:
+                    checked = _run_git(root, ["verify-tag", tag])
+                    result["signature_verified"] = checked.returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if not result["signature_verified"]:
+                    errors.append("Local tag created but its SSH signature could not be verified")
             else:
                 errors.append(f"git tag failed (exit {proc.returncode}): {proc.stderr.strip()}")
 
@@ -189,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-verify",
         action="store_true",
-        help="Skip tools/verify_submission.py (tests only; never for real releases).",
+        help="Skip tools/verify_submission.py during a dry run.",
     )
     parser.add_argument("--json", action="store_true", help="Print the result dict as JSON.")
     args = parser.parse_args(argv)

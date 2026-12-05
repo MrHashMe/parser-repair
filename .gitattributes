@@ -1,0 +1,13 @@
+# Preserve submitted binary evidence and keep Git from treating PDF streams as source.
+*.pdf binary
+*.png binary
+*.mp4 binary
+*.zip binary
+requirements-linux-cp311-x86_64.lock text eol=lf
+# Archives and recovered historical tables have byte-level digests.
+artifacts/** -text
+docs/historical_evidence/T1/** -text
+docs/historical_evidence/T3/** -text
+docs/historical_evidence/T12/** -text
+docs/historical_evidence/pilot/** -text
+docs/historical_evidence/rubrics/** -text

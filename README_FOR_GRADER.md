@@ -1,56 +1,52 @@
-# Grader Verification Map — `parser-repair` (`MAAI-7102-002`)
+# Grader's guide
 
-**Student:** Ahmed Mohamed Alhashmi (`26021248`) · **Instructor:** Professor Manzoor · **Course:** `MAAI-7102-002` (MBZUAI MSc Applied AI)  
-**Repository Baseline:** `HEAD = 96c5cf1` (`36` atomic commits `b4fb191..96c5cf1`)  
-**Scope Transparency Notice:** **`[TIER 1 SANDBOX + TIER 2 LOCAL LIVE-GPU RTX 5090; LIVE MAC M5 MAX PENDING]`** — All Tier-1 numbers below are **live-measured offline results** from sanitized `artifacts/`, supplemented by **real local GPU LLM verification** on `NVIDIA GeForce RTX 5090 (32 GB)` (`qwen2.5-coder-7b-instruct Q4_K_M`, `llm_is_mock=False`, `es_is_mock=True`, `rsigma_is_mock=True`, clean checkout `a7ca2ba`). Target-host Apple Silicon MacBook Pro M5 Max runs (`Qwen3.8-27B`/`gpt-oss-20b`, live `DockerESAdapter` + `ES 9.5.5 arm64`, `elastic-package 0.126.4`, live `rsigma`, macOS `pf` `T4`, APFS SSD `T9`) remain strictly **`[PENDING MAC EXECUTION]`** with turnkey commands in [`README.md`](README.md#9-tier-2-apple-silicon-macbook-pro-m5-max-runbook-pending-mac-execution).
+The project repairs security-log parsers under human release control. Start with the nine-page [implementation report](docs/IMPLEMENTATION_REPORT.pdf) and the [5:04 recorded CLI walkthrough](artifacts/demo_walkthrough.mp4). The recording uses actual local command results, simulated adapters, edited timing and synthetic narration.
 
----
+| Deliverable | Location | How to interpret it |
+|---|---|---|
+| Source and configuration | `src/parser_repair/`, `configs/`, `pyproject.toml` | API, CLI and the evaluator share the worker. |
+| Repository and setup | [README](README.md), `git log` | Use `git rev-parse HEAD` and `git status --short` to identify the exact checkout. |
+| Implementation report | [PDF](docs/IMPLEMENTATION_REPORT.pdf) and [Markdown](docs/IMPLEMENTATION_REPORT.md) | Design, results, deviations and limitations. |
+| Requirements and decisions | [Traceability matrix](docs/TRACEABILITY_MATRIX.md) | The frozen earlier deliverables are historical. Their corrections are recorded in report section 3. |
+| Test and evaluation evidence | [Evidence register](docs/TESTING_AND_EVALUATION_EVIDENCE.md), `artifacts/` | Distinguish fresh results from the archived 7B inference run at `a7ca2ba`. |
+| Demo | [Recording](artifacts/demo_walkthrough.mp4), [guide](docs/DEMO_SCRIPT.md) | The recorded run follows baseline, scan, repair, review, approval, activation and status. |
+| Deployment | `compose.yaml`, `infra/terraform/`, `scripts/startup_mac.sh` | Mock Compose and host-based live execution have different prerequisites. |
+| Contribution and viva | [Declaration](docs/AI_CONTRIBUTION_DECLARATION.md), [code walkthrough](docs/VIVA_CODE_WALKTHROUGH.md) | The student completes the personal verification and signature. |
 
-## 1. `< 5-Minute` End-to-End Verification Commands
+The implementation plan PDF and earlier phase PDFs are archived design documents. For acceptance evidence from this checkout, use the dated implementation report and evidence register above.
 
-Run these four commands from the repository root (`Python 3.11.x`) to independently confirm every single claim:
+## Verification added after the first review
 
-```bash
-# 1. Verify immutable docs/specs/* (16 files), AST 5-layer DAG (40 files), ruff (E501<=100 & C901<=20), mypy --strict & 100/100 (100%, 34/34 modules, min=2/max=6, 0 timeouts) mutation kill (~38 s)
-python tools/tasks.py check-arch
+| Question | Reproducible evidence |
+|---|---|
+| Which work could justify an implementation grade above 95? | [Rubric plan, projected criteria and present score](docs/DISTINCTION_PLAN.md) |
+| Which design claims have original records? | [Earlier Windows ES 9.5.4 measurements and pilot](docs/historical_evidence/README.md) |
+| Can another runner reproduce the submitted checkout? | [Ubuntu verification](docs/WSL_VERIFICATION.md) and [Linux wheel hashes](docs/OFFLINE_LINUX_WHEELHOUSE.md) |
+| How are real alerts and releases checked? | [Target-host engine and release procedure](docs/LIVE_ENGINE_ACCEPTANCE.md) |
+| How sensitive is the model result to Cisco representation? | [Paired sensitivity analysis](docs/PAIRED_SENSITIVITY.md) |
+| How would an independent operator complete the blind study? | [Assignment, scoring and data handling](docs/OPERATOR_STUDY.md) |
 
-# 2. Run all 584 automated tests across 31 modules & 7 categories with branch+line coverage report (~250 s)
+See the [Mac portability revision](Mac_Verification/README.md) for the student-run M5 Pro smoke test and the subsequent source correction.
+
+## Reproduce the checks
+
+After installing the pinned dependencies, run the following from the repository root.
+
+```console
+ruff check src/parser_repair tests/
+mypy src/parser_repair
+python tools/ast_check.py
 python tools/tasks.py test
-
-# 3. Boot live loopback FastAPI (:8000) & run the 7-stage Cisco ASA %FTD-6-302013 + 8/8 Chaos (incl. C7/C8 OS hard-kill) + evidence.zip demo (~9.6 s)
-python tools/tasks.py demo
-
-# 4. Run strict submission verifier against artifacts/validation-artifacts.zip (14/14 checks incl. PDF & XML sanitization, ~5 s)
-python tools/verify_submission.py --strict
+python tools/tasks.py check-arch
+python tools/tasks.py chaos
+python tools/tasks.py figures
+python tools/tasks.py verify
 ```
 
-*(Alternatively, `python tools/tasks.py all` executes all **8 stages** end-to-end: `check-arch -> test -> infra-plan -> chaos -> figures -> sbom -> demo -> verify` in one command, matching `.github/workflows/ci.yml`.)*
+The PDF can be regenerated from the Markdown with `python scripts/render_implementation_report.py`. The renderer uses fonts shipped with the pinned ReportLab package.
 
----
+The full suite includes actual loopback socket traffic and a shell-script dry run. An in-process API success does not discharge those transport checks. The strict verifier reports any failing or unavailable acceptance evidence. An archive manifest verifies file integrity, even when tests recorded inside the archive failed.
 
-## 2. Direct 100-Point Rubric Mapping
+## Reading the empirical result
 
-| # | Rubric Category (Weight) | Verified Evidence & Ground-Truth Numbers (`HEAD = 96c5cf1`) | Exact Files / Inspection Points |
-|---:|---|---|---|
-| **1** | **Alignment with Proposal & Architecture (15 pts)** | `100%` of `FR-1..FR-12`, **`NFR-1..NFR-13` aligned 1-to-1 verbatim with `ARCHITECTURE_FIXED.md` Table 7**, all 23 components (incl. `#17` `scripts/startup_mac.sh` [`create_app --factory`] & `#21` `scripts/tag_release.py`), `docs/IMPLEMENTATION_SPEC.md` `§9. v1.2 Implementation Parity Addendum`, 11 job states, 30 closed reason codes, 14 Draft 2020-12 schemas, 10 allowlisted processors, and `schema.sql` (`9` tables, `23` triggers, `9` indexes) loaded verbatim from immutable [`docs/specs/`](docs/specs/) (`16/16` SHA-256 verified, `0` drift). | [`docs/TRACEABILITY_MATRIX.md`](docs/TRACEABILITY_MATRIX.md), [`docs/IMPLEMENTATION_SPEC.md`](docs/IMPLEMENTATION_SPEC.md), [`tools/lints.py`](tools/lints.py), [`docs/specs/`](docs/specs/) |
-| **2** | **Functional Completeness & Correctness (20 pts)** | Full `%FTD-6-302013` repair lifecycle (`C1` per-type + `>= 5 pp` fill-rate drop -> `C2` -> `C3` -> `C4/B1/manual` -> `C5` raw-bytes lint + retry -> `G1–G6` [incl. G5 `"error": None` fix] -> `C8` HTML -> approve [stale-voided receipt & `M014` guarded] -> `C9` sole-writer activate + canonical PUT->GET read-back), true async 5-second `_MemoryWatchdog` with **cooperative mid-flight preemption** (`breached_event` + `cancel_check` in `b1_baseline.py`, `cancel_event` in `llm_http.py`/`llm_mock.py`/`c4_adapter.py`/`worker.py`, verified in `tests/unit/test_worker_and_control_plane.py` preempting active B1 search & stalling HTTP in `< 0.7 s` with `0` leaked threads) + live current RSS (`VmRSS` / `ps -o rss=` / Win64 typed `GetCurrentProcess`/`GetProcessMemoryInfo` in `core/platform_io.py::_sample_windows_process_rss_bytes` verified live returning `22,269,952` bytes + `tests/unit/test_platform_io.py`), true unified `EVAL -> WRK` (`RepairWorker.run_benchmark_arm_job()`), async `202` `re-attempt`, `revoke`, multi-stream `ack`, `backup_failed` refusal, `delete-expired` tombstones, redacted `export-evidence` + `verify.py`, and monotonic `outcome_alarm` restore (`P2 -> P1 -> P0 -> []`). Live ES 9.x `pipeline_substitutions` + fail-closed TLS, live `rsigma 0.23.0` nested NDJSON, and live LM Studio/GBNF `HttpLLMAdapter` verified. All 21 REST routes & 21 CLI subcommands functional across HTTP and direct SQLite modes. | [`src/parser_repair/core/`](src/parser_repair/core/), [`src/parser_repair/adapters/`](src/parser_repair/adapters/), [`src/parser_repair/api/app.py`](src/parser_repair/api/app.py), [`src/parser_repair/cli/main.py`](src/parser_repair/cli/main.py), [`tests/unit/test_worker_and_control_plane.py`](tests/unit/test_worker_and_control_plane.py), [`tests/e2e/test_e2e_asa_lifecycle.py`](tests/e2e/test_e2e_asa_lifecycle.py) |
-| **3** | **Code Quality & Engineering Practices (20 pts)** | Clean PEP 621 `src/` layout (**`40` source modules** with full deduplication: Layer-0 `grok_mapping.load_env_sha256` [6->1], Layer-0 `schemas.check_json_depth` [2->1], Layer-1 `db.project_alarm_state_from_rows` [2->1], Layer-4 `core/control_plane.py` + `config.default_stream_fixtures`, unified `EVAL -> WRK`); **`ruff` with `E501` (`<= 100` chars) & `C901` (`max-complexity = 20`) permanently enabled in `pyproject.toml`** (`ignore = []`) -> **`0` errors across all `40/40` source modules**; **`0` functions `> 150` LOC** (`0 > 200`, max `146` LOC in `core/reconcile.py:check_stream`, next `126` LOC); **`927 / 927 = 100.0%` function docstring coverage**; `mypy --strict` **`0`** errors (`40` files); `tools/ast_check.py` **`0`** violations of all 8 `ADR-020` rules (`17` AST evasion probes closed); **`36`** clean atomic Conventional Commits (`b4fb191..96c5cf1`). | [`AGENTS.md`](AGENTS.md), [`pyproject.toml`](pyproject.toml), [`tools/ast_check.py`](tools/ast_check.py), [`git log --oneline`](.) |
-| **4** | **Architecture, Integration & Technical Decisions (10 pts)** | Strict 5-layer `ADR-020` DAG (`40` modules) + 4-service isolation topology (`workbench-api :8000` w/ `lifespan` `startup_check()`, `api_token_ok`, & Compose `WORKBENCH_USE_HTTP_MOCK_LLM=1` real HTTP wiring to `mock-llm:8080` via `HttpLLMAdapter(..., declare_mock=True)`, `eval-es --network none`, `sandbox-es --network none`); ACID SQLite WAL + `record_outbox` (`T7`, Win32 `LockFileEx`, `os.link` CAS, `O(1)` tail-seek) vs CQRS projections (`C8`/`runs*.csv`) vs compensating monotonic rollback (`C9`); multi-wave red-team (`Wave B3` + `RT1–RT5`) + `Tier A+B+C` + master polish, Win64 RSS handle typing, and complete-fixes seal (`96c5cf1`: `E501`, `<= 150` LOC, cooperative preemption, `100/100` mut, `8/8` OS hard-kill chaos) + **2 real LM Studio/GBNF wire bugs caught & fixed live on RTX 5090 (`a7ca2ba`)**. | [`docs/figures/implemented_architecture.mmd`](docs/figures/implemented_architecture.mmd), [`src/parser_repair/core/es_access.py`](src/parser_repair/core/es_access.py), [`src/parser_repair/adapters/llm_http.py`](src/parser_repair/adapters/llm_http.py), [`compose.yaml`](compose.yaml) |
-| **5** | **Testing, Validation & Performance (15 pts)** | **`584 / 584` PASS** (`0` fail/err/skip in sanitized `artifacts/pytest.xml`, `31` modules, `7` categories, `250.06 s`); **`91.23%`** combined coverage (`93.80%` line `12,349/13,165`, `84.56%` branch `4,299/5,084`; **ALL `40/40` modules strictly `>= 83.4%` exact**, min `83.42%` `core/cas.py`, `core/platform_io.py` **`90.49%`**, `adapters/es_docker.py` **`99.13%`**); **`100/100 (100.0%)`** true assertion AST mutation kill (`0` timeouts, `0` survived across **ALL `34/34` functional non-init modules**, `min = 2` / `max = 6` per module in `32.55 s`); **`8/8 PASS`** Chaos (`5.06 s`, incl. real OS subprocess `proc.kill()` drills **C7** `0.610 s` & **C8** `0.234 s`); **Tier-1 `n=16`** (`[MOCKED]`, unified `EVAL -> WRK`): `C4 93.8%` vs `B1 v1 68.8%` (`+25.0 pp`, `MDE(80%)=31.25%` [`reachable=False`], honest **`ADR-033 Inconclusive (n=16 < 30)`** + `Smoke: Positive`); **Tier-2 Real RTX 5090 Live-GPU (`qwen2.5-coder-7b-instruct Q4_K_M`, `a7ca2ba`):** `T2` `TTFT <= 1.24 s` at `12,349` tok (`all_within_nfr1=True`), `NFR-11` 96-call `81.25%` (`gate_pass: false`), **`n=32`** (`14` clusters, 5 vendors) `B1 v1 50.0%` vs `C4 7B 21.9%` (`No-C3 0.0%`, exact McNemar `p = 0.049042`, `b=4`, `c=13`, honest **`ADR-033 Verdict: Negative`**, **`0` unsafe escapes**!). | [`docs/TESTING_AND_EVALUATION_EVIDENCE.md`](docs/TESTING_AND_EVALUATION_EVIDENCE.md), [`artifacts/eval_summary.json`](artifacts/eval_summary.json), [`artifacts/eval_summary_live_gpu.json`](artifacts/eval_summary_live_gpu.json), [`artifacts/t2_live_gpu_profile.json`](artifacts/t2_live_gpu_profile.json), [`artifacts/nfr11_bundle_gate.json`](artifacts/nfr11_bundle_gate.json), [`artifacts/mutation_report.json`](artifacts/mutation_report.json), [`artifacts/chaos_report.json`](artifacts/chaos_report.json), [`artifacts/figures/`](artifacts/figures/) |
-| **6** | **Reproducibility, Deployment & Documentation (10 pts)** | 1-command 8-stage `python tools/tasks.py all`; local-only Terraform (`infra/terraform/`, `kreuzwerker/docker`, `var.tmpfs_mode` bound) + 4-service `compose.yaml` (`profiles: ["es"]` + `WORKBENCH_USE_HTTP_MOCK_LLM=1`, non-root `mock-llm`, `docker compose config -q` valid) + slim 2-stage non-root `Dockerfile` (copying `requirements-transitive.lock` and installing `-r requirements-api.lock -c requirements-transitive.lock`, `pip install --dry-run` exit `0`, build tools stripped); full **`50/50` transitive lockfile** (`requirements-transitive.lock`) + `18/18` (`requirements.lock`, `setuptools==84.0.0`) + `6/6` (`requirements-api.lock`) matching `50` CycloneDX 1.5 SBOM components (`audit_mode: "offline_policy_audit_only"`, `network_calls_made: false`, `0` banned packages); `NFR-12` dirty-tree guard in `scripts/run_benchmark.py --mode live` (`git_dirty_tracked: false` on RTX 5090 run); tracked sanitized `pytest.xml`/`coverage.xml`; strict `validation-artifacts.zip` (`1,100,069 B`, `30` members + `MANIFEST.sha256` [`31` entries], `sha256:9219dd8b...9d669`, `14/14` verifier checks incl. 13-page PDF `page_count=13` & XML sanitization, `0` errors/warnings). | [`infra/terraform/main.tf`](infra/terraform/main.tf), [`compose.yaml`](compose.yaml), [`Dockerfile`](Dockerfile), [`requirements-transitive.lock`](requirements-transitive.lock), [`requirements-api.lock`](requirements-api.lock), [`artifacts/sbom.cdx.json`](artifacts/sbom.cdx.json), [`artifacts/validation-artifacts.zip`](artifacts/validation-artifacts.zip) |
-| **7** | **Demonstration, Understanding & Technical Defense (10 pts)** | Turnkey 7-stage live demo (`scripts/run_live_demo.py --headless`, **`7/7 PASS` in `9.62 s`**, `api_token_ok: true`, incl. `8/8` Chaos), timed 7:30 storyboard & 12 Lecture 01–09 Viva Q&As (`docs/DEMO_SCRIPT.md`), **8-subsystem line-by-line Viva Code Walkthrough & RTX 5090 Defense Card (`docs/VIVA_CODE_WALKTHROUGH.md`, `100%` line-verified on `96c5cf1`)**, plus transparent AI Contribution Declaration (`docs/AI_CONTRIBUTION_DECLARATION.md`). *(Manual pre-upload items: student records `.mp4` screen capture & signs attestation.)* | [`scripts/run_live_demo.py`](scripts/run_live_demo.py), [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md), [`docs/VIVA_CODE_WALKTHROUGH.md`](docs/VIVA_CODE_WALKTHROUGH.md), [`docs/AI_CONTRIBUTION_DECLARATION.md`](docs/AI_CONTRIBUTION_DECLARATION.md) |
-
----
-
-## 3. Required Submission Artifacts Checklist (8/8 Mapped)
-
-| # | Submission Artifact | Repository Location | Verified Status |
-|---:|---|---|---|
-| **1** | Source Code Repository & Git History | Root (`src/parser_repair/`, `tests/`, `tools/`, `scripts/`, `infra/`, `configs/`, `docs/specs/`) | **Verified** (`40` src files, `E501<=100` & `C901<=20` `0` errors, `0` funcs `> 150` LOC [max `146`], `927/927 = 100.0%` docstrings, `31` test modules / `584` tests, `36` atomic commits `b4fb191..96c5cf1`, `0` AST/lint/mypy errors) |
-| **2** | Implementation Report (9 Sections) | [`docs/IMPLEMENTATION_REPORT.md`](docs/IMPLEMENTATION_REPORT.md) & [`docs/IMPLEMENTATION_REPORT.pdf`](docs/IMPLEMENTATION_REPORT.pdf) | **Included** (13-page companion `v1.3` report synchronized to `96c5cf1`, verified `page_count=13`, embedding all 6 figures incl. RTX 5090 study; zero fabricated numbers) |
-| **3** | Updated Implemented Architecture Diagram | [`docs/figures/implemented_architecture.mmd`](docs/figures/implemented_architecture.mmd) | **Verified** (`0` raw HTML tags via `tools/lints.py`; `40` modules + 4 services) |
-| **4** | Proposal-to-Implementation Traceability Matrix | [`docs/TRACEABILITY_MATRIX.md`](docs/TRACEABILITY_MATRIX.md) | **Verified** (`100%` FR/NFR Table 7 1-to-1/23-Component/Gate/Test + RTX 5090 Live-GPU traceability + honest Mac flags) |
-| **5** | README & Grader Setup Guide | [`README.md`](README.md) & [`README_FOR_GRADER.md`](README_FOR_GRADER.md) | **Verified** (install, `requirements-transitive.lock`, `requirements-api.lock`, `.env`, 21 API routes, 21 CLI cmds, Compose `profiles: ["es"]` + `WORKBENCH_USE_HTTP_MOCK_LLM=1`, `Dockerfile -c requirements-transitive.lock`, L6 troubleshooting, Tier-2 Mac runbook) |
-| **6** | Testing & Evaluation Evidence Bundle | [`docs/TESTING_AND_EVALUATION_EVIDENCE.md`](docs/TESTING_AND_EVALUATION_EVIDENCE.md) & [`artifacts/validation-artifacts.zip`](artifacts/validation-artifacts.zip) | **Verified** (40-module `91.23%` cov [`>= 83.4%` exact all modules], `100/100` true kills across `34/34` modules [`min=2`/`max=6`], `8/8` chaos incl. OS `proc.kill()` **C7/C8**, Tier-1 `n=16` + Tier-2 RTX 5090 study, `1,100,069 B` zip, `30` members + `MANIFEST.sha256` [`31` entries], `14/14` checks, `0` errors/warnings) |
-| **7** | Demonstration Script, Turnkey Runner & Viva Walkthrough | [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md), [`docs/VIVA_CODE_WALKTHROUGH.md`](docs/VIVA_CODE_WALKTHROUGH.md), [`scripts/run_live_demo.py`](scripts/run_live_demo.py) | **Runner Verified (`7/7` in `9.62 s`)** · *Manual step: student records `.mp4` screen capture before LMS upload* |
-| **8** | Contribution & AI Usage Declaration | [`docs/AI_CONTRIBUTION_DECLARATION.md`](docs/AI_CONTRIBUTION_DECLARATION.md) | **Prepared** (`36`-commit ledger complete) · *Manual step: student signature required before LMS upload* |
+On 32 archived cases, B1 passed 16 and the real 7B proposer passed 7. Elasticsearch and Sigma were simulated. Formal verdict **Inconclusive**; the study lacks the prospective controls and complete human audit required in proposal §13.2. The separate Tier-1 mock benchmark tests wiring and must not be used to rank models.

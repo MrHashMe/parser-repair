@@ -9,7 +9,7 @@ Executes the full 7.5-minute MAAI-7102-002 demonstration end-to-end:
    (baseline `P0` -> `scan` -> `oracle` -> `submit` with `retry_then_valid`
    demonstrating Attempt 1 `C5` rejection + Attempt 2 pass -> `C8` CSP-hardened HTML
    diff -> `approve` -> `activate` with canonical `PUT -> GET` read-back).
-5. Runs all 6 Lecture 9 Chaos drills (`P2 -> P1 -> P0 -> []`).
+5. Runs all 8 Lecture 9 Chaos drills (`P2 -> P1 -> P0 -> []`).
 6. Exports tamper-evident `evidence_<job_id>.zip` and verifies its SHA-256 manifest.
 7. Runs `tools/ast_check.py` & `tools/verify_submission.py`.
 """

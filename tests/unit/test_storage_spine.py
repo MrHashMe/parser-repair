@@ -207,9 +207,15 @@ def test_check_secret_file_permissions_windows_and_posix_monkeypatch(
         check_secret_file_permissions(tmp_path)
 
     # Current platform check:
-    notes = check_secret_file_permissions(secret)
-    if os.name == "nt":
-        assert notes == ["windows_ntfs_acl_advisory"]
+    if os.name == "posix":
+        secret.chmod(0o600)
+        assert check_secret_file_permissions(secret) == []
+        secret.chmod(0o644)
+        with pytest.raises(WorkbenchError) as exc_real:
+            check_secret_file_permissions(secret)
+        assert exc_real.value.http_status == 503
+    else:
+        assert check_secret_file_permissions(secret) == ["windows_ntfs_acl_advisory"]
 
     # Simulated POSIX 0o600 passes, 0o644 fails closed:
     monkeypatch.setattr(platform_io, "_is_posix_host", lambda: True)
@@ -288,23 +294,26 @@ def test_sample_host_memory_returns_positive_total_and_handles_linux_parser(
         "run",
         lambda cmd, **_kw: (
             _Proc("68719476736\n")
-            if "sysctl" in cmd[0]
+            if "hw.memsize" in cmd
+            else _Proc("total = 1024.00M  used = 128.50M  free = 895.50M")
+            if "vm.swapusage" in cmd
             else _Proc(
                 "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
-                "Pages active:                           1000.\n"
-                "Pages wired down:                        500.\n"
+                "Pages free:                             1000.\n"
+                "Pages inactive:                          500.\n"
             )
         ),
     )
     darwin_sample = platform_io._sample_darwin_memory()
     assert darwin_sample.total_bytes == 68719476736
-    assert darwin_sample.used_bytes == 1500 * 16384
+    assert darwin_sample.used_bytes == darwin_sample.total_bytes - 1500 * 16384
+    assert darwin_sample.swap_used_bytes == int(128.5 * 1024**2)
     monkeypatch.undo()
 
     # Exercise fallback safety on unknown platform:
     monkeypatch.setattr(platform_io.sys, "platform", "unknownos")
     fallback = sample_host_memory()
-    assert fallback == MemorySample(0, 0, 0)
+    assert fallback == MemorySample(0, 0, None)
 
 
 def test_sample_process_rss_linux_proc_vmrss_and_darwin_ps(
@@ -345,7 +354,7 @@ def test_sample_process_rss_linux_proc_vmrss_and_darwin_ps(
 
     # Linux sample_host_memory falls back cleanly to current RSS if /proc/meminfo raises OSError:
     fallback_host = sample_host_memory()
-    assert fallback_host == MemorySample(used_bytes=99999, total_bytes=0, swap_used_bytes=0)
+    assert fallback_host == MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=None)
     monkeypatch.undo()
 
     # 2. macOS (`darwin`) `ps -o rss= -p <pid>` current RSS parsing (zero shell=True):
@@ -474,14 +483,14 @@ def test_platform_io_containment_locks_and_fallback_branches(
     monkeypatch.setattr(platform_io.shutil, "which", lambda _n: None)
     monkeypatch.setattr(platform_io, "_sample_darwin_ps_rss_bytes", lambda: 4096)
     darwin_mem = sample_host_memory()
-    assert darwin_mem == MemorySample(used_bytes=4096, total_bytes=0, swap_used_bytes=0)
+    assert darwin_mem == MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=None)
 
     monkeypatch.setattr(
         platform_io,
         "_sample_darwin_memory",
         lambda: (_ for _ in ()).throw(RuntimeError("darwin fail")),
     )
-    assert sample_host_memory() == MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=0)
+    assert sample_host_memory() == MemorySample(used_bytes=0, total_bytes=0, swap_used_bytes=None)
     monkeypatch.undo()
 
     # 8. run_regex_with_timeout unexpected worker error exit code

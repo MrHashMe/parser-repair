@@ -299,13 +299,17 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
     # Pinned ES digest check (must be a real active value, never a comment!)
     es_img = var_defaults.get("es_image_ref", "")
     es_img_block = _extract_hcl_block(combined, r'\bresource\s+"docker_image"\s+"es_pinned"\s*\{')
-    es_digest_ok = bool(_PINNED_DIGEST_RE.search(es_img))
-    if not es_digest_ok and es_img_block is not None:
-        name_match = re.search(r'\bname\s*=\s*"([^"]+)"', es_img_block)
-        if name_match and _PINNED_DIGEST_RE.search(name_match.group(1)):
-            es_digest_ok = True
-    if not es_digest_ok:
-        errors.append("Terraform must pin Elasticsearch image via @sha256:<64hex> digest")
+    input_block = _extract_hcl_block(combined, r'\bvariable\s+"es_image_ref"\s*\{') or ""
+    input_guard = next((line for line in input_block.splitlines() if line.strip().startswith("condition")), "")
+    digest_required = (
+        not es_img and not re.search(r"^\s*default\s*=", input_block, re.MULTILINE)
+        and "@sha256:[0-9a-f]{64}$" in input_guard
+        and '!can(regex("000000000000", var.es_image_ref))' in input_guard
+        and re.search(r"\bname\s*=\s*var\.es_image_ref\b", es_img_block or "") is not None
+    )
+    literal_digest = _PINNED_DIGEST_RE.search(es_img)
+    if not digest_required and (not literal_digest or "000000000000" in es_img):
+        errors.append("Terraform must require an immutable Elasticsearch @sha256:<64hex> digest and reject placeholders")
 
     # Audit eval_es and sandbox_es container resources (comment-stripped)
     tmpfs_mode_bound_all = True
@@ -437,6 +441,7 @@ def audit_terraform(tf_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
             "files_checked": sorted(stripped_by_rel.keys()),
             "tfvars_example_present": (tf_dir / "terraform.tfvars.example").is_file(),
             "tmpfs_mode_bound_to_var": tmpfs_mode_bound_all and "tmpfs_mode" in var_defaults,
+            "es_digest_required_input": digest_required,
             "es_digest_is_placeholder": "000000000000" in es_img,
             "terraform_cli": cli_status,
         },
@@ -884,7 +889,29 @@ def audit_dockerfile(dockerfile_path: Path) -> tuple[bool, list[str], dict[str, 
     )
 
 
-def validate_all_iac(project_root: Path) -> dict[str, Any]:
+def check_local_es_image(image_ref: str) -> list[str]:
+    """Check the requested repository digest against local Docker data, without pulling."""
+    pattern = r"docker\.elastic\.co/elasticsearch/elasticsearch(?::9\.5\.5)?@sha256:[a-f0-9]{64}"
+    if not re.fullmatch(pattern, image_ref) or "000000000000" in image_ref:
+        return ["Provide a verified Elasticsearch repository digest for 9.5.5"]
+    docker = shutil.which("docker")
+    if docker is None:
+        return ["Docker CLI unavailable"]
+    try:
+        proc = subprocess.run(
+            [docker, "image", "inspect", "--format", "{{json .RepoDigests}}", image_ref],
+            capture_output=True, text=True, encoding="utf-8", timeout=15, check=False,
+        )
+        digests = json.loads(proc.stdout) if proc.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ["Could not inspect the local image digest"]
+    canonical = image_ref.replace("elasticsearch:9.5.5@", "elasticsearch@")
+    if not isinstance(digests, list) or canonical not in digests:
+        return ["Elasticsearch image digest absent from the local Docker daemon"]
+    return []
+
+
+def validate_all_iac(project_root: Path, *, preflight_image: str | None = None) -> dict[str, Any]:
     """Run all IaC audits (Terraform, compose.yaml, Dockerfile) and return structured report."""
     project_root = project_root.resolve()
     tf_ok, tf_errs, tf_meta = audit_terraform(project_root / "infra" / "terraform")
@@ -892,9 +919,20 @@ def validate_all_iac(project_root: Path) -> dict[str, Any]:
     dkr_ok, dkr_errs, dkr_meta = audit_dockerfile(project_root / "Dockerfile")
 
     all_errors = [*tf_errs, *cmp_errs, *dkr_errs]
+    static_ok = not all_errors
+    if preflight_image is not None:
+        all_errors.extend(check_local_es_image(preflight_image))
+        if tf_meta.get("terraform_cli") != "validated":
+            all_errors.append("Initialize Terraform and run terraform validate on the deployment host")
+        if cmp_meta.get("docker_compose_cli") != "validated":
+            all_errors.append("A successful docker compose config check is required")
     return {
         "ok": len(all_errors) == 0,
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "static_validation_ok": static_ok,
+        "mode": "local_preflight" if preflight_image is not None else "configuration_audit",
+        "preflight_passed": not all_errors if preflight_image is not None else None,
+        "deployment_verified": False,
         "terraform": {"ok": tf_ok, "errors": tf_errs, "meta": tf_meta},
         "compose": {"ok": cmp_ok, "errors": cmp_errs, "meta": cmp_meta},
         "dockerfile": {"ok": dkr_ok, "errors": dkr_errs, "meta": dkr_meta},
@@ -918,10 +956,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional output path for iac_audit.json.",
     )
+    parser.add_argument("--preflight-image", metavar="ES_REPODIGEST",
+                        help="Also require local image digest, Terraform and Compose validation; never starts services.")
     parser.add_argument("--json", action="store_true", help="Print JSON report to stdout.")
     args = parser.parse_args(argv)
 
-    report = validate_all_iac(args.root)
+    report = validate_all_iac(args.root, preflight_image=args.preflight_image)
     if args.out is not None:
         out_path = args.out if args.out.is_absolute() else (args.root / args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)

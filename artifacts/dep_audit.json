@@ -1,8 +1,10 @@
 {
   "ok": true,
-  "generated_at": "2026-11-23T15:35:22Z",
+  "generated_at": "2026-12-05T20:10:16Z",
   "audit_mode": "offline_policy_audit_only",
   "network_calls_made": false,
+  "scanned_package_count": 0,
+  "vulnerability_ids": null,
   "sbom_scope": "transitive_closure",
   "total_sbom_components": 50,
   "declared_project_dependencies": [

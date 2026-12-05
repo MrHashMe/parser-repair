@@ -904,8 +904,8 @@ def test_run_t2_live_gpu_end_to_end_all_modes(tmp_path: Path, capsys: pytest.Cap
                 "--declare-mock-llm",
             ]
         )
-    stdout = capsys.readouterr().out
-    assert rc == 0, stdout
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
     assert calls.get("stream", 0) >= 4 and calls.get("chat", 0) >= 8
 
     prof = json.loads((out_dir / "t2_live_gpu_profile.json").read_text(encoding="utf-8"))
@@ -916,13 +916,14 @@ def test_run_t2_live_gpu_end_to_end_all_modes(tmp_path: Path, capsys: pytest.Cap
         assert step["error"] is None and step["repeats_ok"] == 1
         assert step["ttft_ms"] > 0.0 and step["itl_ms"] > 0.0 and step["decode_tok_s"] > 0.0
         assert step["tokenizer_source"] == "byte_estimator"  # LM Studio has no /tokenize
-        assert step["within_nfr1"] is True
+        assert step["median_below_target"] is True
+    assert prof["nfr1_qualified"] is None
 
     nfr = json.loads((out_dir / "nfr11_bundle_gate.json").read_text(encoding="utf-8"))
     assert nfr["total_calls"] == 4 and nfr["distinct_cases"] == 2
     assert nfr["json_valid_rate"] == 1.0 and nfr["schema_valid_rate"] == 1.0 and nfr["c5_valid_rate"] == 1.0
     assert nfr["repeat_groups"] == 2 and nfr["deterministic_agreement_rate"] == 1.0
-    assert nfr["gate_pass"] is True
+    assert nfr["gate_pass"] is False and nfr["distinct_prompts"] == 2
     assert nfr["kind_counts"] == {"abstain": 2, "patch": 2}
 
     summary = json.loads((out_dir / "eval_summary_live_gpu.json").read_text(encoding="utf-8"))
@@ -940,7 +941,7 @@ def test_run_t2_live_gpu_end_to_end_all_modes(tmp_path: Path, capsys: pytest.Cap
     assert float(c4_by_slug["case_17_asa_302020_icmp_ftd"]["ttft_ms"]) > 0.0
 
     md = (out_dir / "tables" / "eval_summary_live_gpu.md").read_text(encoding="utf-8")
-    assert "McNemar" in md and "C4 (live LLM)" in md
+    assert "McNemar" in md and "C4 proposer" in md
     assert (out_dir / "tables" / "eval_summary_live_gpu.tex").read_text(encoding="utf-8").count("\\\\") >= 3
     for stem in ("fig5_live_gpu_eval", "fig6_live_gpu_perf"):
         assert (out_dir / "figures" / f"{stem}.pdf").read_bytes().startswith(b"%PDF-")
@@ -1003,7 +1004,7 @@ def test_tag_release_dry_run_apply_and_refusals(tmp_git_repo: Path, capsys: pyte
     dry = run(project_root=tmp_git_repo, tag="v1.0.0", apply=False, message=None, skip_verify=True)
     assert dry["ok"] is True and dry["dry_run"] is True and dry["git_clean"] is True
     assert dry["created"] is False and dry["tag_exists"] is False and dry["verify_ok"] is None
-    assert set(dry) == {"ok", "dry_run", "tag", "git_clean", "dirty_entries", "verify_ok", "verify_errors", "tag_exists", "created", "errors"}
+    assert set(dry) == {"ok", "dry_run", "tag", "git_clean", "dirty_entries", "verify_ok", "verify_errors", "tag_exists", "created", "signature_verified", "errors"}
     probe = subprocess.run(  # noqa: S603
         [shutil.which("git") or "git", "rev-parse", "-q", "--verify", "refs/tags/v1.0.0"],
         cwd=str(tmp_git_repo), capture_output=True, check=False, timeout=30,
@@ -1021,8 +1022,9 @@ def test_tag_release_dry_run_apply_and_refusals(tmp_git_repo: Path, capsys: pyte
 
     rc = tr.main(["--root", str(tmp_git_repo), "--tag", "v1.0.0-rc.1", "--apply", "--skip-verify", "--message", "rc1", "--json"])
     out = json.loads(capsys.readouterr().out)
-    assert rc == 0 and out["created"] is True and out["dry_run"] is False
-    assert _git(tmp_git_repo, "cat-file", "-t", "v1.0.0-rc.1").stdout.strip() == "tag"  # annotated
+    assert rc == 1 and out["created"] is False and out["signature_verified"] is False
+    assert any("--skip-verify" in issue for issue in out["errors"])
+    _git(tmp_git_repo, "tag", "v1.0.0-rc.1")
     again = run(project_root=tmp_git_repo, tag="v1.0.0-rc.1", apply=True, message=None, skip_verify=True)
     assert again["ok"] is False and again["tag_exists"] is True and again["created"] is False
 
@@ -1076,7 +1078,8 @@ def _find_sh() -> str | None:
     return None
 
 
-def test_startup_mac_sh_dry_run_executes_nothing() -> None:
+def test_startup_mac_sh_dry_run_executes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WORKBENCH_ADAPTER_MODE", "live")
     sh = _find_sh()
     if sh is None:
         pytest.skip("POSIX sh not available")
@@ -1134,8 +1137,7 @@ def test_http_llm_adapter_lmstudio_200_error_fallback_and_gbnf_normalize(tmp_pat
             self.end_headers()
             self.wfile.write(body)
 
-    key = tmp_path / "llm.key"
-    key.write_text("lm-key\n", encoding="utf-8")
+    key = _key_file(tmp_path)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LMStudio200ErrorHandler)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -1167,3 +1169,75 @@ def test_grok_mapping_validate_mapping_types_checks_entry_with_error_none() -> N
     assert undeclared == 2
     assert wrong_type == 0
     assert len(errs) == 2
+
+
+def test_nfr11_first_distinct_prompt_screen() -> None:
+    from scripts.run_t2_live_gpu import distinct_prompt_screen
+
+    good = [{"prompt_content_sha256": str(i), "schema_valid": True} for i in range(100)]
+    assert not distinct_prompt_screen(good[:32] * 4)["schema_screen_pass"]
+    failed_first = dict(good[0], schema_valid=False)
+    screened = distinct_prompt_screen([failed_first, *good])
+    assert screened["distinct_prompts"] == 100 and screened["distinct_schema_valid"] == 99
+    assert screened["schema_screen_pass"] and screened["gate_pass"] is None
+    assert not distinct_prompt_screen([dict(good[1], schema_valid=False), failed_first, *good])["schema_screen_pass"]
+    assert not distinct_prompt_screen([{"schema_valid": False}, *good])["schema_screen_pass"]
+    assert distinct_prompt_screen([*good, {"phase": "repeat", "schema_valid": False}])["schema_screen_pass"]
+
+
+def test_nfr11_frozen_corpus_schedule(tmp_path: Path) -> None:
+    from collections import Counter
+    from dataclasses import replace
+
+    from scripts.run_t2_live_gpu import schedule_nfr11
+
+    _, prototype = _load_benchmark_cases(TIER1_DIR, seed=42)[0]
+    slugs = [f"screen_{i:03}" for i in range(101)]
+    loaded = [({}, replace(prototype, slug=name)) for name in slugs]
+    path = tmp_path / "screen.json"
+    manifest = {"dev": slugs[:26], "non_test_synthetic": slugs[26:]}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    schedule, digest = schedule_nfr11(loaded, None, path)
+    assert digest == sha256_prefixed(path.read_bytes())
+    assert [b.slug for b in schedule[:101]] == slugs
+    assert Counter(b.slug for b in schedule) == {s: (3 if i < 26 else 1) for i, s in enumerate(slugs)}
+    with pytest.raises(ValueError, match="full scheduled call count"):
+        schedule_nfr11(loaded, 32, path)
+    manifest["non_test_synthetic"][0] = slugs[0]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="disjoint"):
+        schedule_nfr11(loaded, None, path)
+
+
+def test_schema_screen_counts_repeat_responses_separately(
+    workbench_config: WorkbenchConfig, schemas: SchemaRegistry, cas: CASStore,
+) -> None:
+    from parser_repair.adapters.llm_mock import MockLLMAdapter
+    from scripts.run_t2_live_gpu import run_nfr11_screen
+
+    loaded = _load_benchmark_cases(TIER1_DIR, seed=42)[:2]
+    evidence = run_nfr11_screen(
+        MockLLMAdapter(scenario="benchmark_solver"), loaded, calls=6, config=workbench_config,
+        schemas=schemas, cas=cas,
+        model_profile={"model_id": "test", "model_sha256": "sha256:" + "0" * 64},
+    )
+    assert evidence["screen_mode"] == "diagnostic_replay"
+    assert evidence["distinct_prompts"] == 2
+    assert evidence["repeat_groups"] == 2 and evidence["total_calls"] == 6
+    assert evidence["gate_pass"] is False
+    assert len({r["request_sha256"] for r in evidence["per_call"]}) == 2
+
+
+def test_live_runner_binds_model_name_to_its_own_locked_digest(workbench_config: WorkbenchConfig) -> None:
+    from scripts.run_t2_live_gpu import select_served_profile
+
+    model_id = "qwen2.5-coder-7b-instruct"
+    key, profile = select_served_profile(workbench_config, model_id, None, allow_unpinned=False)
+    lock = json.loads(workbench_config.model_lock_path.read_text(encoding="utf-8"))
+    assert key == "qwen25_coder_7b"
+    assert profile["model_sha256"] == lock["profiles"][key]["model_sha256"]
+    assert profile["model_sha256"] != lock["profiles"]["qwen38_27b"]["model_sha256"]
+    with pytest.raises(ValueError, match="does not match"):
+        select_served_profile(workbench_config, model_id, "qwen38_27b", allow_unpinned=False)
+    with pytest.raises(ValueError, match="No matching"):
+        select_served_profile(workbench_config, "other", None, allow_unpinned=False)

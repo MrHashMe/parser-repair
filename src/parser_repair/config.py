@@ -46,6 +46,9 @@ def _default_project_root() -> Path:
     return candidate
 
 
+MAX_MANUAL_PATCH_BYTES: int = 65_536
+
+
 def _default_stream_fixtures() -> dict[str, dict[str, str]]:
     """Return default per-pipeline fixture filenames under `configs/fixtures/`."""
     return {
@@ -57,6 +60,17 @@ def _default_stream_fixtures() -> dict[str, dict[str, str]]:
             "sigma_rules": "sigma_rules_asa.yml",
         }
     }
+
+
+def _load_stream_registry(root: Path) -> dict[str, dict[str, str]]:
+    """Load operator-owned release destinations from the checkout, when configured."""
+    path = root / "configs" / "stream_registry.json"
+    if not path.is_file():
+        return _default_stream_fixtures()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not data:
+        raise ValueError("stream_registry.json must map pipeline IDs to reviewed baselines")
+    return cast(dict[str, dict[str, str]], data)
 
 
 def validate_loopback_url(
@@ -118,6 +132,7 @@ class WorkbenchConfig:
     bind_port: int = 8000
     api_token_file: Path = _UNSET_PATH
     api_url: str | None = None
+    approval_token_file: Path | None = None
     llm_base_url: str = "http://127.0.0.1:8080"
     llm_api_key_file: Path = _UNSET_PATH
     llm_model_profile: str = "qwen38_27b"
@@ -373,6 +388,7 @@ class WorkbenchConfig:
 
         return cls(
             project_root=root,
+            default_stream_fixtures=_load_stream_registry(root),
             specs_dir=root / "docs" / "specs",
             configs_dir=root / "configs",
             var_dir=resolved_var,
@@ -382,6 +398,10 @@ class WorkbenchConfig:
             bind_port=bind_port,
             api_token_file=api_token_file,
             api_url=api_url,
+            approval_token_file=(
+                root / os.environ["WORKBENCH_APPROVAL_TOKEN_FILE"]
+                if os.getenv("WORKBENCH_APPROVAL_TOKEN_FILE") else None
+            ),
             llm_base_url=llm_base_url,
             llm_api_key_file=llm_api_key_file,
             llm_model_profile=os.getenv("LLM_MODEL_PROFILE", "qwen38_27b").strip(),

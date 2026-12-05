@@ -5,7 +5,7 @@ Executes all benchmark cases in deterministic seeded order across primary arms
 delegating every arm execution directly to `RepairWorker.run_benchmark_arm_job`
 (`EVAL -> WRK`), persists schema-valid `RunRecord v1` entries (boolean/numeric
 metrics only) through the SQLite transactional outbox, projects flat `runs.csv`,
-and computes 10,000-replicate package-cluster bootstrap 95% CIs, exact Wilson
+and computes 10,000-replicate family-cluster bootstrap 95% CIs, Wilson score
 intervals, 80%-power MDE, symmetric ADR-033 verdicts, failure taxonomy, and
 3-axis Pareto frontier summary (`eval_summary.json`).
 """
@@ -59,6 +59,9 @@ RUNS_CSV_COLUMNS: tuple[str, ...] = (
     "outcome",
     "passed",
     "abstained",
+    "expected_abstention",
+    "fixture_b1_expected_pass",
+    "correct_abstention",
     "audit_rejected",
     "g6_rejected",
     "human_audit_rejected",
@@ -93,7 +96,7 @@ RUNS_CSV_COLUMNS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class BootstrapCI:
-    """Package-cluster bootstrap point estimate and 95% percentile confidence interval."""
+    """Case-weighted point estimate and 95% percentile interval resampling whole groups."""
 
     point: float
     ci_lo: float
@@ -105,7 +108,7 @@ class BootstrapCI:
 
 @dataclass(frozen=True)
 class WilsonCI:
-    """Exact Wilson score confidence interval for binomial proportions."""
+    """Wilson score confidence interval for a binomial proportion."""
 
     k: int
     n: int
@@ -160,7 +163,9 @@ class PairedEvalSummary:
     rsigma_mode: str = "mock"
     seed: int = 42
     verdict_reason: str = ""
-    directional_smoke_verdict: Literal["Positive", "Inconclusive", "Negative"] = "Inconclusive"
+    observed_direction: str = "tie"
+    study_kind: str = "scripted_smoke_test"
+    paired_mde_80: float | None = None
     require_min_cases: int = 30
     mde_80_unclamped: float = 0.0
     mde_80_reachable: bool = False
@@ -181,7 +186,26 @@ class PairedEvalSummary:
             "seed": self.seed,
             "verdict": self.verdict,
             "verdict_reason": self.verdict_reason,
-            "directional_smoke_verdict": self.directional_smoke_verdict,
+            "observed_direction": self.observed_direction,
+            "study_kind": self.study_kind,
+            "ablation_notes": {
+                "c4_no_c3": "Removes both localisation hints and visibility of other processors.",
+                "c4_no_retry": "Replay-only retry effects are scripted in Tier 1.",
+                "b1_fixture_expected_pass": "Descriptive slice labelled by fixture authors. "
+                "It does not establish prospective baseline competence.",
+            },
+            "formal_prerequisites": {
+                "complete_primary_pair_audits": None,
+                "gold_audited_before_unblinding": None,
+                "all_must_reject_controls_rejected": None,
+                "nonempty_prospective_b1_competence_set_passed": None,
+                "calibrated_intervals": None,
+                "all_adapters_live": self.adapter_mode == "live" and self.rsigma_mode == "live",
+            },
+            "paired_mde_80": self.paired_mde_80,
+            "paired_mde_method": "Exact conditional McNemar, observed discordance held fixed; "
+            "independent pairs assumed. Null means 80% power is unreachable.",
+            "mde_80_method": "Legacy unpaired normal approximation, clamped to feasible gain.",
             "require_min_cases": self.require_min_cases,
             "mde_80": self.mde_80,
             "mde_80_unclamped": self.mde_80_unclamped,
@@ -207,7 +231,7 @@ class PairedEvalSummary:
 
 
 def wilson_ci(k: int, n: int, *, confidence: float = 0.95) -> WilsonCI:
-    """Compute exact Wilson score confidence interval for `k` successes in `n` trials."""
+    """Compute the Wilson score confidence interval for `k` successes in `n` trials."""
     if n <= 0:
         return WilsonCI(k=0, n=0, point=0.0, ci_lo=0.0, ci_hi=1.0, confidence=confidence)
     k_clamped = max(0, min(int(k), int(n)))
@@ -250,7 +274,7 @@ def cluster_bootstrap_ci(
     n_reps: int = 10000,
     seed: int = 42,
 ) -> BootstrapCI:
-    """Compute deterministic 10,000-replicate package-cluster bootstrap 95% CI."""
+    """Resample labelled clusters with replacement to estimate a percentile 95% CI."""
     clusters = [
         (cid, [float(v) for v in values_by_cluster[cid]])
         for cid in sorted(values_by_cluster.keys())
@@ -322,6 +346,13 @@ def exact_two_sided_binomial_p(k_pos: int, k_neg: int) -> float:
     return round(p_val, 6)
 
 
+def _binary_outcome(value: object) -> int:
+    """Accept binary observations from runtime rows and CSV without truncating other values."""
+    if isinstance(value, (int, float, str)) and value in (0, 1, "0", "1"):
+        return int(value)
+    raise ValueError("A paired pass outcome must be binary (0 or 1)")
+
+
 def mcnemar_exact_test(
     c4_outcomes: Sequence[int | float | bool],
     b1_outcomes: Sequence[int | float | bool],
@@ -334,8 +365,8 @@ def mcnemar_exact_test(
     b_c4_only = 0
     c_b1_only = 0
     for c4_val, b1_val in zip(c4_outcomes, b1_outcomes, strict=True):
-        c4_pass = bool(int(c4_val))
-        b1_pass = bool(int(b1_val))
+        c4_pass = _binary_outcome(c4_val)
+        b1_pass = _binary_outcome(b1_val)
         if c4_pass and not b1_pass:
             b_c4_only += 1
         elif b1_pass and not c4_pass:
@@ -350,7 +381,7 @@ def mcnemar_exact_test(
 def cluster_sign_test(
     diff_by_cluster: dict[str, list[float]],
 ) -> dict[str, int | float]:
-    """Compute exact two-sided sign test across package clusters on paired `C4 - B1` sums."""
+    """Compute a two-sided sign test on nonzero cluster sums of paired C4 minus B1."""
     pos_clusters = 0
     neg_clusters = 0
     tied_clusters = 0
@@ -419,41 +450,51 @@ def compute_mde_80(n_cases: int, baseline_rate: float) -> float:
     return clamped
 
 
-def symmetric_verdict(
-    c4_ci: BootstrapCI,
-    gain_ci: BootstrapCI,
-    *,
-    require_min_cases: int = 30,
-    check_set_gain: float | None = None,
-) -> Literal["Positive", "Inconclusive", "Negative"]:
-    """ADR-033 symmetric 3-way decision rule (`PROPOSAL_FIXED.md §13.2` / `Table 21`).
+def paired_conditional_mde(n_pairs: int, discordant: int) -> float | None:
+    """Minimum net gain at 80% power for two-sided exact McNemar at fixed discordance."""
+    if not 0 <= discordant <= n_pairs:
+        raise ValueError("Discordant count is outside pair count")
+    if discordant < 6:
+        return None
+    # Exact equal-tailed binomial rejection region at alpha=.05, using integer arithmetic.
+    tail = 0
+    cutoff = -1
+    for k in range(discordant // 2 + 1):
+        tail += math.comb(discordant, k)
+        if 40 * tail > 2**discordant:
+            break
+        cutoff = k
+    if cutoff < 0:
+        return None
+    lo, hi = 0.5, 1.0
+    for _ in range(48):
+        prob = (lo + hi) / 2
+        # Log masses avoid overflow for large corpora.
+        log_p, log_q = math.log(prob), math.log1p(-prob)
+        power = sum(
+            math.exp(math.lgamma(discordant + 1) - math.lgamma(k + 1)
+                     - math.lgamma(discordant - k + 1) + k * log_p + (discordant - k) * log_q)
+            for i in range(cutoff + 1) for k in (i, discordant - i)
+        )
+        if power < 0.80:
+            lo = prob
+        else:
+            hi = prob
+    return round((2 * hi - 1) * discordant / n_pairs, 6)
 
-    - Unmet cluster/case prerequisites (`n_cases <= 0`, `n_clusters < 2`, or
-      `n_cases < require_min_cases`) -> `"Inconclusive"`.
-    - `"Negative"` iff `c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15`.
-    - `"Positive"` iff `c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0`
-      and (when supplied) `check_set_gain > 0.0`.
-    - Otherwise `"Inconclusive"` (including non-positive `check_set_gain <= 0.0` veto).
-    """
-    if (
-        c4_ci.n_cases <= 0
-        or c4_ci.n_clusters < 2
-        or gain_ci.n_cases <= 0
-        or gain_ci.n_clusters < 2
-    ):
-        return "Inconclusive"
-    min_req = max(1, int(require_min_cases))
-    if c4_ci.n_cases < min_req or gain_ci.n_cases < min_req:
-        return "Inconclusive"
-    if c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15:
-        return "Negative"
-    if c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0:
-        if check_set_gain is not None and (
-            not math.isfinite(check_set_gain) or check_set_gain <= 0.0
-        ):
-            return "Inconclusive"
-        return "Positive"
-    return "Inconclusive"
+
+@dataclass(frozen=True)
+class VerdictEvidence:
+    """Prospectively collected evidence for applying the rule to audited primary outcomes."""
+
+    audited_pairs: int
+    gold_audited_before_unblinding: bool
+    must_reject_controls: int
+    controls_rejected: int
+    eligible_prospective_b1_cases: int
+    eligible_b1_passes: int
+    all_adapters_live: bool
+    intervals_calibrated: bool
 
 
 def symmetric_verdict_reason(
@@ -462,28 +503,59 @@ def symmetric_verdict_reason(
     *,
     require_min_cases: int = 30,
     check_set_gain: float | None = None,
+    evidence: VerdictEvidence | None = None,
 ) -> str:
-    """Return machine-readable ADR-033 verdict rationale matching `symmetric_verdict`."""
+    """Apply proposal section 13.2 to audited rates with their supporting evidence."""
     if c4_ci.n_cases <= 0 or gain_ci.n_cases <= 0:
         return "empty_corpus"
     if c4_ci.n_clusters < 2 or gain_ci.n_clusters < 2:
         return "below_min_clusters_k2"
-    min_req = max(1, int(require_min_cases))
+    min_req = max(30, require_min_cases)
     if c4_ci.n_cases < min_req or gain_ci.n_cases < min_req:
         return f"below_min_cases_n{min_req}"
-    if c4_ci.ci_hi < 0.40 and gain_ci.ci_hi < 0.15:
-        return "c4_floor_and_gain_ceiling_failed"
-    if c4_ci.ci_hi < 0.40:
-        return "c4_ci_hi_below_40pp"
-    if gain_ci.ci_hi < 0.15:
-        return "gain_ci_hi_below_15pp"
+    if evidence is None:
+        return "audit_and_controls_unverified"
+    if not evidence.all_adapters_live:
+        return "simulated_adapters"
+    if not (evidence.audited_pairs == c4_ci.n_cases == gain_ci.n_cases):
+        return "incomplete_primary_pair_audits"
+    if not evidence.gold_audited_before_unblinding:
+        return "missing_prospective_gold_audit"
+    if not (evidence.must_reject_controls > 0
+            and evidence.controls_rejected == evidence.must_reject_controls):
+        return "must_reject_controls_unverified"
+    if not (evidence.eligible_prospective_b1_cases > 0
+            and evidence.eligible_b1_passes == evidence.eligible_prospective_b1_cases):
+        return "baseline_competence_unverified"
+    if not evidence.intervals_calibrated:
+        return "uncalibrated_intervals"
+    if check_set_gain is None or not math.isfinite(check_set_gain):
+        return "missing_post_cutoff_check"
+    if c4_ci.ci_hi < 0.40 or gain_ci.ci_hi < 0.15:
+        return "upper_bound_below_adoption_threshold"
     if c4_ci.point >= 0.40 and gain_ci.point >= 0.15 and gain_ci.ci_lo > 0.0:
-        if check_set_gain is not None and (
-            not math.isfinite(check_set_gain) or check_set_gain <= 0.0
-        ):
-            return "check_set_gain_veto"
-        return "adr033_positive_clauses_met"
+        return "adr033_positive_clauses_met" if check_set_gain > 0 else "check_set_gain_veto"
     return "ci_straddles_thresholds"
+
+
+def symmetric_verdict(
+    c4_ci: BootstrapCI,
+    gain_ci: BootstrapCI,
+    *,
+    require_min_cases: int = 30,
+    check_set_gain: float | None = None,
+    evidence: VerdictEvidence | None = None,
+) -> Literal["Positive", "Inconclusive", "Negative"]:
+    """Return the formal adoption verdict after checking all prerequisites."""
+    reason = symmetric_verdict_reason(
+        c4_ci, gain_ci, require_min_cases=require_min_cases, check_set_gain=check_set_gain,
+        evidence=evidence,
+    )
+    if reason == "adr033_positive_clauses_met":
+        return "Positive"
+    if reason == "upper_bound_below_adoption_threshold":
+        return "Negative"
+    return "Inconclusive"
 
 
 def write_eval_summary_json(summary: PairedEvalSummary, output_path: Path) -> Path:
@@ -519,21 +591,41 @@ def _load_model_profile(config: WorkbenchConfig) -> dict[str, Any]:
 def _load_benchmark_cases(cases_dir: Path, *, seed: int) -> list[tuple[dict[str, Any], CaseBundle]]:
     """Load all benchmark case bundles from `cases_dir` in deterministic seeded order."""
     manifest_path = cases_dir / "manifest.json"
-    case_files: list[Path] = []
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for entry in manifest.get("cases", []):
-            fname = entry.get("file")
-            if isinstance(fname, str):
-                fp = cases_dir / fname
-                if fp.is_file():
-                    case_files.append(fp)
-    if not case_files:
+        entries = manifest.get("cases")
+        if not isinstance(entries, list) or manifest.get("total_cases", len(entries)) != len(
+            entries
+        ):
+            raise ValueError("Benchmark manifest has an invalid case count")
+        case_files = []
+        expected_metadata: dict[Path, dict[str, Any]] = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+                raise ValueError("Benchmark manifest entry requires a case file")
+            fp = (cases_dir / entry["file"]).resolve()
+            if fp in expected_metadata or not fp.is_relative_to(cases_dir.resolve()):
+                raise ValueError("Duplicate or out-of-directory benchmark manifest path")
+            if not fp.is_file():
+                raise ValueError("A case declared in the benchmark manifest is missing")
+            case_files.append(fp)
+            expected_metadata[fp] = entry
+    else:
         case_files = sorted(cases_dir.glob("case_*.json"))
+        expected_metadata = {}
 
     loaded: list[tuple[dict[str, Any], CaseBundle]] = []
+    seen_cases: set[str] = set()
     for fp in case_files:
         raw = json.loads(fp.read_text(encoding="utf-8"))
+        entry = expected_metadata.get(fp, {})
+        if any(
+            entry[key] != raw.get(key) for key in ("case_id", "family", "stream") if key in entry
+        ):
+            raise ValueError("Benchmark case identity disagrees with its manifest")
+        if raw["case_id"] in seen_cases:
+            raise ValueError("Benchmark fixture contains a duplicate case ID")
+        seen_cases.add(raw["case_id"])
         bundle = CaseBundle(
             schema=str(raw.get("schema", "CaseBundle v1")),
             case_id=str(raw["case_id"]),
@@ -626,6 +718,11 @@ def _project_arm_row(
     )
     g6_rejected = 1 if (gate_res is not None and g6_st == "False") else 0
     slug = bundle.slug or bundle.case_id
+    # Use the pre-labelled scope of the task for both arms. A B1 search-budget abstention
+    # on an in-scope repair is a miss even if the fixture predicted it.
+    expected_abstention = (
+        None if bundle.expected_c4_outcome is None else bundle.expected_c4_outcome == "abstain"
+    )
 
     return {
         "run_order": run_order,
@@ -644,7 +741,15 @@ def _project_arm_row(
         "outcome": result.outcome,
         "passed": 1 if result.outcome == "passed" else 0,
         "abstained": 1 if result.outcome == "abstained" else 0,
-        "audit_rejected": g6_rejected,
+        "expected_abstention": expected_abstention,
+        "fixture_b1_expected_pass": (
+            None if bundle.expected_b1_outcome is None else bundle.expected_b1_outcome == "pass"
+        ),
+        "correct_abstention": (
+            None if expected_abstention is None else expected_abstention
+            and result.outcome == "abstained"
+        ),
+        "audit_rejected": None,
         "g6_rejected": g6_rejected,
         "human_audit_rejected": None,
         "failure_category": failure_cat,
@@ -723,10 +828,53 @@ def _write_runs_csv(rows: list[dict[str, Any]], output_csv: Path) -> None:
             )
 
 
+def validated_primary_pairs(
+    rows: Sequence[dict[str, Any]], *, arms: Sequence[str] | None = None,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Validate a complete case-by-arm panel and return ordered C4 and B1 pairs.
+
+    A legacy row may omit the stream column when all arms for its case omit it.
+    Optional ablations must cover the same cases when requested or present.
+    """
+    expected = {"c4", "b1_v1"} | set(arms or ())
+    panel: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in rows:
+        arm, case_id, family = (row.get(key) for key in ("arm", "case_id", "family"))
+        if not isinstance(arm, str) or not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError("Each benchmark row requires an arm and case ID")
+        if not isinstance(family, str) or not family.strip():
+            raise ValueError("Each benchmark row requires a family")
+        stream = row.get("stream")
+        if stream is not None and (not isinstance(stream, str) or not stream.strip()):
+            raise ValueError("A supplied benchmark stream must have a label")
+        if arm not in {"c4", "b1_v1", "c4_no_c3", "c4_no_retry"}:
+            raise ValueError("Unrecognized benchmark arm")
+        if arms is None:
+            expected.add(arm)
+        _binary_outcome(row.get("passed"))
+        case = panel.setdefault(case_id, {})
+        if arm in case:
+            raise ValueError("Duplicate benchmark arm for a case")
+        case[arm] = row
+
+    pairs = []
+    for case_id in sorted(panel):
+        case = panel[case_id]
+        if set(case) != expected:
+            raise ValueError("Incomplete or unexpected benchmark arms for a case")
+        primary = case["c4"]
+        for row in case.values():
+            if row["family"] != primary["family"] or row.get("stream") != primary.get("stream"):
+                raise ValueError("Paired benchmark rows disagree on family or stream")
+        pairs.append((primary, case["b1_v1"]))
+    return pairs
+
+
 def _aggregate_paired_stats(
     all_rows: list[dict[str, Any]],
     *,
     seed: int,
+    arms: Sequence[str] | None = None,
 ) -> tuple[
     BootstrapCI,
     BootstrapCI,
@@ -738,9 +886,6 @@ def _aggregate_paired_stats(
     dict[str, int | float],
 ]:
     """Compute paired C4 vs B1 v1 cluster bootstrap CIs, Wilson CIs, McNemar, and sign test."""
-    c4_rows = {str(r["case_id"]): r for r in all_rows if r["arm"] == "c4"}
-    b1_rows = {str(r["case_id"]): r for r in all_rows if r["arm"] == "b1_v1"}
-
     c4_by_cluster: dict[str, list[float]] = {}
     b1_by_cluster: dict[str, list[float]] = {}
     diff_by_cluster: dict[str, list[float]] = {}
@@ -750,11 +895,7 @@ def _aggregate_paired_stats(
     b1_pass_count = 0
     paired_case_count = 0
 
-    for cid in sorted(c4_rows.keys()):
-        if cid not in b1_rows:
-            continue
-        r_c4 = c4_rows[cid]
-        r_b1 = b1_rows[cid]
+    for r_c4, r_b1 in validated_primary_pairs(all_rows, arms=arms):
         fam = str(r_c4["family"])
         p_c4 = float(r_c4["passed"])
         p_b1 = float(r_b1["passed"])
@@ -822,7 +963,7 @@ def _build_arm_summaries(
         n_arm = len(arm_rows)
         n_pass = sum(int(r["passed"]) for r in arm_rows)
         n_abstain = sum(int(r["abstained"]) for r in arm_rows)
-        n_g6_rej = sum(int(r.get("g6_rejected", r["audit_rejected"])) for r in arm_rows)
+        n_g6_rej = sum(int(r.get("g6_rejected", r.get("audit_rejected")) or 0) for r in arm_rows)
         total_g6_rejected += n_g6_rej
         latencies = sorted(float(r["total_ms"]) for r in arm_rows)
         p50 = round(_percentile(latencies, 0.50), 3) if latencies else 0.0
@@ -832,11 +973,12 @@ def _build_arm_summaries(
         pass_rate = round(n_pass / n_arm, 6) if n_arm else 0.0
         g6_rej_rate = round(n_g6_rej / n_arm, 6) if n_arm else 0.0
 
+        expected_b1_slice = [r for r in arm_rows if r.get("fixture_b1_expected_pass") is True]
         pareto_entry = {
             "arm": arm,
             "n_cases": n_arm,
             "passed_count": n_pass,
-            "audited_pass_rate": pass_rate,
+            "audited_pass_rate": None,
             "automated_gate_pass_rate": pass_rate,
             "bootstrap_ci_lo": arm_ci.ci_lo,
             "bootstrap_ci_hi": arm_ci.ci_hi,
@@ -845,11 +987,17 @@ def _build_arm_summaries(
             "p50_latency_ms": p50,
             "p95_latency_ms": p95,
             "max_latency_ms": max_lat,
-            "audit_reject_rate": g6_rej_rate,
+            "audit_reject_rate": None,
             "g6_rejected": n_g6_rej,
             "g6_reject_rate": g6_rej_rate,
             "human_audit_rejected": None,
             "human_audit_pending": True,
+            "expected_abstentions": sum(r.get("expected_abstention") is True for r in arm_rows),
+            "correct_abstentions": sum(r.get("correct_abstention") is True for r in arm_rows),
+            "b1_fixture_expected_pass_cases": len(expected_b1_slice),
+            "gate_passes_on_b1_fixture_expected_pass_cases": sum(
+                int(r["passed"]) for r in expected_b1_slice
+            ),
             "abstain_rate": round(n_abstain / n_arm, 6) if n_arm else 0.0,
         }
         pareto_summary.append(pareto_entry)
@@ -872,6 +1020,7 @@ def _execute_benchmark_cases(
     es_adapter: ESAdapter,
     llm: LLMAdapter,
     rsigma: RSigmaRunner,
+    model_profile: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Run all benchmark cases across `arms` via `RepairWorker` and project CSV rows."""
     schemas = SchemaRegistry(config.specs_dir)
@@ -885,7 +1034,7 @@ def _execute_benchmark_cases(
         schemas=schemas,
     )
     es_read = ESReadClient(es_adapter)
-    model_profile = _load_model_profile(config)
+    model_profile = model_profile if model_profile is not None else _load_model_profile(config)
     system_prompt = (
         config.prompt_path.read_text(encoding="utf-8")
         if config.prompt_path.is_file()
@@ -913,7 +1062,7 @@ def _execute_benchmark_cases(
     for _raw_case, bundle in loaded_cases:
         base_body = bundle.base_pipeline_body
         if not isinstance(base_body, dict):
-            continue
+            raise ValueError("A benchmark case requires a pipeline body")
         slug = bundle.slug or bundle.case_id
         for arm in arms:
             run_counter += 1
@@ -963,7 +1112,7 @@ def _assemble_paired_eval_summary(
         paired_case_count,
         mcnemar_res,
         sign_res,
-    ) = _aggregate_paired_stats(all_rows, seed=config.global_seed)
+    ) = _aggregate_paired_stats(all_rows, seed=config.global_seed, arms=arms)
 
     mde_80, mde_80_unclamped, mde_80_reachable = compute_mde_80_details(
         paired_case_count,
@@ -981,12 +1130,10 @@ def _assemble_paired_eval_summary(
         require_min_cases=require_min_cases,
         check_set_gain=check_set_gain,
     )
-    directional_smoke_verdict = symmetric_verdict(
-        c4_ci,
-        gain_ci,
-        require_min_cases=1,
-        check_set_gain=check_set_gain,
+    paired_mde = paired_conditional_mde(
+        paired_case_count, int(mcnemar_res["b_c4_only"]) + int(mcnemar_res["c_b1_only"]),
     )
+    direction = "c4_higher" if gain_ci.point > 0 else "b1_higher" if gain_ci.point < 0 else "tie"
     (
         arm_bootstrap_cis,
         failure_taxonomy,
@@ -1020,8 +1167,10 @@ def _assemble_paired_eval_summary(
         rsigma_mode=rsigma_mode_str,
         seed=config.global_seed,
         verdict_reason=verdict_reason,
-        directional_smoke_verdict=directional_smoke_verdict,
-        require_min_cases=max(1, int(require_min_cases)),
+        observed_direction=direction,
+        study_kind="scripted_smoke_test" if llm.meta.is_mock else "automated_gate_comparison",
+        paired_mde_80=paired_mde,
+        require_min_cases=max(30, require_min_cases),
         mde_80_unclamped=mde_80_unclamped,
         mde_80_reachable=mde_80_reachable,
         mcnemar_exact=mcnemar_res,
@@ -1038,7 +1187,7 @@ def _assemble_paired_eval_summary(
         adapter_mode_str,
         verdict,
         verdict_reason,
-        directional_smoke_verdict,
+        direction,
     )
     return summary
 
@@ -1055,6 +1204,7 @@ def run_paired_benchmark(
     summary_json: Path | None = None,
     require_min_cases: int = 30,
     check_set_gain: float | None = None,
+    model_profile: dict[str, Any] | None = None,
 ) -> PairedEvalSummary:
     """Execute paired C4 vs. B1 v1 benchmark (plus optional ablations) via `RepairWorker`."""
     config.ensure_var_dirs()
@@ -1069,9 +1219,8 @@ def run_paired_benchmark(
         es_adapter=es_adapter,
         llm=llm,
         rsigma=rsigma,
+        model_profile=model_profile,
     )
-    _write_runs_csv(all_rows, output_csv)
-
     summary = _assemble_paired_eval_summary(
         arms=arms,
         all_rows=all_rows,
@@ -1081,6 +1230,7 @@ def run_paired_benchmark(
         require_min_cases=require_min_cases,
         check_set_gain=check_set_gain,
     )
+    _write_runs_csv(all_rows, output_csv)
     if summary_json is not None:
         write_eval_summary_json(summary, summary_json)
     return summary
@@ -1100,6 +1250,7 @@ __all__ = [
     "run_paired_benchmark",
     "symmetric_verdict",
     "symmetric_verdict_reason",
+    "validated_primary_pairs",
     "wilson_ci",
     "write_eval_summary_json",
 ]

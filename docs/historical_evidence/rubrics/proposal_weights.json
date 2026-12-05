@@ -1,0 +1,42 @@
+{
+  "phase": "proposal",
+  "total": 100,
+  "criteria": [
+    {
+      "criterion": "Problem Definition & Significance",
+      "points": 10
+    },
+    {
+      "criterion": "Requirements, Users & Use Cases",
+      "points": 10
+    },
+    {
+      "criterion": "AI Justification & Technical Approach",
+      "points": 10
+    },
+    {
+      "criterion": "High Level Production Design",
+      "points": 15
+    },
+    {
+      "criterion": "Deployment & Scalability",
+      "points": 10
+    },
+    {
+      "criterion": "Testing Strategy",
+      "points": 10
+    },
+    {
+      "criterion": "MLOps/ & Lifecycle",
+      "points": 20
+    },
+    {
+      "criterion": "Monitoring & Evaluation",
+      "points": 10
+    },
+    {
+      "criterion": "Privacy & Responsible AI",
+      "points": 5
+    }
+  ]
+}

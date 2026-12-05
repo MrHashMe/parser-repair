@@ -339,18 +339,20 @@ def _render_fig1_paired_pass_rate(
     verdict = str(summary.get("verdict", "N/A")) if summary else "N/A"
     verdict_reason = str(summary.get("verdict_reason", "")) if summary else ""
     req_min = int(summary.get("require_min_cases", 30)) if summary else 30
-    smoke_verdict = summary.get("directional_smoke_verdict") if summary else None
-    mde = float(summary.get("mde_80", 0.0)) if summary else 0.0
+    mde = summary.get("paired_mde_80") if summary else None
+    sensitivity = "unavailable" if not summary or "paired_mde_80" not in summary else "unreachable at observed discordance"
+    if mde is not None:
+        sensitivity = f"{mde:.1%}"
     if verdict == "Inconclusive" and (verdict_reason.startswith("below_min_cases") or n_cases < req_min):
         verdict_lbl = f"Inconclusive (n={n_cases} < {req_min})"
     else:
         verdict_lbl = verdict
-    smoke_tag = f" | Smoke: {smoke_verdict}" if smoke_verdict else ""
+    scope = "Scripted smoke test" if is_mock else "Automated gates"
 
-    title = f"C4 Achieves {c4_pt:.1%} vs B1 v1 {b1_pt:.1%} Gate-Pass Rate Across n={n_cases} Cases"
+    title = f"{scope}: C4 {c4_pt:.1%} and B1 v1 {b1_pt:.1%} on {n_cases} cases"
     subtitle = (
         f"95% cluster-bootstrap CIs (10k reps, 0%-anchored) "
-        f"| MDE(80%)={mde:.2%} | Verdict: {verdict_lbl}{smoke_tag}"
+        f"| Paired MDE: {sensitivity} | {verdict_lbl}"
     )
     _draw_chrome(c, w, h, title, subtitle, is_mock)
 

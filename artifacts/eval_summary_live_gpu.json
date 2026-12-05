@@ -17,9 +17,8 @@
   "adapter_mode": "mock",
   "rsigma_mode": "mock",
   "seed": 42,
-  "verdict": "Negative",
-  "verdict_reason": "c4_floor_and_gain_ceiling_failed",
-  "directional_smoke_verdict": "Negative",
+  "verdict": "Inconclusive",
+  "verdict_reason": "audit_and_controls_unverified",
   "require_min_cases": 30,
   "mde_80": 0.31382,
   "mde_80_unclamped": 0.31382,
@@ -147,7 +146,7 @@
       "arm": "c4",
       "n_cases": 32,
       "passed_count": 7,
-      "audited_pass_rate": 0.21875,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.21875,
       "bootstrap_ci_lo": 0.074074,
       "bootstrap_ci_hi": 0.393939,
@@ -156,18 +155,20 @@
       "p50_latency_ms": 7592.044,
       "p95_latency_ms": 12161.319,
       "max_latency_ms": 15038.183,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.21875
+      "abstain_rate": 0.21875,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     },
     {
       "arm": "b1_v1",
       "n_cases": 32,
       "passed_count": 16,
-      "audited_pass_rate": 0.5,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.5,
       "bootstrap_ci_lo": 0.25,
       "bootstrap_ci_hi": 0.725,
@@ -176,18 +177,20 @@
       "p50_latency_ms": 183.878,
       "p95_latency_ms": 1165.81,
       "max_latency_ms": 1327.629,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.5
+      "abstain_rate": 0.5,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     },
     {
       "arm": "c4_no_c3",
       "n_cases": 32,
       "passed_count": 0,
-      "audited_pass_rate": 0.0,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.0,
       "bootstrap_ci_lo": 0.0,
       "bootstrap_ci_hi": 0.0,
@@ -196,18 +199,20 @@
       "p50_latency_ms": 1790.795,
       "p95_latency_ms": 9396.673,
       "max_latency_ms": 10774.444,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.875
+      "abstain_rate": 0.875,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     },
     {
       "arm": "c4_no_retry",
       "n_cases": 32,
       "passed_count": 6,
-      "audited_pass_rate": 0.1875,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.1875,
       "bootstrap_ci_lo": 0.074074,
       "bootstrap_ci_hi": 0.30303,
@@ -216,12 +221,14 @@
       "p50_latency_ms": 2751.136,
       "p95_latency_ms": 5715.358,
       "max_latency_ms": 8746.731,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.0625
+      "abstain_rate": 0.0625,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     }
   ],
   "ablation_summary": {
@@ -229,7 +236,7 @@
       "arm": "c4",
       "n_cases": 32,
       "passed_count": 7,
-      "audited_pass_rate": 0.21875,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.21875,
       "bootstrap_ci_lo": 0.074074,
       "bootstrap_ci_hi": 0.393939,
@@ -238,18 +245,20 @@
       "p50_latency_ms": 7592.044,
       "p95_latency_ms": 12161.319,
       "max_latency_ms": 15038.183,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.21875
+      "abstain_rate": 0.21875,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     },
     "b1_v1": {
       "arm": "b1_v1",
       "n_cases": 32,
       "passed_count": 16,
-      "audited_pass_rate": 0.5,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.5,
       "bootstrap_ci_lo": 0.25,
       "bootstrap_ci_hi": 0.725,
@@ -258,18 +267,20 @@
       "p50_latency_ms": 183.878,
       "p95_latency_ms": 1165.81,
       "max_latency_ms": 1327.629,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.5
+      "abstain_rate": 0.5,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     },
     "c4_no_c3": {
       "arm": "c4_no_c3",
       "n_cases": 32,
       "passed_count": 0,
-      "audited_pass_rate": 0.0,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.0,
       "bootstrap_ci_lo": 0.0,
       "bootstrap_ci_hi": 0.0,
@@ -278,18 +289,20 @@
       "p50_latency_ms": 1790.795,
       "p95_latency_ms": 9396.673,
       "max_latency_ms": 10774.444,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.875
+      "abstain_rate": 0.875,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     },
     "c4_no_retry": {
       "arm": "c4_no_retry",
       "n_cases": 32,
       "passed_count": 6,
-      "audited_pass_rate": 0.1875,
+      "audited_pass_rate": null,
       "automated_gate_pass_rate": 0.1875,
       "bootstrap_ci_lo": 0.074074,
       "bootstrap_ci_hi": 0.30303,
@@ -298,12 +311,14 @@
       "p50_latency_ms": 2751.136,
       "p95_latency_ms": 5715.358,
       "max_latency_ms": 8746.731,
-      "audit_reject_rate": 0.0,
+      "audit_reject_rate": null,
       "g6_rejected": 0,
       "g6_reject_rate": 0.0,
       "human_audit_rejected": null,
       "human_audit_pending": true,
-      "abstain_rate": 0.0625
+      "abstain_rate": 0.0625,
+      "expected_abstentions": 2,
+      "correct_abstentions": 2
     }
   },
   "total_rows": 128,
@@ -351,5 +366,34 @@
     }
   },
   "llm_stream_errors": 1,
-  "runs_csv": "runs_live_gpu.csv"
+  "runs_csv": "runs_live_gpu.csv",
+  "interpretation_revision": {
+    "date": "2026-11-23",
+    "measurement_commit": "a7ca2ba",
+    "original_summary_git_ref": "1052f2d:artifacts/eval_summary_live_gpu.json",
+    "source_csv_sha256": "e9a683f931bcc12b95afbbb7f12ec9c427987ded0e3a3d22f6999f19934861c1",
+    "scope": "Reanalysis of archived outcomes; inference was not rerun."
+  },
+  "paired_mde_80": 0.332261,
+  "observed_direction": "b1_higher",
+  "study_kind": "automated_gate_comparison",
+  "formal_prerequisites": {
+    "complete_primary_pair_audits": null,
+    "gold_audited_before_unblinding": null,
+    "all_must_reject_controls_rejected": null,
+    "nonempty_prospective_b1_competence_set_passed": null,
+    "calibrated_intervals": null
+  },
+  "paired_mde_method": "Exact conditional McNemar, observed discordance held fixed; independent pairs assumed. Null means 80% power is unreachable.",
+  "mde_80_method": "Legacy unpaired normal approximation, clamped to feasible gain.",
+  "fixture_labelled_b1_slice": {
+    "c4": {
+      "cases": 16,
+      "automated_passes": 3
+    },
+    "b1_v1": {
+      "cases": 16,
+      "automated_passes": 16
+    }
+  }
 }

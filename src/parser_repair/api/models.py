@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-MAX_MANUAL_PATCH_BYTES: int = 65_536
+from parser_repair.config import MAX_MANUAL_PATCH_BYTES
 
 
 class ErrorResponse(BaseModel):
@@ -27,9 +27,9 @@ class HealthResponse(BaseModel):
     api_token_ok: bool = True
     chain_head_seq: int
     refuse_run: bool
-    eval_es_ok: bool
-    sandbox_es_ok: bool
-    llm_ok: bool
+    eval_es_ok: bool | None
+    sandbox_es_ok: bool | None
+    llm_ok: bool | None
     display_banner: str = ""
 
 

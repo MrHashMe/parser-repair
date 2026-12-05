@@ -58,7 +58,12 @@ from parser_repair.core.evaluator import (
 )
 from parser_repair.core.repair_case import build_and_check_budget
 from parser_repair.core.rsigma_runner import RSigmaRunner
-from parser_repair.core.schemas import SchemaRegistry, sha256_prefixed, strip_es_pipeline_timestamps
+from parser_repair.core.schemas import (
+    SchemaRegistry,
+    canonical_json_bytes,
+    sha256_prefixed,
+    strip_es_pipeline_timestamps,
+)
 from parser_repair.errors import WorkbenchError
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
@@ -68,7 +73,8 @@ DEFAULT_CASES_DIRS: tuple[str, ...] = (
 )
 DEFAULT_SWEEP_TOKENS: tuple[int, ...] = (128, 1024, 4096, 8192, 12288)
 NFR1_CEILING_S: float = 200.0
-NFR11_SCHEMA_VALID_THRESHOLD: float = 0.95
+NFR11_SCHEMA_VALID_THRESHOLD: float = 0.99
+NFR11_MIN_PROMPTS: int = 100
 MODES: tuple[str, ...] = ("t2", "nfr11", "eval", "all")
 
 OKABE_ITO: dict[str, str] = {
@@ -84,7 +90,7 @@ OKABE_ITO: dict[str, str] = {
     "panel": "#FAFBFC",
 }
 ARM_STYLE: dict[str, tuple[str, str]] = {
-    "c4": ("C4 (live LLM)", OKABE_ITO["blue"]),
+    "c4": ("C4 proposer", OKABE_ITO["blue"]),
     "b1_v1": ("B1 v1 (deterministic)", OKABE_ITO["orange"]),
     "c4_no_c3": ("C4 (no C3)", OKABE_ITO["green"]),
     "c4_no_retry": ("C4 (no retry)", OKABE_ITO["purple"]),
@@ -297,6 +303,9 @@ def latency_distribution(profiles: Sequence[StreamingProfile]) -> dict[str, Any]
     tps = [p.decode_tok_s for p in profiles if p.decode_tok_s > 0]
     return {
         "n_calls": len(profiles),
+        "calls_with_provider_completion_usage": sum(not p.completion_tokens_estimated for p in profiles),
+        "calls_with_measured_decode_rate": len(tps),
+        "timing_basis": "First content chunk and inter-chunk arrival times on the client.",
         "ttft_ms": {
             "mean": round(statistics.fmean(ttft), 3) if ttft else 0.0,
             "p50": round(_pct(ttft, 0.50), 3),
@@ -473,6 +482,7 @@ def run_t2_sweep(
                     "total_ms": prof.total_ms,
                     "prompt_tokens": prof.prompt_tokens,
                     "completion_tokens": prof.completion_tokens,
+                    "completion_tokens_estimated": prof.completion_tokens_estimated,
                     "finish_reason": prof.finish_reason,
                 }
             )
@@ -490,6 +500,8 @@ def run_t2_sweep(
                 "prompt_tokens": server_prompt_tokens or int(est_tokens),
                 "tokenizer_source": llm.last_tokenize_source,
                 "repeats_ok": len(runs),
+                "repeats_with_provider_completion_usage": sum(not r["completion_tokens_estimated"] for r in runs),
+                "repeats_with_measured_decode_rate": sum(r["decode_tok_s"] > 0 for r in runs),
                 "ttft_ms": _med("ttft_ms"),
                 "itl_ms": _med("itl_ms_mean"),
                 "itl_ms_p50": _med("itl_ms_p50"),
@@ -501,7 +513,7 @@ def run_t2_sweep(
                 "vram_used_mib": vram_start,
                 "vram_peak_mib": vram_peak,
                 "nfr1_ceiling_s": NFR1_CEILING_S,
-                "within_nfr1": bool(runs) and _med("total_ms") / 1000.0 < NFR1_CEILING_S,
+                "median_below_target": bool(runs) and _med("total_ms") / 1000.0 < NFR1_CEILING_S,
                 "error": err,
             }
         )
@@ -518,24 +530,89 @@ def run_t2_sweep(
 # ---------------------------------------------------------------------------
 
 
+def distinct_prompt_screen(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Count the first scheduled result per distinct substantive prompt, including errors."""
+    first: dict[str, dict[str, Any]] = {}
+    missing = 0
+    for rec in records:
+        if rec.get("phase") == "repeat":
+            continue
+        digest = rec.get("prompt_content_sha256")
+        if digest is None:
+            missing += 1
+        else:
+            first.setdefault(str(digest), rec)
+    total = len(first)
+    valid = sum(bool(r["schema_valid"]) for r in first.values())
+    schema_pass = (missing == 0 and total >= NFR11_MIN_PROMPTS and total - valid <= 1
+                   and valid / total >= NFR11_SCHEMA_VALID_THRESHOLD)
+    return {
+        "min_distinct_prompts": NFR11_MIN_PROMPTS,
+        "distinct_prompts": total,
+        "distinct_schema_valid": valid,
+        "distinct_schema_valid_rate": valid / total if total else None,
+        "calls_without_prompt_identity": missing,
+        "schema_screen_pass": schema_pass,
+        # This runner does not establish the prospective dev set, reject controls or regressions.
+        "gate_pass": None if schema_pass else False,
+        "qualification_status": "controls_and_corpus_pending" if schema_pass else "schema_screen_failed",
+    }
+
+
+def schedule_nfr11(
+    loaded: Sequence[tuple[dict[str, Any], CaseBundle]],
+    calls: int | None,
+    corpus_path: Path | None,
+) -> tuple[list[CaseBundle], str | None]:
+    """Load predeclared dev/non-test slugs or run a clearly labelled replay diagnostic."""
+    ordered = sorted((bundle for _, bundle in loaded), key=lambda b: str(b.slug or b.case_id))
+    if not ordered or (calls is not None and calls <= 0):
+        raise ValueError("The NFR-11 screen requires at least one case and one requested call")
+    if corpus_path is None:
+        n = 3 * len(ordered) if calls is None else calls
+        return [ordered[i % len(ordered)] for i in range(n)], None
+    data = corpus_path.read_bytes()
+    manifest = json.loads(data)
+    if not isinstance(manifest, dict):
+        raise ValueError("Expected an NFR-11 corpus manifest object")
+    dev, synthetic = manifest.get("dev"), manifest.get("non_test_synthetic")
+    if not isinstance(dev, list) or len(dev) != 26 or not isinstance(synthetic, list) or len(synthetic) < 74:
+        raise ValueError("NFR-11 requires 26 dev and at least 74 non-test synthetic slugs")
+    enrollment = [*dev, *synthetic]
+    if not all(isinstance(slug, str) for slug in enrollment) or len(set(enrollment)) != len(enrollment):
+        raise ValueError("NFR-11 corpus lists must name unique disjoint case slugs")
+    by_slug = {str(b.slug or b.case_id): b for b in ordered}
+    if len(by_slug) != len(ordered) or any(slug not in by_slug for slug in enrollment):
+        raise ValueError("NFR-11 manifest has missing or ambiguous case slugs")
+    schedule = [by_slug[slug] for slug in [*enrollment, *dev, *dev]]
+    if calls is not None and calls != len(schedule):
+        raise ValueError("With a frozen NFR-11 corpus, use its full scheduled call count")
+    return schedule, sha256_prefixed(data)
+
+
 def run_nfr11_screen(
     llm: HttpLLMAdapter,
     loaded: Sequence[tuple[dict[str, Any], CaseBundle]],
     *,
-    calls: int,
+    calls: int | None,
+    corpus_path: Path | None = None,
     config: WorkbenchConfig,
     schemas: SchemaRegistry,
     cas: CASStore,
     model_profile: dict[str, Any],
 ) -> dict[str, Any]:
     system_prompt = config.prompt_path.read_text(encoding="utf-8") if config.prompt_path.is_file() else ""
-    ordered = sorted(loaded, key=lambda t: str(t[1].slug or t[1].case_id))
+    scheduled, corpus_digest = schedule_nfr11(loaded, calls, corpus_path)
     cache: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     records: list[dict[str, Any]] = []
-    for i in range(max(0, int(calls))):
-        _raw, bundle = ordered[i % len(ordered)]
+    seen_slugs: set[str] = set()
+    for i, bundle in enumerate(scheduled):
         slug = str(bundle.slug or bundle.case_id)
-        rec: dict[str, Any] = {"call": i + 1, "slug": slug, "family": bundle.family}
+        rec: dict[str, Any] = {
+            "call": i + 1, "slug": slug, "family": bundle.family,
+            "phase": "repeat" if slug in seen_slugs else "screen",
+        }
+        seen_slugs.add(slug)
         t0 = time.perf_counter()
         try:
             if slug not in cache:
@@ -550,6 +627,9 @@ def run_nfr11_screen(
                     system_prompt=system_prompt,
                 )
             repair_case, base = cache[slug]
+            # Ignore per-submission IDs/timestamps so relabelling a prompt cannot inflate n.
+            prompt_content = {k: v for k, v in repair_case.items() if k not in {"job_id", "case_id", "created_at"}}
+            rec["prompt_content_sha256"] = sha256_prefixed(canonical_json_bytes(prompt_content))
             out = invoke_c4(
                 repair_case=repair_case,
                 attempt_no=1,
@@ -613,6 +693,7 @@ def run_nfr11_screen(
                 "schema_error": schema_error,
                 "kind": kind,
                 "reply_sha256": sha256_prefixed(raw),
+                "request_sha256": out.request_digest,
                 "reply_bytes": len(raw),
                 "prompt_tokens": out.completion.prompt_tokens,
                 "completion_tokens": out.completion.completion_tokens,
@@ -621,7 +702,7 @@ def run_nfr11_screen(
         )
         records.append(rec)
         print(
-            f"[nfr11] {i + 1:>3}/{calls} {slug:<44} json={json_ok} schema={schema_ok} "
+            f"[nfr11] {i + 1:>3}/{len(scheduled)} {slug:<44} json={json_ok} schema={schema_ok} "
             f"c5={lint.ok} kind={kind}"
         )
 
@@ -656,6 +737,8 @@ def run_nfr11_screen(
     return {
         "total_calls": n,
         "distinct_cases": len(groups),
+        "corpus_manifest_sha256": corpus_digest,
+        "screen_mode": "predeclared_dev_and_synthetic" if corpus_digest else "diagnostic_replay",
         "json_valid": k_json,
         "schema_valid": k_schema,
         "c5_valid": k_c5,
@@ -672,7 +755,7 @@ def run_nfr11_screen(
         "pairwise_agreement_rate": round(pair_agree / pair_total, 6) if pair_total else None,
         "latency_ms": {"p50": round(_pct(lat, 0.5), 3), "p95": round(_pct(lat, 0.95), 3)},
         "gate_threshold_schema_valid_rate": NFR11_SCHEMA_VALID_THRESHOLD,
-        "gate_pass": bool(n) and schema_rate >= NFR11_SCHEMA_VALID_THRESHOLD,
+        **distinct_prompt_screen(records),
         "per_call": records,
     }
 
@@ -722,7 +805,7 @@ def write_eval_tables(summary: dict[str, Any], md_path: Path, tex_path: Path, *,
         f"Verdict (ADR-033): {summary.get('verdict')} ({summary.get('verdict_reason')}); "
         f"exact McNemar p={mc.get('p_value')} (b={mc.get('b_c4_only')}, c={mc.get('c_b1_only')}); "
         f"cluster sign-test p={st.get('p_value')} (+{st.get('pos_clusters')}/-{st.get('neg_clusters')}/={st.get('tied_clusters')}); "
-        f"MDE(80%)={summary.get('mde_80')}"
+        f"paired conditional MDE(80%)={summary.get('paired_mde_80')}"
     )
     md = [f"<!-- {banner} -->", f"**{banner}**", "", "| " + " | ".join(header) + " |", "|" + "|".join(["---"] * len(header)) + "|"]
     md += ["| " + " | ".join(r) + " |" for r in body]
@@ -1042,13 +1125,38 @@ def _api_key_file(path: Path | None) -> Iterator[Path]:
         yield key
 
 
+def select_served_profile(
+    config: WorkbenchConfig, model_id: str, profile_name: str | None, *, allow_unpinned: bool,
+) -> tuple[str | None, dict[str, Any]]:
+    """Resolve a reported server model without attributing another profile's weight digest."""
+    # Select by the actual server model. A benchmark must never inherit another model's digest.
+    profiles = json.loads(config.model_lock_path.read_text(encoding="utf-8"))["profiles"]
+    matches = [name for name, profile in profiles.items()
+               if str(profile.get("model_id", "")).casefold() == model_id.casefold()]
+    selected_profile = profile_name or (matches[0] if len(matches) == 1 else None)
+    if selected_profile is not None:
+        model_profile = load_model_profile(config, selected_profile)
+        if str(model_profile["model_id"]).casefold() != model_id.casefold():
+            raise ValueError("Selected lock profile does not match the loaded model ID")
+        model_profile["model_id"] = model_id
+    elif allow_unpinned:
+        model_profile = {
+            "model_id": model_id, "model_sha256": "sha256:" + "0" * 64,
+            "max_input_tokens": 14336, "max_tokens": 2048,
+        }
+    else:
+        raise ValueError("No matching model ID in configs/model.lock.json for scored live inference")
+    return selected_profile, model_profile
+
+
 def run_live_suite(
     *,
     base_url: str,
     model: str | None,
     cases_dirs: Sequence[Path],
     mode: str,
-    nfr11_calls: int,
+    nfr11_calls: int | None,
+    nfr11_corpus: Path | None = None,
     include_ablations: bool,
     hardware_label: str | None,
     out_dir: Path,
@@ -1061,6 +1169,7 @@ def run_live_suite(
     vram_sampler: bool = True,
     declare_mock_llm: bool = False,
     disable_thinking: bool = True,
+    profile_name: str | None = None,
     project_root: Path = PROJECT_ROOT,
 ) -> dict[str, Any]:
     """Run the requested live-GPU phases and return a compact result manifest."""
@@ -1128,11 +1237,12 @@ def run_live_suite(
         config.ensure_var_dirs()
         schemas = SchemaRegistry(config.specs_dir)
         cas = CASStore(config.cas_dir)
-        try:
-            model_profile = load_model_profile(config)
-        except WorkbenchError:
-            model_profile = {"model_id": model_id, "model_sha256": "sha256:" + "0" * 64, "max_input_tokens": 14336, "max_tokens": 2048}
-        model_profile = {**model_profile, "model_id": model_id}
+        selected_profile, model_profile = select_served_profile(
+            config, model_id, profile_name, allow_unpinned=declare_mock_llm or mode == "t2",
+        )
+        common["model_profile"] = selected_profile
+        common["locked_model_sha256"] = model_profile["model_sha256"] if selected_profile is not None else None
+        common["served_weight_digest_verified"] = False
         if not disable_thinking:
             model_profile.pop("chat_template_kwargs", None)
 
@@ -1166,7 +1276,9 @@ def run_live_suite(
                     "gpu_inventory": query_gpu_inventory() if vram_sampler else [],
                     "vram_peak_mib_overall": max(peaks) if peaks else None,
                     "nfr1_ceiling_s": NFR1_CEILING_S,
-                    "all_within_nfr1": all(bool(s["within_nfr1"]) for s in steps) if steps else False,
+                    "all_step_medians_below_target": bool(steps) and all(s["median_below_target"] for s in steps),
+                    "nfr1_qualified": None,
+                    "measurement_scope": "Synthetic prompt sweep with capped outputs. NFR-1 requires target-workload p95.",
                     "steps": steps,
                 },
             )
@@ -1177,6 +1289,7 @@ def run_live_suite(
                 http,
                 loaded,
                 calls=nfr11_calls,
+                corpus_path=nfr11_corpus,
                 config=config,
                 schemas=schemas,
                 cas=cas,
@@ -1199,6 +1312,7 @@ def run_live_suite(
                 output_csv=runs_csv,
                 include_ablations=include_ablations,
                 require_min_cases=30,
+                model_profile=model_profile,
             )
             annotate_runs_csv(
                 runs_csv,
@@ -1287,9 +1401,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://127.0.0.1:8080"))
     parser.add_argument("--model", default=os.getenv("LLM_MODEL_NAME") or None, help="Loaded model id (auto-detected via GET /v1/models).")
+    parser.add_argument("--model-profile", default=None, help="Exact matching profile key in configs/model.lock.json.")
     parser.add_argument("--cases-dirs", nargs="+", type=Path, default=[Path(p) for p in DEFAULT_CASES_DIRS])
     parser.add_argument("--mode", choices=MODES, default="all")
-    parser.add_argument("--nfr11-calls", type=int, default=96, help="Screen calls (cycles cases; 96 = 32 cases x 3 repeats).")
+    parser.add_argument("--nfr11-calls", type=int, default=None, help="Diagnostic replay count (default: three passes).")
+    parser.add_argument("--nfr11-corpus", type=Path, help="Frozen UTF-8 JSON manifest with dev (26 slugs) and non_test_synthetic (>=74 slugs). Tests each once, then repeats dev twice.")
     parser.add_argument("--include-ablations", dest="include_ablations", action="store_true", default=False)
     parser.add_argument("--no-ablations", dest="include_ablations", action="store_false")
     parser.add_argument("--hardware-label", default=None, help="Override auto-detected nvidia-smi + platform label.")
@@ -1309,9 +1425,11 @@ def main(argv: list[str] | None = None) -> int:
         res = run_live_suite(
             base_url=args.base_url,
             model=args.model,
+            profile_name=args.model_profile,
             cases_dirs=args.cases_dirs,
             mode=args.mode,
             nfr11_calls=args.nfr11_calls,
+            nfr11_corpus=args.nfr11_corpus,
             include_ablations=args.include_ablations,
             hardware_label=args.hardware_label,
             out_dir=args.out_dir,
