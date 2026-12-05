@@ -1,7 +1,7 @@
 {
   "ok": true,
   "strict": true,
-  "generated_at": "2026-12-05T20:10:35Z",
+  "generated_at": "2026-12-05T22:28:29Z",
   "historical_windows_spikes_ref": "ARCHITECTURE_FIXED.md Appendix C.2",
   "checks": {
     "docs_specs_immutable": {
@@ -97,10 +97,10 @@
       },
       "coverage.xml": {
         "lines-valid": 13500,
-        "lines-covered": 12644,
+        "lines-covered": 12642,
         "branches-valid": 5228,
-        "branches-covered": 4425,
-        "combined_rate": 0.9114160615121742
+        "branches-covered": 4423,
+        "combined_rate": 0.9112024775736864
       }
     },
     "full_test_run_provenance": {

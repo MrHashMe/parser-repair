@@ -103,8 +103,8 @@ def run_demo(*, headless: bool = True, port: int = 8000) -> dict[str, Any]:
 
     t0 = time.monotonic()
     print("=" * 78)
-    print("MAAI-7102-002 | AI-Assisted Security-Log Parser Repair — Live Turnkey Demo")
-    print("[TIER 1 SANDBOX DEMO — MOCKED ADAPTERS; LIVE MAC T2 PENDING]")
+    print("MAAI-7102-002 | AI-Assisted Security-Log Parser Repair -- Live Turnkey Demo")
+    print("[TIER 1 SANDBOX DEMO -- MOCKED ADAPTERS; LIVE MAC T2 PENDING]")
     print("=" * 78)
 
     # 1. Local IaC Audit
@@ -358,8 +358,8 @@ def run_demo(*, headless: bool = True, port: int = 8000) -> dict[str, Any]:
                 f"(manifest={exp_body['manifest_sha256'][:19]}...)"
             )
 
-        # 6. Lecture 9 6-Scenario Chaos Suite
-        print("\n[Step 6/7] Executing all 6 Lecture 9 'Break the System' Chaos drills...")
+        # 6. Lecture 9 8-Scenario Chaos Suite
+        print("\n[Step 6/7] Executing all 8 Lecture 9 'Break the System' Chaos drills...")
         chaos_report = run_all_chaos_drills(PROJECT_ROOT, live_narration=not headless)
         if not chaos_report["ok"]:
             raise RuntimeError(f"Chaos suite failed: {chaos_report['passed']}/{chaos_report['total']}")
@@ -371,6 +371,10 @@ def run_demo(*, headless: bool = True, port: int = 8000) -> dict[str, Any]:
         assert ast_res["ok"], f"AST check failed: {ast_res['violations']}"
         sub_res = verify_submission(PROJECT_ROOT, strict=False, write_report=False)
         assert sub_res["ok"], f"Submission check failed: {sub_res['errors']}"
+        print(
+            f"  PASS: ast_check ({ast_res['files_checked']} modules, 0 violations) "
+            "and verify_submission OK"
+        )
         elapsed = round(time.monotonic() - t0, 2)
         print(f"\n=== DEMO COMPLETE: ALL 7 STAGES PASSED in {elapsed:.2f}s ===")
 

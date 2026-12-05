@@ -1,12 +1,12 @@
 {
   "ok": true,
-  "generated_at": "2026-12-05T20:10:35Z",
+  "generated_at": "2026-12-05T22:28:29Z",
   "archive_path": "artifacts/validation-artifacts.zip",
   "zip_path": "artifacts/validation-artifacts.zip",
-  "size_bytes": 3971844,
-  "sha256": "sha256:bf51e9244d5462a08a8ea10f20a3a8cd36940a1c7b4e2f2992cff228b7db660e",
+  "size_bytes": 3967284,
+  "sha256": "sha256:2adae77290e18cb3a59ee97f3d0a7e9f402eb9c8cc0d17191e7c4fb75cc45ab9",
   "member_count": 36,
-  "manifest_sha256": "sha256:66420810a4e08a31078d70e367fc4c855d2fbd42b8dd6936fd92420f31f76be6",
+  "manifest_sha256": "sha256:15f4820e2fcf50f41b519c2d271943a69ff5651aeaf33a1797c275eaa6fd1504",
   "verification_report_sha256_matches_zip": true,
   "errors": []
 }

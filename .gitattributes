@@ -4,6 +4,12 @@
 *.mp4 binary
 *.zip binary
 requirements-linux-cp311-x86_64.lock text eol=lf
+# Pin canonical LF line endings for byte-hashed specs, source, tests, tools, and scripts.
+docs/specs/** text eol=lf
+src/** text eol=lf
+tests/** text eol=lf
+tools/** text eol=lf
+scripts/** text eol=lf
 # Archives and recovered historical tables have byte-level digests.
 artifacts/** -text
 docs/historical_evidence/T1/** -text

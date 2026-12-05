@@ -7,7 +7,7 @@
   "sampled_targeted_guards": 66,
   "source_tree_sha256": "sha256:e7ff5e712f7ebdd4b0688659593f4be45333fd4c982dad7810392894ec085990",
   "baseline_selector_groups": 61,
-  "generated_at": "2026-12-05T20:04:08Z",
+  "generated_at": "2026-12-05T22:22:26Z",
   "total_mutants": 100,
   "killed": 100,
   "survived": 0,
@@ -17,7 +17,7 @@
   "kill_rate": 1.0,
   "min_kill": 0.85,
   "modules_covered": 34,
-  "elapsed_s": 69.532,
+  "elapsed_s": 63.828,
   "src_modified_in_place": false,
   "mutants": [
     {
@@ -28,7 +28,7 @@
       "kind": "cmp:241",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 6.453,
+      "elapsed_s": 5.547,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_c3_to_c5_end_to_end_across_all_16_benchmark_cases"
     },
@@ -40,7 +40,7 @@
       "kind": "cmp:354",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 8.109,
+      "elapsed_s": 6.969,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_h5_oversize_http_error_routes_to_c5_rejection_and_retries"
     },
@@ -52,7 +52,7 @@
       "kind": "cmp:242",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 7.14,
+      "elapsed_s": 6.641,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_c3_to_c5_end_to_end_across_all_16_benchmark_cases"
     },
@@ -64,7 +64,7 @@
       "kind": "cmp:244",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 7.406,
+      "elapsed_s": 5.891,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_h5_oversize_http_error_routes_to_c5_rejection_and_retries"
     },
@@ -76,7 +76,7 @@
       "kind": "cmp:246",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 6.875,
+      "elapsed_s": 5.907,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_h5_oversize_http_error_routes_to_c5_rejection_and_retries"
     },
@@ -88,7 +88,7 @@
       "kind": "cmp:166",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 16.359,
+      "elapsed_s": 13.032,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_gates_es_sigma::test_rt3_high4_g6_broadened_captures_and_thompson_prefixed_redos"
     },
@@ -100,7 +100,7 @@
       "kind": "cmp:227",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 10.015,
+      "elapsed_s": 8.953,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -112,7 +112,7 @@
       "kind": "cmp:232",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 13.937,
+      "elapsed_s": 11.782,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -124,7 +124,7 @@
       "kind": "cmp:47",
       "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 6.219,
+      "elapsed_s": 5.813,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -136,7 +136,7 @@
       "kind": "cmp:48",
       "description": "in -> not in",
       "status": "killed",
-      "elapsed_s": 6.562,
+      "elapsed_s": 6.078,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -148,7 +148,7 @@
       "kind": "cmp:11",
       "description": "<= -> >",
       "status": "killed",
-      "elapsed_s": 12.907,
+      "elapsed_s": 11.968,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_c8_escape_html_bidi_and_control_chars"
     },
@@ -160,7 +160,7 @@
       "kind": "cmp:29",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 5.781,
+      "elapsed_s": 5.312,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -184,7 +184,7 @@
       "kind": "cmp:48",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 11.172,
+      "elapsed_s": 9.391,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -196,7 +196,7 @@
       "kind": "cmp:30",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 6.328,
+      "elapsed_s": 3.938,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -208,7 +208,7 @@
       "kind": "cmp:67",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 13.156,
+      "elapsed_s": 8.968,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_c9_multi_stream_ack_alarms_blocks_refuse_run_bypass"
     },
@@ -220,7 +220,7 @@
       "kind": "cmp:47",
       "description": "not in -> in",
       "status": "killed",
-      "elapsed_s": 6.875,
+      "elapsed_s": 6.515,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_c9_superseded_branches_es_down_and_ack_refusals"
     },
@@ -232,7 +232,7 @@
       "kind": "cmp:64",
       "description": "is not -> is",
       "status": "killed",
-      "elapsed_s": 7.735,
+      "elapsed_s": 7.032,
       "reason": "wrong_exception_type",
       "failing_test": "tests.unit.test_c8_c9_ops::test_c9_superseded_branches_es_down_and_ack_refusals"
     },
@@ -244,7 +244,7 @@
       "kind": "cmp:66",
       "description": "in -> not in",
       "status": "killed",
-      "elapsed_s": 9.25,
+      "elapsed_s": 7.125,
       "reason": "wrong_exception_type",
       "failing_test": "tests.unit.test_c8_c9_ops::test_c9_superseded_branches_es_down_and_ack_refusals"
     },
@@ -256,7 +256,7 @@
       "kind": "boolop:62",
       "description": "or -> and",
       "status": "killed",
-      "elapsed_s": 12.453,
+      "elapsed_s": 11.609,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_c9_es_failures_post_write_revocation_orphan_recovery_and_ack_guards"
     },
@@ -268,7 +268,7 @@
       "kind": "cmp:45",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 11.157,
+      "elapsed_s": 10.156,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -280,7 +280,7 @@
       "kind": "cmp:47",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 7.25,
+      "elapsed_s": 6.375,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -292,7 +292,7 @@
       "kind": "cmp:75",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 13.516,
+      "elapsed_s": 12.5,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -304,7 +304,7 @@
       "kind": "cmp:81",
       "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 12.75,
+      "elapsed_s": 11.906,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -316,7 +316,7 @@
       "kind": "cmp:49",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 6.86,
+      "elapsed_s": 5.672,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_e2e_cli_subcommands_direct_mode"
     },
@@ -328,7 +328,7 @@
       "kind": "cmp:4",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 2.563,
+      "elapsed_s": 2.047,
       "reason": "assertion_failed",
       "failing_test": "tests.integration.test_reconcile_t6::test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored"
     },
@@ -340,7 +340,7 @@
       "kind": "cmp:2",
       "description": "is not -> is",
       "status": "killed",
-      "elapsed_s": 2.547,
+      "elapsed_s": 3.079,
       "reason": "assertion_failed",
       "failing_test": "tests.integration.test_reconcile_t6::test_t6_active_approval_revocation_reconcile_and_ack_gate"
     },
@@ -352,7 +352,7 @@
       "kind": "cmp:3",
       "description": "is -> is not",
       "status": "killed",
-      "elapsed_s": 2.453,
+      "elapsed_s": 2.672,
       "reason": "assertion_failed",
       "failing_test": "tests.integration.test_reconcile_t6::test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored"
     },
@@ -364,7 +364,7 @@
       "kind": "boolop:1",
       "description": "and -> or",
       "status": "killed",
-      "elapsed_s": 1.968,
+      "elapsed_s": 2.437,
       "reason": "assertion_failed",
       "failing_test": "tests.integration.test_reconcile_t6::test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored"
     },
@@ -376,7 +376,7 @@
       "kind": "cmp:0",
       "description": "is not -> is",
       "status": "killed",
-      "elapsed_s": 6.14,
+      "elapsed_s": 6.922,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_empty_timings_ms_validation"
     },
@@ -388,7 +388,7 @@
       "kind": "cmp:10",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 5.906,
+      "elapsed_s": 6.672,
       "reason": "assertion_failed",
       "failing_test": "tests.stress.test_rt2_concurrency_crash::test_rt2_02_outbox_flush_recovers_torn_unflushed_tail_and_fails_closed_on_flushed_damage"
     },
@@ -400,7 +400,7 @@
       "kind": "cmp:19",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 5.781,
+      "elapsed_s": 6.5,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_outbox_append_flush_lf_only_and_idempotent"
     },
@@ -412,7 +412,7 @@
       "kind": "cmp:28",
       "description": "!= -> ==",
       "status": "killed",
-      "elapsed_s": 5.922,
+      "elapsed_s": 6.515,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_outbox_append_flush_lf_only_and_idempotent"
     },
@@ -424,7 +424,7 @@
       "kind": "cmp:36",
       "description": "== -> !=",
       "status": "killed",
-      "elapsed_s": 5.828,
+      "elapsed_s": 6.422,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_outbox_t7_crash_after_fsync_before_flushed_at_update_no_dup"
     },
@@ -436,7 +436,7 @@
       "kind": "guard:c5_underscore_prefix",
       "description": "guard: disable leading-'_' field rejection (not name.startswith('_') -> True)",
       "status": "killed",
-      "elapsed_s": 1.484,
+      "elapsed_s": 1.797,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_gates_es_sigma::test_rt3_crit1_underscore_field_smuggling_blocked_in_c5_g2_and_g5"
     },
@@ -448,7 +448,7 @@
       "kind": "guard:c6_g5_underscore_smuggle",
       "description": "guard: disable G5 leading-'_' field smuggling check (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.234,
+      "elapsed_s": 2.891,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_gates_es_sigma::test_rt3_crit1_underscore_field_smuggling_blocked_in_c5_g2_and_g5"
     },
@@ -460,7 +460,7 @@
       "kind": "guard:rsigma_unsupported_modifier",
       "description": "guard: disable pre-eval unsupported Sigma modifier check (if unknown -> False)",
       "status": "killed",
-      "elapsed_s": 0.985,
+      "elapsed_s": 1.297,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_rsigma_runner::test_rsigma_unsupported_modifier_fails_closed_even_under_short_circuit"
     },
@@ -472,7 +472,7 @@
       "kind": "guard:outbox_non_lf_tail",
       "description": "guard: bypass non-LF tail validation & cleanup (if last_byte == b'\\n' -> True)",
       "status": "killed",
-      "elapsed_s": 2.109,
+      "elapsed_s": 3.109,
       "reason": "assertion_failed",
       "failing_test": "tests.stress.test_rt2_concurrency_crash::test_rt2_02_outbox_flush_recovers_torn_unflushed_tail_and_fails_closed_on_flushed_damage"
     },
@@ -484,7 +484,7 @@
       "kind": "guard:c9_tx2_revocation",
       "description": "guard: disable C9 TX-2 post-ES revocation check (if is_approval_revoked -> False)",
       "status": "killed",
-      "elapsed_s": 2.328,
+      "elapsed_s": 3.265,
       "reason": "assertion_failed",
       "failing_test": "tests.stress.test_rt2_concurrency_crash::test_rt2_01b_activate_tx2_revocation_aborts_into_t12b_reinstall"
     },
@@ -496,7 +496,7 @@
       "kind": "guard:evidence_dup_zip_member",
       "description": "guard: disable duplicate zip member check in verify_evidence_zip (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.187,
+      "elapsed_s": 2.75,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_tools_and_iac::test_verify_archive_manifest_blocks_zip_slip_duplicates_symlinks_and_corrupt_files"
     },
@@ -508,7 +508,7 @@
       "kind": "guard:evidence_redact_llm_rationale",
       "description": "guard: disable LLM explanation redaction in exported evidence zip (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.469,
+      "elapsed_s": 3.313,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt1_security_fuzz::test_rt1_08_evidence_zip_redacts_heldout_raw_logs_and_llm_rationale"
     },
@@ -520,7 +520,7 @@
       "kind": "guard:evaluator_adr033_n_clusters",
       "description": "guard: disable ADR-033 n_clusters < 2 -> Inconclusive guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.313,
+      "elapsed_s": 1.484,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_pipeline_eval::test_crit2_symmetric_verdict_adr033_all_branches"
     },
@@ -532,7 +532,7 @@
       "kind": "guard:es_docker_non_2xx_fail_closed",
       "description": "guard: disable DockerESAdapter non-2xx HTTP fail-closed check (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.953,
+      "elapsed_s": 2.516,
       "reason": "assertion_failed",
       "failing_test": "tests.stress.test_rt4_live_e2e_torture::test_rt4_04_docker_es_adapter_non_2xx_flag_injection_curl_flags_and_rbac"
     },
@@ -544,7 +544,7 @@
       "kind": "guard:es_docker_tls_ca_cert_guard",
       "description": "guard: bypass fail-closed TLS CA certificate requirement (elif allow_insecure_tls -> True)",
       "status": "killed",
-      "elapsed_s": 1.078,
+      "elapsed_s": 1.235,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_docker_es_adapter_tls_fails_closed_without_ca_cert"
     },
@@ -556,7 +556,7 @@
       "kind": "guard:worker_refuse_run_guard",
       "description": "guard: disable worker refuse_run execution lock check (if alarm_state.refuse_run -> False)",
       "status": "killed",
-      "elapsed_s": 1.516,
+      "elapsed_s": 1.891,
       "reason": "assertion_failed",
       "failing_test": "tests.integration.test_reconcile_t6::test_t6_oob_write_raises_refuse_run_blocks_worker_and_ack_until_restored"
     },
@@ -568,7 +568,7 @@
       "kind": "guard:worker_memory_ceiling_guard",
       "description": "guard: disable worker async memory ceiling latch (if used > ceiling -> False)",
       "status": "killed",
-      "elapsed_s": 3.015,
+      "elapsed_s": 3.703,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_worker_async_memory_watchdog_breach_mid_call_and_zero_thread_leak"
     },
@@ -580,7 +580,7 @@
       "kind": "guard:b1_deadline_budget_guard",
       "description": "guard: disable B1 v1 search deadline abstention guard (if deadline_monotonic -> False)",
       "status": "killed",
-      "elapsed_s": 1.328,
+      "elapsed_s": 2.078,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_b1_evaluator::test_b1_v1_abstains_on_needs_script_budget_and_deadline"
     },
@@ -592,7 +592,7 @@
       "kind": "guard:c1_fill_rate_drop_threshold",
       "description": "guard: disable C1 batch fill-rate >= 5 pp drift threshold (if drop >= min_drop -> False)",
       "status": "killed",
-      "elapsed_s": 1.203,
+      "elapsed_s": 2.109,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_c1_fill_rate_drop_rule_20_events_5pp_threshold"
     },
@@ -604,7 +604,7 @@
       "kind": "guard:c2_heldout_quarantine_guard",
       "description": "guard: disable C2 held-out-first quarantine stratification branch (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.047,
+      "elapsed_s": 1.922,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_c2_reserves_heldout_first_with_device_stratification"
     },
@@ -616,7 +616,7 @@
       "kind": "guard:c3_ignore_failure_trace_guard",
       "description": "guard: disable C3 ignore_failure downstream tracing continuation (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.203,
+      "elapsed_s": 2.125,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_pipeline_eval::test_high9_c3_continues_past_ignore_failure_to_localize_downstream_culprits"
     },
@@ -628,7 +628,7 @@
       "kind": "guard:c4_xml_delimiter_escape_guard",
       "description": "guard: bypass C4 XML/Bidi delimiter escaping (raw.translate(...) -> raw)",
       "status": "killed",
-      "elapsed_s": 1.125,
+      "elapsed_s": 1.969,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_c4_escape_data_json_and_render_user_prompt"
     },
@@ -640,7 +640,7 @@
       "kind": "guard:c4_retry_feedback_closed_tokens_guard",
       "description": "guard: disable C4 retry feedback closed reason-code filter (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.156,
+      "elapsed_s": 2.094,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c4_c5::test_h4_gate_feedback_tokens_consistent_in_c4_adapter_and_repair_case"
     },
@@ -652,7 +652,7 @@
       "kind": "guard:startup_cas_refuse_run_guard",
       "description": "guard: disable startup CAS integrity failure refuse_run alarm guard (if not cas_res.ok -> False)",
       "status": "killed",
-      "elapsed_s": 2.687,
+      "elapsed_s": 3.015,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_errors"
     },
@@ -664,7 +664,7 @@
       "kind": "guard:api_bearer_compare_digest_guard",
       "description": "guard: disable constant-time Bearer token comparison (if not hmac.compare_digest -> False)",
       "status": "killed",
-      "elapsed_s": 1.844,
+      "elapsed_s": 2.672,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_evidence_integrity::test_request_header_policy_without_transport"
     },
@@ -676,7 +676,7 @@
       "kind": "guard:api_loopback_host_header_guard",
       "description": "guard: bypass loopback Host header DNS-rebinding check (if -> True)",
       "status": "killed",
-      "elapsed_s": 1.844,
+      "elapsed_s": 2.391,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_evidence_integrity::test_request_header_policy_without_transport"
     },
@@ -688,7 +688,7 @@
       "kind": "guard:errors_conflict_409_mapping",
       "description": "guard: disable HTTP 409 conflict status mapping for closed ReasonCodes (if -> False)",
       "status": "killed",
-      "elapsed_s": 0.859,
+      "elapsed_s": 1.5,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_errors_taxonomy_and_http_mappings"
     },
@@ -700,7 +700,7 @@
       "kind": "guard:errors_unavailable_503_mapping",
       "description": "guard: disable HTTP 503 unavailable status mapping for closed ReasonCodes (if -> False)",
       "status": "killed",
-      "elapsed_s": 0.844,
+      "elapsed_s": 1.546,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_errors_taxonomy_and_http_mappings"
     },
@@ -712,7 +712,7 @@
       "kind": "guard:config_loopback_url_guard",
       "description": "guard: disable ADR-018 non-loopback URL rejection (if -> False)",
       "status": "killed",
-      "elapsed_s": 0.984,
+      "elapsed_s": 1.5,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_config_from_env_and_loopback_guards"
     },
@@ -724,7 +724,7 @@
       "kind": "guard:config_loopback_bind_host_guard",
       "description": "guard: disable ADR-018/ADR-030 non-loopback bind_host rejection (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.047,
+      "elapsed_s": 1.359,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_config_from_env_and_loopback_guards"
     },
@@ -736,7 +736,7 @@
       "kind": "guard:platform_io_secret_0600_guard",
       "description": "guard: disable POSIX 0600 secret permission enforcement (if mode & 0o077 -> False)",
       "status": "killed",
-      "elapsed_s": 1.047,
+      "elapsed_s": 1.329,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_check_secret_file_permissions_windows_and_posix_monkeypatch"
     },
@@ -748,7 +748,7 @@
       "kind": "guard:platform_io_unc_path_guard",
       "description": "guard: disable UNC path rejection in resolve_contained_dir (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.141,
+      "elapsed_s": 1.234,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_durable_fsync_and_posix_relpath"
     },
@@ -760,7 +760,7 @@
       "kind": "guard:grok_mapping_scalar_conflict_guard",
       "description": "guard: disable object-on-scalar mapping conflict detection (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.25,
+      "elapsed_s": 1.313,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_grok_mapping_canonical_macros_validators_and_helpers"
     },
@@ -772,7 +772,7 @@
       "kind": "guard:grok_mapping_es_port_range_guard",
       "description": "guard: disable ES mapping TCP/UDP port [0, 65535] bounds check (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.266,
+      "elapsed_s": 1.672,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_grok_mapping_canonical_macros_validators_and_helpers"
     },
@@ -784,7 +784,7 @@
       "kind": "guard:schemas_json_depth_guard",
       "description": "guard: disable Layer-0 iterative JSON nesting depth ceiling (if depth > max_depth -> False)",
       "status": "killed",
-      "elapsed_s": 0.938,
+      "elapsed_s": 1.156,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_check_json_depth_guard_and_config_compose_fields"
     },
@@ -796,7 +796,7 @@
       "kind": "guard:schemas_strict_pattern_ecma_end_guard",
       "description": "guard: disable ECMA-262 strict end-of-string pattern anchor check (if -> False)",
       "status": "killed",
-      "elapsed_s": 2.016,
+      "elapsed_s": 3.016,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt1_security_fuzz::test_rt1_15_schema_registry_rejects_trailing_newline_on_anchored_patterns"
     },
@@ -808,7 +808,7 @@
       "kind": "guard:cas_get_bytes_integrity_guard",
       "description": "guard: disable SHA-256 read integrity check in CASStore.get_bytes (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.078,
+      "elapsed_s": 1.39,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_cas_detects_corruption_on_get_put_and_verify_all"
     },
@@ -820,7 +820,7 @@
       "kind": "guard:cas_verify_all_tombstone_missing_guard",
       "description": "guard: bypass missing-untombstoned CAS blob failure (if digest in tombstones -> True)",
       "status": "killed",
-      "elapsed_s": 0.969,
+      "elapsed_s": 1.328,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_storage_spine::test_cas_verify_all_honors_tombstones_and_rejects_missing_untombstoned"
     },
@@ -832,7 +832,7 @@
       "kind": "guard:es_access_c9_role_guard",
       "description": "guard: disable ADR-020 sole C9 write role RBAC check (if role != ROLE_C9 -> False)",
       "status": "killed",
-      "elapsed_s": 0.954,
+      "elapsed_s": 1.515,
       "reason": "assertion_failed",
       "failing_test": "tests.integration.test_es_access::test_write_pipeline_c9_only_enforces_role_and_canonical_roundtrip"
     },
@@ -844,7 +844,7 @@
       "kind": "guard:es_access_template_hash_mapping_guard",
       "description": "guard: bypass destination index mapping hashing in get_index_template_hash (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.047,
+      "elapsed_s": 1.907,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_docker_es_adapter_cli_wrapping_and_rbac"
     },
@@ -856,7 +856,7 @@
       "kind": "guard:es_mock_put_pipeline_rbac_guard",
       "description": "guard: disable MockESAdapter put_pipeline C9 RBAC guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.218,
+      "elapsed_s": 2.094,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_mock_es_rbac_timestamps_and_chaos_controls"
     },
@@ -868,7 +868,7 @@
       "kind": "guard:es_mock_banned_processor_guard",
       "description": "guard: disable MockESAdapter banned/unknown processor rejection (if handler is None -> False)",
       "status": "killed",
-      "elapsed_s": 1.875,
+      "elapsed_s": 3.156,
       "reason": "assertion_failed",
       "failing_test": "tests.e2e.test_e2e_asa_lifecycle::test_cli_scan_reports_drift_with_an_unknown_optional_processor"
     },
@@ -880,7 +880,7 @@
       "kind": "guard:llm_mock_custom_reply_oversize_guard",
       "description": "guard: disable MockLLMAdapter reply max_read_bytes cap (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.375,
+      "elapsed_s": 2.11,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_mock_llm_custom_replies_and_empty_case_abstain"
     },
@@ -892,7 +892,7 @@
       "kind": "guard:llm_mock_c4_timeout_guard",
       "description": "guard: disable MockLLMAdapter c4_timeout classification branch (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.813,
+      "elapsed_s": 2.625,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_adapters::test_mock_llm_tokenize_timeouts_and_all_10_c5_scenarios"
     },
@@ -904,7 +904,7 @@
       "kind": "guard:llm_http_inner_content_oversize_guard",
       "description": "guard: disable HttpLLMAdapter 64 KiB inner completion content cap (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.109,
+      "elapsed_s": 2.015,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_evidence_integrity::test_llm_byte_limit_at_boundary_without_transport[True]"
     },
@@ -916,7 +916,7 @@
       "kind": "guard:llm_http_non_json_oversize_guard",
       "description": "guard: disable HttpLLMAdapter non-JSON reply 64 KiB cap (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.125,
+      "elapsed_s": 1.828,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_evidence_integrity::test_llm_byte_limit_at_boundary_without_transport[False]"
     },
@@ -928,7 +928,7 @@
       "kind": "guard:repair_case_strip_metadata_guard",
       "description": "guard: disable read-only metadata stripping (if/on_failure/ignore_failure) in RepairCase (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.203,
+      "elapsed_s": 2.375,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_repair_case_strips_metadata_isolates_heldout_and_checks_budget_precharge"
     },
@@ -940,7 +940,7 @@
       "kind": "guard:repair_case_precharge_token_budget_guard",
       "description": "guard: disable pre-charge CASE_TOO_LONG token budget gate (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.218,
+      "elapsed_s": 2.203,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_repair_case_strips_metadata_isolates_heldout_and_checks_budget_precharge"
     },
@@ -952,7 +952,7 @@
       "kind": "guard:backup_simulate_failure_alarm_guard",
       "description": "guard: disable backup failure alarm emission branch (if simulate_failure -> False)",
       "status": "killed",
-      "elapsed_s": 1.797,
+      "elapsed_s": 2.437,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_backup_snapshot_failure_alarm_and_recovery"
     },
@@ -964,7 +964,7 @@
       "kind": "guard:backup_cleanup_staging_dir_guard",
       "description": "guard: bypass aborted .tmp_snapshot staging directory cleanup (if not exists -> True)",
       "status": "killed",
-      "elapsed_s": 2.062,
+      "elapsed_s": 3.235,
       "reason": "assertion_failed",
       "failing_test": "tests.stress.test_rt2_concurrency_crash::test_rt2_09_atomic_backup_rollback_on_failure_and_timestamp_collision"
     },
@@ -976,7 +976,7 @@
       "kind": "guard:control_plane_sigma_ctrl_char_guard",
       "description": "guard: disable NUL/control-char rejection in sigma_rules_path (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.328,
+      "elapsed_s": 2.015,
       "reason": "wrong_exception_type",
       "failing_test": "tests.unit.test_control_plane_edges::test_resolve_sigma_rules_path_edge_cases"
     },
@@ -988,7 +988,7 @@
       "kind": "guard:control_plane_manual_patch_oversize_guard",
       "description": "guard: disable 64 KiB manual_patch_json ceiling in encode_manual_patch_bytes (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.484,
+      "elapsed_s": 2.172,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_control_plane_edges::test_encode_manual_patch_and_submit_oversize_and_ack_map"
     },
@@ -1000,7 +1000,7 @@
       "kind": "guard:api_models_create_job_manual_size_guard",
       "description": "guard: disable 64 KiB manual_patch_json ceiling on CreateJobRequest DTO (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.625,
+      "elapsed_s": 2.344,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_control_plane_edges::test_api_models_manual_patch_size_ceiling"
     },
@@ -1012,7 +1012,7 @@
       "kind": "guard:api_models_reattempt_manual_size_guard",
       "description": "guard: disable 64 KiB manual_patch_json ceiling on ReAttemptRequest DTO (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.625,
+      "elapsed_s": 2.344,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_control_plane_edges::test_api_models_manual_patch_size_ceiling"
     },
@@ -1024,7 +1024,7 @@
       "kind": "guard:cli_refusal_exit_code_guard",
       "description": "guard: disable CLI exit-code-2 mapping for policy/refuse_run ReasonCodes (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.297,
+      "elapsed_s": 1.765,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_evidence_integrity::test_cli_refusal_and_timeout_contract_without_transport"
     },
@@ -1036,7 +1036,7 @@
       "kind": "guard:cli_http_timeout_finite_guard",
       "description": "guard: disable CLI non-finite/non-positive HTTP timeout guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.438,
+      "elapsed_s": 1.781,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_evidence_integrity::test_cli_refusal_and_timeout_contract_without_transport"
     },
@@ -1048,7 +1048,7 @@
       "kind": "guard:b1_kv_char_class_dash_ordering_guard",
       "description": "guard: disable B1 kv char-class trailing-dash range prevention (if tok == '-' -> False)",
       "status": "killed",
-      "elapsed_s": 1.328,
+      "elapsed_s": 1.688,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_pipeline_eval::test_med4_b1_kv_char_class_dash_ordering_and_escaped_pipe"
     },
@@ -1060,7 +1060,7 @@
       "kind": "guard:b1_tier_b_zero_cas_gate_guard",
       "description": "guard: disable B1 Tier-B fast-fail filter before CAS persistence (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.422,
+      "elapsed_s": 1.797,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_gates_c6_c7::test_b1_rejected_tier_b_candidates_write_zero_cas_blobs"
     },
@@ -1072,7 +1072,7 @@
       "kind": "guard:c1_no_input_infra_guard",
       "description": "guard: disable C1 empty-batch fail-closed NO_INPUT incident guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.297,
+      "elapsed_s": 1.875,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_c1_scan_batch_no_input_and_db_fallback_sha"
     },
@@ -1084,7 +1084,7 @@
       "kind": "guard:c1_spurious_critical_field_guard",
       "description": "guard: disable C1 spurious unexpected critical-field drift detection (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.406,
+      "elapsed_s": 1.937,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_pipeline_eval::test_med1_c1_and_c3_flag_spurious_extra_critical_fields"
     },
@@ -1096,7 +1096,7 @@
       "kind": "guard:c2_empty_failing_no_input_guard",
       "description": "guard: disable C2 empty failing_events NO_INPUT refusal guard (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.157,
+      "elapsed_s": 1.516,
       "reason": "wrong_exception_type",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_c2_seeded_variant_fallback_for_small_cases"
     },
@@ -1108,7 +1108,7 @@
       "kind": "guard:c2_rewrite_exact_port_str_guard",
       "description": "guard: disable C2 exact-only port string rewrite preventing substring corruption (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.219,
+      "elapsed_s": 1.609,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_pipeline_eval::test_high10_c2_seeded_variants_preserve_iso_dates_and_non_port_substrings"
     },
@@ -1120,7 +1120,7 @@
       "kind": "guard:c3_spurious_critical_field_guard",
       "description": "guard: disable C3 localization of unexpected critical ECS fields (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.469,
+      "elapsed_s": 1.875,
       "reason": "assertion_failed",
       "failing_test": "tests.adversarial.test_rt3_pipeline_eval::test_med1_c1_and_c3_flag_spurious_extra_critical_fields"
     },
@@ -1132,7 +1132,7 @@
       "kind": "guard:c3_upstream_setter_fatal_error_guard",
       "description": "guard: disable C3 upstream-setter attribution on fatal processor errors (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.078,
+      "elapsed_s": 1.532,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c1_c3_repair_case::test_c3_localizer_detects_all_four_divergence_kinds"
     },
@@ -1144,7 +1144,7 @@
       "kind": "guard:evaluator_adr033_min_cases_guard",
       "description": "guard: disable ADR-033 n < require_min_cases -> Inconclusive power gate (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.313,
+      "elapsed_s": 1.625,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_b1_evaluator::test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict"
     },
@@ -1156,7 +1156,7 @@
       "kind": "guard:evaluator_mcnemar_discordant_c4_guard",
       "description": "guard: disable McNemar exact discordant C4-only win tally (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.188,
+      "elapsed_s": 1.547,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_b1_evaluator::test_statistical_helpers_bootstrap_wilson_mde_and_symmetric_verdict"
     },
@@ -1168,7 +1168,7 @@
       "kind": "guard:rsigma_bool_int_strict_separation_guard",
       "description": "guard: disable strict JSON bool vs int separation in Sigma matcher (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.015,
+      "elapsed_s": 1.172,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_rsigma_runner::test_sigma_modifiers_and_recursive_condition_parser"
     },
@@ -1180,7 +1180,7 @@
       "kind": "guard:rsigma_live_nonzero_fail_closed_guard",
       "description": "guard: disable fail-closed non-zero exit check in live rsigma runner (if -> False)",
       "status": "killed",
-      "elapsed_s": 0.937,
+      "elapsed_s": 1.093,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_rsigma_runner::test_rsigma_engine_error_on_bad_condition_and_live_failure"
     },
@@ -1192,7 +1192,7 @@
       "kind": "guard:startup_model_lock_schema_guard",
       "description": "guard: disable model.lock.json schema validation in startup lock verification (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.234,
+      "elapsed_s": 1.266,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_startup_check_hardened_locks_templates_active_locks_corrupt_cases_and_errors"
     },
@@ -1204,7 +1204,7 @@
       "kind": "guard:startup_orphan_activation_live_match_guard",
       "description": "guard: disable startup orphan activation live-digest confirmation branch (if -> False)",
       "status": "killed",
-      "elapsed_s": 1.297,
+      "elapsed_s": 1.594,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_c8_c9_ops::test_startup_check_recovers_inflight_activations_and_verify_zip_negatives"
     },
@@ -1216,7 +1216,7 @@
       "kind": "guard:platform_io_win64_rss_platform_guard",
       "description": "guard: disable non-win32 guard on Win64 GetProcessMemoryInfo RSS sampler (if -> False)",
       "status": "killed",
-      "elapsed_s": 0.953,
+      "elapsed_s": 0.875,
       "reason": "assertion_failed",
       "failing_test": "tests.unit.test_platform_io::test_sample_process_rss_bytes_live_positive_on_host"
     }
