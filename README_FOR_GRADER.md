@@ -1,6 +1,6 @@
 # Grader's guide
 
-The project repairs security-log parsers under human release control. Start with the nine-page [implementation report](docs/IMPLEMENTATION_REPORT.pdf) and the [5:04 recorded CLI walkthrough](artifacts/demo_walkthrough.mp4). The recording uses actual local command results, simulated adapters, edited timing and synthetic narration.
+The project repairs security-log parsers under human release control. For the final assessment, start with the submitted final report PDF, presentation and [root validation record](VALIDATION.md). The assessed implementation is release `v1.0.1` at `73d96dc8130cfea277641571b4b9bfdadcbbc939`. The earlier implementation report and 5:04 CLI recording below document the implementation milestone. The recording uses edited timing and synthetic narration.
 
 | Deliverable | Location | How to interpret it |
 |---|---|---|
@@ -8,7 +8,7 @@ The project repairs security-log parsers under human release control. Start with
 | Repository and setup | [README](README.md), `git log` | Use `git rev-parse HEAD` and `git status --short` to identify the exact checkout. |
 | Implementation report | [PDF](docs/IMPLEMENTATION_REPORT.pdf) and [Markdown](docs/IMPLEMENTATION_REPORT.md) | Design, results, deviations and limitations. |
 | Requirements and decisions | [Traceability matrix](docs/TRACEABILITY_MATRIX.md) | The frozen earlier deliverables are historical. Their corrections are recorded in report section 3. |
-| Test and evaluation evidence | [Evidence register](docs/TESTING_AND_EVALUATION_EVIDENCE.md), `artifacts/` | Distinguish fresh results from the archived 7B inference run at `a7ca2ba`. |
+| Test and evaluation evidence | [Validation record](VALIDATION.md), [December 6 Windows NFR measurement](docs/validation_evidence/nfr_stress_2026-12-06.json), [archived 7B results](artifacts/eval_summary_live_gpu.json) | The Windows measurement used simulated engines. Only the 7B inference component ran on real GPU hardware in the archived experiment at `a7ca2ba`. |
 | Demo | [Recording](artifacts/demo_walkthrough.mp4), [guide](docs/DEMO_SCRIPT.md) | The recorded run follows baseline, scan, repair, review, approval, activation and status. |
 | Deployment | `compose.yaml`, `infra/terraform/`, `scripts/startup_mac.sh` | Mock Compose and host-based live execution have different prerequisites. |
 | Contribution and viva | [Declaration](docs/AI_CONTRIBUTION_DECLARATION.md), [code walkthrough](docs/VIVA_CODE_WALKTHROUGH.md) | The student completes the personal verification and signature. |
@@ -30,18 +30,7 @@ See the [Mac portability revision](Mac_Verification/README.md) for the student-r
 
 ## Reproduce the checks
 
-After installing the pinned dependencies, run the following from the repository root.
-
-```console
-ruff check src/parser_repair tests/
-mypy src/parser_repair
-python tools/ast_check.py
-python tools/tasks.py test
-python tools/tasks.py check-arch
-python tools/tasks.py chaos
-python tools/tasks.py figures
-python tools/tasks.py verify
-```
+Follow section 6 of the [validation record](VALIDATION.md#6-how-to-reproduce) for the exact checkout, tool installation, test and evaluation commands. It sends new mutation, test, coverage and stress results to a unique temporary directory and verifies the original seal before and after the run. For a deliberate rebuild, use the separately described disposable checkout.
 
 The PDF can be regenerated from the Markdown with `python scripts/render_implementation_report.py`. The renderer uses fonts shipped with the pinned ReportLab package.
 
