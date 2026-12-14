@@ -1,0 +1,9 @@
+{
+  "inputs_sha256": "42e2dc71f023812b8e3e599c7ed7bd42e7333bc5127d57569b241c8dc1449027",
+  "inventory": {
+    "count": 7,
+    "sha256": "61e653d69d129d431a7e6022dcf692e34e36a39293e1d75bd6ca2d2c17b46f16"
+  },
+  "junit_sha256": "ff496310a8b44cae611f61169da8b80a1c5551d1d28152021b15380a4aea6194",
+  "schema": "live-test-run.v1"
+}

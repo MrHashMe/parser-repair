@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-nginx.access-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{IP:source.ip} - %{USERNAME:user.name} \\[%{HTTPDATE:nginx.access.time}\\] \"%{WORD:http.request.method} %{NOTSPACE:url.path} HTTP/%{NUMBER:http.version}\" %{INT:http.response.status_code} %{INT:http.response.body.bytes} \"%{DATA:http.request.referrer}\" \"%{DATA:user_agent.original}\"$",
+      "^%{IP:source.ip} - %{USERNAME:user.name} \\[%{HTTPDATE:nginx.access.time}\\] %{INT:http.response.status_code} %{INT:http.response.body.bytes} \"%{WORD:http.request.method} %{NOTSPACE:url.path} HTTP/%{NUMBER:http.version}\" \"%{DATA:http.request.referrer}\" \"%{DATA:user_agent.original}\"$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The status and size now come before the request line."
+}

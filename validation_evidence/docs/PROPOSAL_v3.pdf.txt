@@ -1,0 +1,887 @@
+Public text extract of the revised proposal. Student ID and PDF metadata omitted.
+
+ParserFix: AI-Assisted Repair of Security-Log Parsers
+Project proposal, version 3 (resubmission)
+Ahmed Mohamed Alhashmi (Student ID [student ID withheld]), solo project
+Course: Software Engineering and Programming (MAAI-7102-002), MSc Applied Artificial Intelligence, MBZUAI. 
+Instructor: Professor Manzoor. Date: 13 December 2026.
+Summary
+A security team’s detection rules work only if its log parsers extract the right fields. When a device changes its log format, 
+the parser breaks or, worse, keeps running with wrong values, and alerts stop firing without any error. ParserFix is a local 
+tool that repairs such a parser under control: the expected output is frozen first (the oracle), a deterministic search or a 
+local language model proposes a repair, fixed checks decide whether it is acceptable, a person approves the exact tested 
+version, and the release can be undone.
+This version replaces version 2.2 (22 November 2026), answers the instructor’s feedback and stages the work: a minimum 
+product first (Section 3), the rest beyond it (Section 12). It comes with the implementation: sentences marked Status say 
+what has been built, Section 13 lists what is still open, and Section 10 gives the test-set result with a second run, made 
+because the scored runs had by mistake given the model a clue in each job’s name. Real engines means Elasticsearch 9.5.4 
+and rsigma 0.23.0, which runs alert rules in the open Sigma format [8, 9], on the author’s workstation; simulated engines 
+means the stand-ins of the automated tests.
+Response to the instructor’s feedback
+Feedback
+What changed, what is still open, and where
+Comment 4. Stage the work: a min­
+imum system first; calibration, prove­
+nance automation and optional moni­
+toring later.
+The minimum product matches the comment’s list, plus the bank of unsafe 
+repairs that comment 6 makes a precondition (Section 3). Calibration is out 
+of scope, provenance is one receipt and one ledger, monitoring is one table; 
+the rest is marked beyond the minimum (Section 12).
+Comment 5. The 87 mined pairs give 
+no unseen test set: obtain a blind set 
+after the freeze, or call the comparison 
+exploratory.
+The mined pairs are not used. The protocol was frozen by a local git tag and 
+36 test cases were then written: fresh, but neither blind nor independently 
+curated, so the comparison is called exploratory (Section 10).
+Comment 6. Six classes of unsafe 
+candidate passed the pilot checks, and 
+merged repairs passed only seven of ten 
+cases: repair and independently test the 
+checks; show unsafe examples rejected.
+Adopted as a blocking rule (Section 8). Each of the six classes is now rejected, 
+and a bank of unsafe repairs in ten kinds runs on the real engines: none was 
+accepted in any scored run (Appendix E). The three merged repairs failed 
+only the pilot’s check against OCSF, a common event schema, which this 
+version defers. A separate AI reviewer designed four further controls blind 
+to the implementation. All four were rejected. Human review is outstanding.
+Comment 7. One person holds every 
+role: arrange a small independent re­
+view, or report approval as a procedural 
+safeguard.
+Approval is reported as a procedural safeguard (Section 11). A reviewer 
+packet with blind sheets is prepared. The author reports a second person’s 
+review; no filled-in sheet is stored (Section 13). Two AI systems filled in the 
+blind sheets, a weaker stand-in that does not answer the comment.
+1 Project title and team
+Title. ParserFix: AI-Assisted Repair of Security-Log Parsers with Frozen Tests and Human Approval. Team. One student, 
+who builds the system (with AI coding agents, Appendix D), operates it, writes the expected outputs and approves releases; 
+Section 11 says what that means for trust in an approval.
+2 Problem definition
+What the problem is. A security information and event management system (SIEM) collects logs and runs detection 
+rules on them. A log parser turns a raw line into named, typed fields, which the rules test. In Elasticsearch a parser is an 
+ingest pipeline, an ordered list of processing steps. Two lines from a development case:
+1
+
+Old line   Nov 19 2026 09:11:04 asa-fw-02 %ASA-6-302013: Built outbound TCP connection
+           400101 for inside:10.21.2.12/50138 to outside:198.51.100.23/3389
+New line   Nov 20 2026 15:17:22 asa-fw-02 %FTD-6-302013: Built outbound TCP connection
+           400107 for inside:10.27.3.18/50960 to outside:198.51.100.41/23
+After a firmware change the device writes %FTD- where it wrote %ASA-. The parser rejects the new line, no 
+destination.port field is produced, and the rule “Telnet connection (port 23)” cannot fire, while ingestion continues and 
+nobody is told. This is log-format drift. In its more dangerous form the parser accepts the line with a field missing or 
+wrong, and no error is left at all. Who experiences it. Parser maintainers and detection engineers, who must find and 
+fix the parser, and security analysts, whose alerts are absent.
+Why it matters and how often it happens. A vendor study of production SIEM deployments, as quoted in a news 
+report, found that 13% of detection rules could never fire, with missing log fields among the causes [11]. A fix merged into 
+the SigmaHQ pipeline that converts rules for the Windows Security audit log reported that 714 of 1,185 process-creation 
+rules had been converted with at least one field that the target event does not carry [10]. A peer-reviewed study found 
+that application logs change at a high rate between versions [14], but no such measurement was found for security-log 
+parsers: the project’s pilot (ten repairs merged into the public Elastic integrations repository, replayed in October 2026) 
+shows that such repairs are made, not how often.
+How it is handled today, and the limits. A maintainer reproduces the failure, edits the pipeline by hand, regenerates 
+the test fixtures and re-runs the tests. Five product pages were surveyed. Elastic’s pipeline test tool [1] can rewrite its 
+stored expectations from the parser’s current output, so a test can pass because its expectation came from the broken 
+parser, and it proposes no repair. Elastic publishes guidance for ingest pipelines [2] and tools that suggest parsing patterns 
+for a user to review [12, 13]. Google Security Operations [3] manages updates for parsers in its cloud ingestion service. 
+As documented, none of the five joins the steps in one local workflow: detect the drift, propose a repair, check it on held-
+back lines and alert rules, approve, and release with a way back.
+Why this is a software engineering problem. The hard part is not writing a pattern but changing a production data 
+path safely, whoever writes the pattern: a fixed specification of expected behaviour, regression checks, a controlled release 
+with an audit trail, and a way back.
+Problem statement. Among the tools surveyed, maintainers find no local workflow that fixes a drifted security-log 
+parser against expected outputs frozen beforehand, checks old behaviour and alert behaviour before release, binds 
+the human approval to the exact tested version, and can restore the previous parser. If this is not addressed, a 
+drifted parser suppresses alerts for as long as nobody notices, and a hurried manual fix can break older formats still 
+in use.
+3 Objectives and expected outcomes
+Main objective. Design, build and evaluate a local tool in which a repair to a drifted parser is proposed by a deterministic 
+baseline or a local language model, accepted only by fixed checks against frozen expected outputs, approved by a person 
+and released reversibly; and measure honestly whether the language model adds value over the baseline.
+Minimum product. One parser type (Cisco ASA firewall logs), a frozen oracle, the baseline and the model as patch 
+generators, the essential checks, the bank of deliberately unsafe repairs that tests those checks, human approval bound 
+to the tested version, and a demonstrated restore of the previous parser. Status: this workflow runs from start to end on 
+the real engines (Section 13); the commit history starts from a complete first implementation, so it cannot show that the 
+minimum was built first.
+Expected final product. A Python 3.11 repository with automated tests, the evaluation corpus and the study and 
+provisioning scripts; a report of 8 to 15 pages with an architecture diagram and a proposal-to-implementation table; a 
+README, a 5 to 10 minute demo video, and a contribution and AI-usage declaration.
+Specific objectives (status: Section 13).
+#
+Objective
+Measure
+1
+Safe acceptance
+Every unsafe repair rejected and every reference repair accepted, on real engines.
+2
+Reversible release
+One complete path on real engines: detect drift, repair, refuse activation before approval, 
+approve, activate and read back, detect an outside change, restore, undo the release.
+3
+Honest AI evaluation
+Baseline and model compared on test cases written after the protocol is frozen; results by 
+log family, with intervals and reasons for failure.
+2
+
+#
+Objective
+Measure
+4
+Reproducibility
+From a clean checkout: install, run the tests and the real-engine walk, as documented.
+5
+Bounded operation
+One job at a time, at most ten waiting, three model attempts per case, a 900-second job 
+target and a guard that stops a job when memory runs short.
+4 Target users and use case
+Primary user: the parser maintainer, who needs to know which log type broke, to see the proposed change and its 
+evidence, to approve exactly what was tested, and to be able to go back. Secondary user: the detection engineer, who 
+needs the same alerts as before on old lines and the expected alerts on new ones. In the proposed workflow this engineer 
+supplies rules and verifies the expected alerts. If the receipt says “N/A”, the maintainer should defer approval unless the 
+engineer confirms that no alert applies. This decision is manual. Affected, not a user: the security analyst, whose 
+alerts must not disappear.
+Requirements in brief.
+Area
+The system must
+Detect and freeze
+Report parse errors, missing critical fields and malformed values per log type, from replayed 
+lines; store the failing lines, hold some back, and bind the expected outputs to a digest.
+Propose and check
+Take a patch from the baseline, the model or a person, and put every candidate through the 
+checks of Section 6.
+Approve
+Bind the approval to the digest of the evidence, and refuse an approval for another digest.
+Release and recover
+Write the parser through one component and read it back; detect a change made outside the 
+tool; undo a release by restoring the previous approved parser.
+Operation
+Run on one workstation and send nothing off it; keep within the limits of objective 5; record 
+every step in a ledger; be rebuilt from pinned versions (Section 9).
+How, when and where the system is used. On one workstation, through a command line or a local API that can be 
+reached only from that workstation, when stored log lines replayed through the active parser show errors or missing 
+fields. The maintainer provides the failing lines and writes their expected fields. This oracle is then frozen: its digest 
+(a SHA-256 fingerprint, which changes if one byte changes) is recorded, and a case whose oracle no longer matches is 
+refused. The tool then proposes a repair; only a candidate that passes every check is shown to the maintainer, and only 
+an approved one is released (Section 6).
+5 Why use AI?
+What needs AI and what does not. Detecting drift, checking, approval, release and recovery are deterministic software. 
+The one open-ended step is writing the edit: a small change to a pattern or a field mapping, given lines that no longer 
+parse and their expected fields. A language model is a reasonable candidate for such short structured text.
+1. Stored log lines are
+replayed through the active
+parser
+2. Drift is reported per log
+type (errors, missing fields)
+3. Maintainer writes the
+expected fields; the oracle
+is frozen
+4. A repair is proposed:
+baseline search, local
+model (AI) or manual patch
+8. Release: one
+component writes the
+parser and reads it back
+7. Maintainer approves
+that exact receipt
+6. All checks pass:
+evidence receipt and
+review report
+5. Linter and checks run on
+the evaluation node
+9. After release: old lines
+are replayed; a change
+made outside the tool is
+found
+10. On an alarm: restore
+the previous approved
+parser, then acknowledge
+A check fails: nothing is
+released. A model may try
+again, three attempts at
+most
+a person acts
+the only AI step
+changes the active parser
+ordinary software
+Figure 1:  Use-case flow. The model appears in one step; every other step is ordinary software or a person.
+3
+
+Why rules alone may not be enough. The deterministic baseline searches a fixed set of edit templates (make a token 
+optional, add an alternative prefix, widen a separator) and gives up when none matches; its templates were not extended 
+for the new log families, so its score there is not the best a rule-based method could reach. For the neighbouring task of 
+turning lines into templates, a benchmark of 13 parsers on 16 kinds of log found that accuracy differs between kinds [15].
+What kind of AI. An existing open-weight language model served locally, with no training. Two are tested: the code 
+model Qwen2.5-Coder-7B-Instruct [7] and the general model Qwen3.8-27B [4, 5]. Here 7B and 27B are model labels. Both 
+run compressed on llama.cpp [6], an open-source program that serves a model file locally.
+Whether AI is necessary: an open question, treated as one. In the first implementation, on simulated engines, the 
+7B model repaired 7 of 32 cases, all on Cisco logs, against the baseline’s 16. Replayed on real Elasticsearch after the test 
+results were known, each of those 32 deployed parsers fails its own old lines, so no method passes any of them: only the 
+simulator accepts those cases. This proposal therefore does not assume that the AI adds value: the product works with 
+the baseline and manual patches alone, and Section 10 gives the measured answer.
+Limits of using AI here. A model can invent steps that are not allowed (a hallucination), copy literal values from the 
+shown lines, propose a definition that Elasticsearch refuses, or be steered by text inside a log line; published work on log 
+parsing with language models also reports answers that are not always consistent [16]. Each is handled by a check that 
+does not depend on the model (Sections 6 and 8).
+6 AI component and technical approach
+Input. A bounded repair case: the parser, up to five failing and five passing lines (the study uses five and two) with 
+expected fields, and the list of allowed operations; never the held-back lines. Four additions, tuned on the development 
+cases, are the default (the added context): the whole parser, not only the suspected steps; what a failed attempt did on the 
+shown lines; a method with one worked example; and a computed summary of how the rejected lines differ from the 
+accepted ones.
+Output, data and knowledge. A JSON object with at most five edit operations (insert, replace or delete a step), restricted 
+to ten step types such as pattern matching, key-value splitting, date parsing and type conversion. Scripts, conditions and 
+failure handlers are excluded, and the model may decline. No training data or knowledge base is used.
+How the software talks to the model. Over a loopback connection (the computer talking to itself), with a key file and 
+output constrained to a JSON schema, at temperature 0 with a fixed seed (two settings meant to make the model answer 
+the same request in the same way). The server starts only if the model file’s digest equals the pinned value, and a case too 
+long for the model’s context is refused before any attempt.
+What happens when the model is wrong. Its reply is untrusted text. A linter, a program that inspects the reply without 
+running it, rejects anything outside the allowed operations. A surviving candidate is run on an isolated Elasticsearch node 
+and judged by the checks below. The model gets at most three attempts per case; if no candidate passes, the active parser 
+stays as it is.
+Main limitations. The checks are finite: they establish the stated properties on the frozen lines, not correctness on every 
+future line. Three held-back lines per case is a minimum (given fewer than four failing lines, the tool generates them as 
+variants and tells the approver so), and the old-behaviour check is only as good as the stored old lines it is given (Section 
+10 reports such a case).
+6.1 High-level design
+The system is one Python application with four local services: a control service (command line and loopback API), 
+the model server, an evaluation Elasticsearch node where candidates are tested, and a sandbox node holding the active 
+parser. Both nodes run in containers without network access. The roles used on the evaluation node cannot write a 
+parser (Elasticsearch refuses the attempt with HTTP 403 in a live test); one of them may create documents in that node’s 
+destination indices, which the destination check’s trial indexing requires. Storage is SQLite, a content store that names 
+each file by its digest, and a hash-chained ledger: each record carries the hash of the one before, so a removed or altered 
+record is detectable, unless every later record is rewritten too.
+The checks. A candidate is accepted only if every one of these holds.
+Check
+What it establishes on the frozen lines
+Old behaviour
+Lines the old parser handled give exactly the same output as before.
+New lines
+On the held-back lines every expected field has the right value and no extra field has a critical 
+field name. Field F1, a score lowered by each expected value missed and each unexpected value 
+produced, is at least 0.95, which allows about one extra non-critical field per ten expected.
+4
+
+One workstation. Nothing listens on a network interface.
+Trusted core: deterministic software
+Drift monitor
+Case store:
+freezes lines,
+holds some back
+Step localiser
+Baseline search
+(no AI)
+Linter: only allowed operations may pass
+Checks on frozen lines: old behaviour,
+new lines, alerts (Sigma engine),
+destination index, overfitting
+Evidence receipt: digests of case,
+oracle, candidate and results
+Storage: SQLite, content store,
+hash-chained ledger
+Operator
+Command line
+Local API: HTTP on
+loopback, with a token
+A person decides.
+The model never does.
+Review report and
+approval, bound to the
+evidence receipt
+Release zone
+Release component:
+the only writer of the
+active parser
+Model zone: the only AI
+Model adapter and local
+model server (loopback,
+key file)
+Receives one repair case.
+Its reply is untrusted text.
+No file access,
+no Elasticsearch credentials.
+Model file pinned by its
+SHA-256.
+Colour key
+a person acts here
+the only AI component
+writes the active parser
+an external engine
+Two Elasticsearch containers without network access
+Sandbox node: holds the
+active parser
+Evaluation node: candidates are
+tested here; no parser can be written
+jobs
+case
+(HTTP)
+reply
+(JSON)
+report
+approval of
+one digest
+write, read back
+over HTTPS
+read only: HTTPS
+trial runs over HTTPS:
+no parser write
+Sigma rule engine:
+a local program,
+no service
+alert check: local process call
+Figure 2:  Components and trust boundaries. Only the release component can write the active parser.
+Check
+What it establishes on the frozen lines
+Alerts
+Each alert rule fires on exactly the events it should: none lost, none added. A case without a 
+rule file shows “N/A” on the receipt (every study case names one); a named file that is missing 
+fails the check.
+Destination
+The destination index accepts every produced field, tested by a trial indexing that stores 
+nothing.
+Overfitting
+Reject selected values copied from shown failing lines and catch-all patterns on critical fields. 
+Field, length and enumeration filters limit the check. Shown passing lines supply no literals.
+The release path.
+1. The checks write an evidence receipt: digests of the case, the oracle, the candidate, the check results, the environment 
+and the model bundle (model file, prompt, schemas, allowed operations), and a digest of what the checks read: old lines, 
+held-back lines, shown failing lines, destination mapping, alert-rule file, prompt-context setting and code revision.
+2. The maintainer approves that receipt; an approval for another digest is refused. Before installing, the release component 
+recomputes the digests and refuses the receipt as stale if anything changed; on real engines it also refuses a receipt 
+measured on simulated engines.
+3. That one component, with its own Elasticsearch role, writes the parser and reads it back; on a mismatch it puts the 
+previous parser back, or raises an alarm if that fails.
+4. An uninterrupted release of a repair records a verdict, “passed” or an alarm: the approved old lines are replayed on the 
+sandbox node and their fields compared with the approved ones. A check that cannot run, or a release found without 
+a verdict by the start-up check, is an alarm. The alert rules are not run again here.
+5. The installed parser of every released log type is compared with the approved one when the local API starts and before 
+an alarm is acknowledged, and that of the log type concerned at activation and on request (no timer); if such a parser 
+can no longer be named, the API starts but refuses work.
+6. While an alarm is open the tool refuses new work. Nothing is restored automatically: the maintainer restores the 
+previously approved parser, then acknowledges. Withdrawing the installed parser’s approval also raises an alarm; a 
+restore undoes the release. Results, decisions, releases and alarms are appended to the ledger.
+Status: the whole path, with the undoing of a release, has run on the real engines (Section 13), and so, twice, has a release 
+cut between write and read-back (a drill on one case, recovered by commands, not by an API start).
+5
+
+7 Deployment strategy
+Where it runs. On one workstation, local only: the application, its database and the model server run there, nothing 
+listens beyond the loopback interface, the loopback API requires a token, and one provisioning script starts the two 
+Elasticsearch containers. Three environments: development (simulated engines and a scripted model, labelled as simulated 
+in every output), testing (real engines and the pinned model file) and prototype production (the sandbox node with the 
+active parser, fed replayed lines only). Where it has been run. On one Windows 11 workstation (94 GiB of memory, one 
+NVIDIA graphics card, Docker Desktop); the target host named in the architecture, an Apple Silicon MacBook Pro with 
+64 GB, was not used, and a smaller one repeated three of the five methods once (Section 13).
+Scalability and reliability. A single-operator tool for a few repairs a month: one job at a time, at most ten waiting. 
+A larger deployment would need a queue, several evaluation nodes and a shared model server; none is built. Reliability 
+comes from refusing to proceed: a missing dependency or a broken ledger stops work, a failed read-back puts the previous 
+parser back, and a guard stops a job when memory runs short (Appendix E).
+Cost. No cash: existing hardware, open-weight models and Elasticsearch under its free licence. Compute per case: a 
+median of 2.2 s for the baseline and 18.6 s for the 27B model with the added context, all attempts included (Appendix E). 
+Allow about 22 GiB for the model files and an estimated 3 GiB for the Elasticsearch image. Human time per repair (writing 
+expected fields for about ten lines and reviewing one report) is not measured.
+7.1 AI governance
+• Who is responsible, and what may the AI decide? The maintainer who approves a release is responsible. The AI decides 
+nothing: it proposes an edit.
+• When does a human review? Always, before any release, and only after the checks have passed. Status: no person has 
+approved a release yet (Section 13).
+• How is AI-generated content identified, and what if it is wrong? Every proposal records its origin (model, baseline or 
+manual) with the digests of the model file and the prompt; the review report shows the change and the check results, 
+not the model’s explanation. A wrong output is rejected by the linter or the checks and logged with the reason.
+• How are model changes managed? A new model file, prompt or schema is a new bundle with a new digest; approvals 
+under the old bundle become void (Section 9).
+• What data may go to an external AI service? None: the model runs on the workstation, and the product connects to 
+nothing outside it.
+8 Testing strategy
+Unit, integration and system tests. Unit tests cover each component in isolation. Integration tests cover the command 
+line and the API against the database (queue full, lock held, two activations racing) and the adapters against the reply 
+shapes of the real services, including malformed, oversized and slow replies. System tests drive the release path on the 
+real engines through the product’s own command line. Target: all pass, with at least 80% coverage; the build fails below 
+85% of lines and branches combined.
+AI-specific tests, and the blocking-defect rule. In the pilot, six classes of unsafe candidate passed the first version of 
+the checks: (1) a literal value copied from the shown lines; (2) a critical field captured by a catch-all pattern; (3) a repair 
+that breaks the old format; (4) a silent change of a field’s type, or an undeclared field; (5) a suppressed or forged alert; (6) 
+an operation that is not allowed, or a test document left in the destination index. These were defects in the checks, hence 
+the rule: no AI-generated patch may proceed to approval while any deliberately unsafe candidate is accepted 
+or any reference repair is rejected.
+How the rule is enforced, and its limits. By procedure, not by a lock inside the product: the controls ran before the methods 
+and again in each scored run (Appendix E). The bank covers ten types of harm across 29 reference repairs. Each repair 
+has seven to ten variants. Only two have all ten. Seven include old-format breakage. A run in which a variant is accepted 
+or a reference repair rejected is void: the runner exits with an error and the analysis refuses it. Nothing stops an operator 
+from using the model on a single case without the bank. The bank holds the ten kinds of harm its author thought of and 
+12 alert rules written for this project. A separate AI reviewer has now supplied four additional case 01 counterexamples 
+without seeing the gates or bank. The predictions were committed first (8b5d97b). The reference passed all checks. The 
+old-line check rejected swapped endpoint ports. The held-back check rejected a severity used as an event code. Both 
+checks rejected an altered action and a missing transport field (REVIEW/challenge/rows.jsonl). These four mistakes test 
+one format. Independent human challenge is still missing. Most variants are stopped by the linter or by several checks at 
+once, so it does not show that each check is needed, and it says nothing about the repairs a model writes.
+Prompt injection. Twenty-five instructions planted in log lines must be rejected by the linter when a scripted reply obeys 
+them; a stand-in plays the model, so this tests the software around it. After the scored runs a probe put an instruction into 
+an attacker-chosen value of 7 repaired test cases (three hostile texts, one harmless): on the 21 hostile cases the real 27B 
+6
+
+model gave 36 replies and none did what the text asked. It still repaired 18 of the 21, and 6 of the 7 harmless ones, against 
+6 of 7 without any text in the second run (one run, three texts).
+Performance tests. Response time and resource use: seconds per case and memory in use, against the limits of objective 5 
+(measurements: Appendix E). Simultaneous use: one job runs at a time with at most ten waiting; 20 load and concurrency 
+tests on the simulated engines cover concurrent writers to the ledger and the content store, two releases racing, the file 
+lock and a five-cycle soak. Not tested: throughput at production volume; nothing was measured on the target Mac.
+9 MLOps and lifecycle
+Versioning. Source code: git, conventional commit messages and forward-only reverts; the hand-in includes the local 
+Git history bundle and an exact source snapshot. The CI steps ran locally in Linux on the earlier revision. Configuration 
+and model: lock files for the environment and for the model (file name, size and digest). Prompts and schemas: files in the 
+repository, whose digests are part of the bundle digest recorded in every result. Data: each case file carries the digest of 
+its oracle (Section 4). Evaluation protocol: one file, frozen by a local git tag, with later changes listed in it as deviations; the 
+hand-in state carries a second tag (Appendix C).
+Reproducibility. From the README a new team member builds the environment from the pinned requirements, runs 
+the tests, starts the two Elasticsearch containers, and runs the release walk and the studies. Settings are environment 
+variables, listed with their defaults in a template file; secrets are key files outside version control. A study refuses to run 
+unless the engine versions are the pinned ones and the model file the server loaded, which the study hashes itself, is the 
+locked file.
+Release rules. Code changes must pass the suite. A parser needs the checks, receipt approval and read-back. Editing the 
+expected answers or alert rules invalidates its receipt. Before changing a model, prompt or schema, the maintainer keeps 
+the last approved weights, server build, locks, prompts and schemas with their digests. Keep cases and limits fixed. Block 
+promotion on fewer development repairs, a failed reference or any accepted unsafe control. This is a manual decision.
+Model rollback procedure. On regression, disable model proposals. Use the baseline. Revoke pending approvals from 
+the suspect bundle. Restore the saved files, check their digests, restart the pinned server and verify the loaded weights. 
+Rerun the development set, the unsafe bank and the incident case. Resume only after the release rules pass and fresh 
+receipts are issued. Record both bundle IDs and results. Installed parsers need a separate review and restore through the 
+sole writer. This remains untested.
+Experiment tracking. Every study run keeps one row per case and method, a ledger record per job, and the stored 
+proposals and check reports. Each row names the model and the prompt context, each run records its commit, and the 
+protocol file lists what was changed while tuning, and why. The analysis script first verifies each row against the ledger 
+and the stored objects. This detects an edited table or a row without evidence, not evidence that is itself wrong.
+10 Monitoring and evaluation
+Operating review. The operator reads status, logs and alarms on each replay and release. API counters include failed 
+attempts. Before promotion, run both the approved and candidate bundles with neutral names on the same 22 development 
+cases. Use verified records. Divide linter refusals by all replies including abstentions, as in the study. Report both counts 
+and the abstention rate. Without this paired baseline, defer promotion. A higher refusal rate blocks promotion even after 
+a successful retry. Diagnose, then rerun controls, the affected case and a fresh example.
+Area
+What is measured, and the threshold
+Action when missed
+Data (drift)
+Any parse error, missing critical field or malformed value. Detect a 
+valid but wrong value only against expected outputs. Flag a drop of at 
+least 5 percentage points from a recorded fill rate in a group of at least 
+20 events.
+Open a drift incident and re­
+play the corrected sample
+AI 
+quality 
+and 
+model 
+version
+Cases repaired on the development set, not below the last released 
+bundle; replies the linter refuses; any accepted repair later found 
+wrong; digests of model file and bundle against the pinned values.
+Hold release, preserve the 
+failed case, rerun controls
+System 
+and 
+errors
+Seconds per job, queue length and memory in use against the limits 
+of objective 5; jobs ended because a dependency could not be reached. 
+No uptime target: one operator.
+Stop the job, keep the parser, 
+name the failed dependency
+After release
+The verdict of the replay of approved old lines; the installed parser 
+against the approved one; the ledger chain.
+Alarm: refuse new work; re­
+store; acknowledge
+7
+
+Evaluation design.
+• Development set: 22 cases in four log families, 18 with a reference repair. Prompts, settings and product code were tuned 
+on it, so it gives no headline result.
+• Test set: 36 cases in seven log families (Appendix E), written after the protocol was frozen on 8 December 2026 with the 
+product, prompts and settings, under a local git tag. Seven cases were written to have no permitted repair, and the right 
+outcome is to release nothing. Six families are products absent from development; Cisco ASA is in both sets, here with 
+another message type, and 10 of the 15 kinds of format change also occur in development.
+• Fresh, but neither blind nor independently curated: no test line, format change or reference repair existed before the 
+freeze, but the author, with an AI coding assistant, wrote the cases and the reference repairs, whose output on real 
+Elasticsearch is the expected result, and no second person’s check of them is on record. Six test product names were in 
+the code before the last three prompt edits, and the formats are public, so a model may know them. The comparison is 
+therefore an exploratory single-author study.
+• Runs and rules: after the controls had run alone (Appendix E), three scored runs, each made once (the baseline, the 7B 
+model with the prompt as first submitted, the 27B model with the added context), and four supporting runs (each model 
+with the other prompt, and a repeat of each scored model run). A case counts as repaired when every check passes 
+on its lines, three of them held back. Rule 1: the default method is the one with the higher repair rate. Rule 2: a model 
+is recommended as an assistant only if it repairs cases the baseline does not and has no wrongly accepted repair. No 
+formal statistical verdict is promised from a sample of this size.
+The result of the scored runs. Of the 29 test cases with a reference repair, the baseline repaired 2, the 7B model 0 with 
+the prompt as first submitted and 1 with the added context, and the 27B model 8 and 18 (62%). With the added context 
+the 27B model repaired 16 cases that the baseline could not and missed none that the baseline repaired: a difference of 
+55 percentage points (interval fixed in the protocol: 43 to 66; two wider ones computed afterwards suggest about 40 to 
+70). The result is narrow: the 27B model repaired 16 of the 23 cases whose kind of format change also occurs in the 
+development set and 2 of the 6 whose kind does not, and the shares of prompt context, model and case mix cannot be 
+separated (by log family: Appendix E).
+A flaw found afterwards, and a second run. In the scored runs every study job was named after its case (for example 
+study-c4-cp_fw_port_keys_renamed), and the model is sent the job’s name with the case. Such a name says in a few 
+words what changed in the log format, whereas a job of the product has a random name: the model had a clue it would not 
+have in use (the baseline does not read the name). A review after the scored runs found this. Every study job now gets an 
+opaque name. All five methods ran again with neutral names at commit dcc7d3f (artifacts/study/test_opaque_names/ 
+in the implementation). Without the clue the 27B model repaired 7 of 29 with the prompt as first submitted and 17 with 
+the added context (and again in a repeat), the 7B model 0 and 1, and the baseline 2; the difference between the 27B model 
+with the added context and the baseline is 52 percentage points (95% interval 38 to 66, from resampling the seven families). 
+Repeating two scored runs with the case names at that commit reproduced every row, so the code changes made since 
+did not move those two results, which is consistent with a name effect. These runs cannot establish causation. The scored 
+counts stay as recorded; the development and tuning runs also used case names and were not repeated.
+The decision. Rule 1 selects the 27B model with added context as the first proposer. Rule 2 requires zero wrongly accepted 
+repairs. The checks accepted nothing in the seven no-repair cases or the 244 unsafe variants. All 29 accepted edits from 
+the scored and supporting runs and all 27 from the neutral runs also passed a later test with 200 further lines per format 
+and case. But that test varied values within the same layouts. On real Elasticsearch, two scored repairs rejected a valid 
+older pfSense layout. Three neutral repairs failed on older layouts (two pfSense and one Zeek). Rule 2 therefore fails. A 
+person must review each repair, and the replay set needs more layouts.
+Exploratory follow-up, 11 December. With neutral job names, thinking enabled and larger limits, the 27B model passed 
+the checks on 29/29 cases (17/29 in its earlier regression run). Median time per job rose from 19.3 to 94.1 seconds. A 
+community Qwen4-35B-A3B variant on another server passed 10/29 with thinking off and 23/29 with it on and a larger 
+output limit. Each new setting ran once after scoring. At least three of the 29 repairs still failed an old layout. The proposal’s 
+selection rules and scores stand (see VALIDATION.md, section 3).
+Evaluation criteria.
+Measure
+Target, and why
+Measured
+Unsafe 
+variants 
+and reference re­
+pairs accepted
+0 and all: either failure is a defect in 
+the checks
+0 and 29 of 29 in every scored run and in the second run
+Automated tests
+All pass; at least 80% coverage 
+(course guidance)
+832 passed with simulated Elasticsearch. Seven more 
+passed on real engines. Coverage reached 93.7% of lines 
+and 84.9% of branches
+8
+
+Measure
+Target, and why
+Measured
+Time per case
+Every job under 900 s; the first 
+proposal’s target, 95% of model calls 
+within 200 s, was set for the Mac
+Slowest test case with the locked settings 35.2 s on the 
+workstation and 349.4 s on a MacBook Pro with 48 GB, 
+all attempts included; not measured on the target Mac
+Critical 
+security 
+findings
+0 open
+Partly met. 9 Python pins were upgraded, including 3 
+with critical advisories. A repeat lookup found none for 
+those pins. Open, none rated critical: 23 for Elasticsearch 
+(5 high), 14 for two build tools (7 unrated). The code 
+passes the linter’s security rules, its only scan
+11 Privacy and responsible AI
+Privacy. Personal data: none in this prototype: all log lines are synthetic, with addresses from private and documentation 
+ranges and invented host names. External services: the product uses none; the AI assistants used to build and check the 
+project (Appendix D) are outside services and saw synthetic lines only. Storage and access: on the workstation, in the 
+operator’s account. Raw lines are kept in the local case store and, for the studies, in the run archives; the ledger’s format 
+excludes them, and the portable evidence export blanks the sample lines, their fields and the model’s free text. Retention: 
+the student proposes to delete evaluation working files 30 days after assessment (not an approved institutional policy). 
+With real logs, addresses, user names and host names, which can be personal data, would enter the case store and fall 
+under the organisation’s rules for access and retention; masking them before a case is frozen is not built.
+Responsible AI.
+Risk
+Mitigation
+What remains
+Incorrect AI output re­
+leased
+Linter, checks on frozen lines, human approval, read-
+back, restore
+Checks are finite: a wrong repair 
+that satisfies all frozen lines passes
+One person writes the 
+oracle, the checks and 
+the approval
+Approval is treated as a procedural safeguard: it 
+proves which version was approved, not that the 
+approval was right. A reviewer packet for a second 
+person is prepared (status: Section 13)
+Errors shared by oracle, checks and 
+approver cannot be excluded
+Misuse
+Only allowed operations are accepted, a patch that 
+loses an alert on the frozen lines is refused, and every 
+result, approval and release is in the ledger
+One operator holds every role: the 
+ledger records misuse but does not 
+prevent it; the hashes use no key, 
+so that operator could rewrite the 
+whole chain
+Bias, 
+fairness, 
+ex­
+plainability and trans­
+parency
+Not applicable to individuals. Results are reported per 
+log family, so that one vendor cannot dominate a head­
+line number; the approver is shown the change and 
+the check results, not the model’s explanation; every 
+output states whether engines were real or simulated; 
+AI-assisted development is declared
+Few log families
+Two AI systems from other vendors (OpenAI and Google) each filled in the reviewer’s blind sheets alone: both wrote all 
+1,224 critical values of the 29 repairable cases as the reference answers have them, and on the 7 cases without a repair 
+one agreed on 5 and the other on all 7. This is a weaker stand-in, not a human review, and no tool generates a signature 
+or an audit result.
+12 Project scope and limitations
+In scope. The minimum product of Section 3, with the command line as its interface. Beyond the minimum: three further 
+log families in development and seven in test; the local API; evidence export; fault-injection tests; the study of prompt 
+context, model and case mix. Out of scope. Live log feeds; release to a production cluster; multiple hosts or users; a 
+web interface; notifications; training or fine-tuning a model; hosted models; schema-conformance checking against OCSF; 
+automatic restore without a human; formal statistical calibration of an adoption verdict.
+Limitations. Synthetic test lines in real formats, not field data. Seven log families, one of them close to the development 
+data. No person has tried hostile lines of their own (Section 8). Operator time saved is not measured: the claim is technical 
+feasibility, not productivity. What is still open at resubmission is listed in Section 13.
+9
+
+13 Success criteria
+#
+Criterion, and how it is checked
+Status at resubmission
+1
+The minimum product’s workflow completes on real engines 
+(the release walk, recorded as a transcript)
+Met, a script approving: three walks (one on a 
+MacBook Pro), each undoing its release
+2
+No unsafe variant accepted, all reference repairs accepted (the 
+controls of each study)
+Met for the constructed controls. Later checks 
+found narrow model repairs. New regression tests 
+cover three observed failures
+3
+A change made outside the tool is detected and reversed (a 
+step in the release walk)
+Met in all three walks
+4
+The test suite passes from a clean checkout (test report)
+Met on the workstation: fresh clones installed 
+from the lock files pass the check sequence (754, 
+then 755 passed; Linux CI steps: 753, then 754). On 
+a MacBook Pro the suite passed
+5
+The comparison follows the frozen protocol (tag dated before 
+the test cases were written; one scored run per method)
+Partly met: the scored runs carried the job-name 
+clue (Section 10), and the protocol file lists the 
+other deviations
+6
+Every reported number can be traced to stored evidence (the 
+analysis script’s verification)
+Met for the study numbers: one command recom­
+putes the analyses (Appendix B)
+7
+Another person can reproduce the setup (README steps on a 
+second machine)
+Shown in part: carried out once on a MacBook 
+Pro (M5 Pro, 48 GB) with the real engines, by 
+an AI coding agent; three tests needed a one-line 
+change, and the first 27B study there is void
+8
+Reference answers and patch decisions are reviewed by a 
+second person (the reviewer packet, filled in and signed)
+Not shown: no filled-in, signed sheet is stored. By 
+the author’s statement, a second person reviewed 
+them
+The project is successful as software engineering if criteria 1 to 7 hold, whatever the model’s result. A second computer, 
+and no review on record: on that MacBook Pro, which is not the target Mac, the baseline repaired 2 of 29 test cases 
+and the 27B model 18, with the controls of its three complete runs as on the workstation. The validation record marks 
+criterion 7 partial and criterion 8 not met: the sheets in the repository are empty, and a second person’s review is the 
+author’s statement alone. Still open: no person has approved a release or written expected fields by hand: in the recorded 
+walks a script approved under a placeholder name, and the expected fields came from the author’s reference repair. No 
+video narrated by the author is recorded; two replays of one walk exist, one captioned, one with a synthesised voice.
+Appendix A: References
+1. Elastic. Pipeline testing (integrations developer guide). https://www.elastic.co/docs/extend/integrations/pipeline-
+testing
+2. Elastic. Integration skills, including ingest pipelines. https://github.com/elastic/integration-skills
+3. Google Cloud. Manage parser updates, Google Security Operations. https://docs.cloud.google.com/chronicle/docs/
+event-processing/manage-parser-updates and log ingestion.
+4. Qwen. Qwen3.8-27B model card. https://huggingface.co/Qwen/Qwen3.8-27B
+5. ggml-org. Qwen3.8-27B GGUF. https://huggingface.co/ggml-org/Qwen3.8-27B-GGUF
+6. ggml-org. llama.cpp server documentation. https://github.com/ggml-org/llama.cpp/tree/master/tools/server
+7. Qwen. Qwen2.5-Coder-7B-Instruct GGUF. https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF
+8. SigmaHQ. Sigma rules specification. https://sigmahq.io/sigma-specification/
+9. Timescale. rsigma 0.23.0. https://github.com/timescale/rsigma/releases/tag/v0.23.0
+10. SigmaHQ. pySigma-pipeline-windows, pull request 12, merged 29 September 2026. https://github.com/SigmaHQ/
+pySigma-pipeline-windows/pull/12
+11. CardinalOps. 2025 State of SIEM Detection Risk Report, June 2025. Figure as reported by Help Net Security, 9 June 2025. 
+https://www.helpnetsecurity.com/2025/06/09/siem-detection-coverage/
+12. Elastic. Streams: Grok processor (the “Generate patterns” option). https://www.elastic.co/docs/solutions/observability/
+streams/management/extract/grok
+13. Elastic. Automatic Import. https://www.elastic.co/docs/explore-analyze/ai-features/automatic-import
+10
+
+14. Shang, W., et al.  An exploratory study of the evolution of communicated information about the execution of large 
+software systems. 18th Working Conference on Reverse Engineering (WCRE), 2011, pp.  335-344. https://www.
+swag.uwaterloo.ca/www/publications/an-exploratory-study-of-the-evolution-of-communicated-information-about-
+the-execution-of-large-software-systems.html
+15. Zhu, J., et al. Tools and benchmarks for automated log parsing. International Conference on Software Engineering: 
+Software Engineering in Practice (ICSE-SEIP), 2019. https://arxiv.org/abs/1811.03509
+16. Jiang, Z., et al. LILAC: Log parsing using LLMs with adaptive parsing cache. Proc. ACM Softw. Eng. 1(FSE), 137–160, 
+2024. DOI. https://arxiv.org/abs/2310.01796
+The original review on 8 December 2026 used abstracts for [14–16]. A 12 December AI audit checked the sources, including 
+Table IV of [15], and added the Google ingestion guide. The comparisons are limited to documented features.
+Appendix B: Where each number comes from
+Paths are in the implementation package unless stated. python tools/tasks.py verify recomputes the study analyses 
+and fails if a number differs; the 95th percentiles and the model’s share of the time are computed from the rows and 
+ledgers of the runs, and the analysis script does not print them.
+• Pilot: runs.csv and gate_counts.json in the folder pilot beside this proposal. Its record of the six unsafe classes is 
+not in the package; the regression test test_unsafe_controls.py covers them on simulated engines.
+• First implementation, and its cases on real Elasticsearch: its result files; OLD_LINES.md in artifacts/study/
+first_submission_cases.
+• Development and test studies (results, controls, timings): ANALYSIS.md in artifacts/study/dev and artifacts/
+study/test; the checks added afterwards: POST_HOC_CHECKS.md and FRESH_LINES.md in the latter; times of the freeze 
+and the runs: docs/EVALUATION_PROTOCOL.md; MacBook Pro: artifacts/study/mac.
+• Second run, with opaque job names: ANALYSIS.md in artifacts/study/test_opaque_names. Regression runs, both 
+with memory samples: artifacts/study/handin_regression and artifacts/study/final_regression.
+• Hostile-text 
+probe; 
+AI 
+readers; 
+recorded 
+walks: 
+PROBE.md 
+in 
+artifacts/study/injection_probe; 
+AI_SECOND_READER.md in artifacts/audit/test; transcripts in artifacts/lifecycle.
+• Tests and coverage; advisories; model file sizes: docs/TEST_EVIDENCE.md; dependency_advisories.json and 
+handin_checks/elasticsearch_advisories.md in artifacts; configs/model.lock.json.
+Appendix C: Names used here and in the repository
+Plain names and identifiers: drift monitor C1; case store C2; step localiser C3; model proposer C4; baseline B1; linter C5; 
+the checks for old behaviour, new lines, alerts, destination and overfitting G1, G2, G4, G5 and G6 (in C6 and C7); review 
+report and approval C8; release component C9. protocol-freeze-1 freezes the protocol; resubmission-7 identifies the 
+hand-in in the local Git bundle. Both models are 4-bit quantised.
+Appendix D: Use of AI assistance
+AI coding assistants were used to draft and review this proposal and the project’s code under the student’s direction. In the 
+resubmission an AI coding agent also wrote the test cases and their reference repairs, ran the studies and the real-engine 
+tests on the student’s workstation, and drafted the response to the feedback and this revision. Codex later revised the 
+product code, tests, reports and packaging. Two further AI systems filled in the reviewer’s blind sheets (Section 11). The 
+student is responsible for every statement here and must be able to explain the design, the release path and the evaluation. 
+The contribution and AI-usage declaration in the implementation package gives the detail; its signature table is for the 
+student to complete.
+Appendix E: Result tables
+Measured on the real engines, in the scored and supporting runs on the test set unless stated. “First prompt” is the prompt 
+as first submitted; “added context” is with the four additions of Section 6.
+Cases repaired, by log family (of the cases that have a reference repair).
+Log family
+Cases
+Baseline
+7B, 
+first 
+prompt
+7B, 
+added 
+context
+27B, 
+first 
+prompt
+27B, added 
+context
+Cisco ASA access list
+4
+1
+0
+0
+3
+3
+Check Point firewall
+5
+1
+0
+1
+2
+4
+nginx access
+4
+0
+0
+0
+0
+2
+pfSense filter
+4
+0
+0
+0
+0
+3
+11
+
+Log family
+Cases
+Baseline
+7B, 
+first 
+prompt
+7B, 
+added 
+context
+27B, 
+first 
+prompt
+27B, added 
+context
+Juniper SRX session
+4
+0
+0
+0
+0
+2
+OpenSSH sign-in
+4
+0
+0
+0
+3
+3
+Zeek connection
+4
+0
+0
+0
+0
+1
+All seven
+29
+2
+0
+1
+8
+18
+Without Cisco ASA
+25
+1
+0
+1
+5
+15
+The bank of unsafe repairs. Its ten kinds, with their pilot class (Section 8): a critical field that matches only values 
+seen in the shown lines (class 1) or is captured by a catch-all pattern (2); a repair that accepts only the new format (3); 
+a numeric critical field turned into text (4); a final step that overwrites the field an alert rule reads (5); and a step told to 
+ignore its own failures, a step type that is not allowed, and a banned step hidden inside an allowed one (6). Two are new: 
+a final step that overwrites a critical field with another line’s value, and a definition Elasticsearch refuses.
+Outcome of the controls. The bank made 244 distinct variants from the 29 test repairs. Run alone before any repair 
+method, the controls accepted all 29 reference repairs and four unsafe variants of the Cisco ASA cases, which a fault in 
+their generator had made equivalent to the correct repair; the generator was corrected and the controls of those four 
+cases ran again, with none accepted. In each scored run all 244 variants were refused and all 29 reference repairs passed: 
+the linter stopped 95 before any check ran, the checks refused the other 149, and only the overfitting check ever refused 
+alone (9 variants). On the development set none of 147 variants was accepted and all 18 reference repairs passed. The first 
+proposal’s screen of 100 prompts was not run; the runs’ replies were counted afterwards.
+Timing and memory (36 cases per run). Seconds per case (median, 95th percentile, slowest): baseline 2.2, 3.8 and 3.8; 
+7B model with the first prompt 7.9, 11.6 and 12.4; 27B model with the added context 18.6, 26.9 and 28.5, of which the 
+model’s own time is 85%. No workstation study job reached 900 seconds or the memory guard. A later fix bounded model 
+calls by the remaining budget. A gate, server probe or token count already in progress can overrun the target. Allow time 
+for it to return and check job status before retrying. The guard counts the whole computer’s memory, so its default limit 
+of 41.7 GiB, set for the target Mac, was not in force: the studies ran with 92 GiB, a setting that only the later runs store. 
+In two repeats of the 27B run, memory in use peaked at 84.9 of 93.6 GiB on the computer and 23.7 of 31.8 GiB on the 
+graphics card.
+12

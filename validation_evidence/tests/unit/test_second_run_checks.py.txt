@@ -1,0 +1,23 @@
+"""The two small computations of the second-run check, on inputs small enough to check by hand."""
+
+from __future__ import annotations
+
+from scripts.second_run_checks import NEW_EDITS, PROBES, kind_of, probe_line
+
+
+def test_an_accepted_edit_is_the_reference_edit_the_scored_runs_edit_or_new() -> None:
+    assert kind_of("A", reference="A", scored="A") == "reference"  # the reference comes first
+    assert kind_of("B", reference="A", scored="B") == "scored"
+    assert kind_of("C", reference="A", scored="B") == "new"
+    assert kind_of("C", reference="A", scored=None) == "new"  # the scored run accepted nothing
+
+
+def test_a_probe_line_overwrites_columns_after_the_header() -> None:
+    line = "<134>1 host filterlog 22 - - 5,0,none,1000,igb0"
+    assert probe_line(line, " - - ", ",", {1: "", 2: ""}) == "<134>1 host filterlog 22 - - 5,,,1000,igb0"
+    # without a header the whole line is columns
+    assert probe_line("1.0\tC1\t10.0.0.1\t5", "", "\t", {2: "2001:db8::1"}) == "1.0\tC1\t2001:db8::1\t5"
+
+
+def test_only_edits_that_were_read_are_probed() -> None:
+    assert set(PROBES) <= {slug for slug, (verdict, _) in NEW_EDITS.items() if verdict == "narrower"}

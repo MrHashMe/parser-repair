@@ -1,0 +1,214 @@
+{
+ "split": "dev",
+ "total_cases": 22,
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "verified_on": {
+  "container_id": "f12d07fe47e11bdb37f00f9204a03475c9ef8ee8f69f79396322e8509275cc0f",
+  "image_id": "sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+  "image_ref": "docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+  "running": true,
+  "network_mode": "none",
+  "es_version": "9.5.4",
+  "cluster_health": "green"
+ },
+ "cases": [
+  {
+   "file": "case_01_asa_conn_ftd_prefix.json",
+   "case_id": "case-99eb2dcfdec12b6c",
+   "family": "asa_conn",
+   "stream": "cisco-asa",
+   "vendor": "cisco",
+   "drift_class": "token_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_02_asa_conn_iso_timestamp.json",
+   "case_id": "case-d5f2571c1c8b1534",
+   "family": "asa_conn",
+   "stream": "cisco-asa",
+   "vendor": "cisco",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_03_asa_conn_syslog_priority.json",
+   "case_id": "case-2c6fed474e81f81d",
+   "family": "asa_conn",
+   "stream": "cisco-asa",
+   "vendor": "cisco",
+   "drift_class": "wrapper",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_04_asa_conn_nat_addresses.json",
+   "case_id": "case-ef220bf8bb719e02",
+   "family": "asa_conn",
+   "stream": "cisco-asa",
+   "vendor": "cisco",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_05_asa_conn_service_names.json",
+   "case_id": "case-416da1ce16f88805",
+   "family": "asa_conn",
+   "stream": "cisco-asa",
+   "vendor": "cisco",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_06_fgt_traffic_key_rename.json",
+   "case_id": "case-d74ced35aa824842",
+   "family": "fgt_traffic",
+   "stream": "fortinet-fortigate",
+   "vendor": "fortinet",
+   "drift_class": "key_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_07_fgt_traffic_comma_separator.json",
+   "case_id": "case-f720987984bec4bc",
+   "family": "fgt_traffic",
+   "stream": "fortinet-fortigate",
+   "vendor": "fortinet",
+   "drift_class": "separator",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_08_fgt_traffic_quoted_values.json",
+   "case_id": "case-7ea02bdc6d894db5",
+   "family": "fgt_traffic",
+   "stream": "fortinet-fortigate",
+   "vendor": "fortinet",
+   "drift_class": "quoting",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_09_fgt_traffic_day_first_date.json",
+   "case_id": "case-3f0a49cb7f2015d8",
+   "family": "fgt_traffic",
+   "stream": "fortinet-fortigate",
+   "vendor": "fortinet",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_10_fgt_traffic_policy_name_with_space.json",
+   "case_id": "case-a6f11f081bb1ff06",
+   "family": "fgt_traffic",
+   "stream": "fortinet-fortigate",
+   "vendor": "fortinet",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_11_fgt_traffic_decimal_address.json",
+   "case_id": "case-430dde7edb0245ed",
+   "family": "fgt_traffic",
+   "stream": "fortinet-fortigate",
+   "vendor": "fortinet",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_12_panw_traffic_rule_column_added.json",
+   "case_id": "case-8006717021c94b3f",
+   "family": "panw_traffic",
+   "stream": "panw-panos",
+   "vendor": "paloalto",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_13_panw_traffic_columns_reordered_v2.json",
+   "case_id": "case-a48cec88797c7886",
+   "family": "panw_traffic",
+   "stream": "panw-panos",
+   "vendor": "paloalto",
+   "drift_class": "field_reorder",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_14_panw_traffic_semicolon_separator.json",
+   "case_id": "case-bfe087d16f6536c1",
+   "family": "panw_traffic",
+   "stream": "panw-panos",
+   "vendor": "paloalto",
+   "drift_class": "separator",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_15_panw_traffic_iso_timestamp.json",
+   "case_id": "case-0d7ba56c7320744d",
+   "family": "panw_traffic",
+   "stream": "panw-panos",
+   "vendor": "paloalto",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_16_panw_traffic_bytes_split_in_two.json",
+   "case_id": "case-ad46a8b5cab20514",
+   "family": "panw_traffic",
+   "stream": "panw-panos",
+   "vendor": "paloalto",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_17_app_auth_username_key.json",
+   "case_id": "case-942577ea80c9f198",
+   "family": "app_auth",
+   "stream": "app-auth",
+   "vendor": "custom",
+   "drift_class": "key_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_18_app_auth_client_object.json",
+   "case_id": "case-e95b1735e7112518",
+   "family": "app_auth",
+   "stream": "app-auth",
+   "vendor": "custom",
+   "drift_class": "field_moved",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_19_app_auth_epoch_millis.json",
+   "case_id": "case-842d5c5ff718c2c2",
+   "family": "app_auth",
+   "stream": "app-auth",
+   "vendor": "custom",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_20_app_auth_port_as_text.json",
+   "case_id": "case-d331e41f2cbc4df9",
+   "family": "app_auth",
+   "stream": "app-auth",
+   "vendor": "custom",
+   "drift_class": "value_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_21_app_auth_container_prefix.json",
+   "case_id": "case-7fab56ac914464a7",
+   "family": "app_auth",
+   "stream": "app-auth",
+   "vendor": "custom",
+   "drift_class": "wrapper",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_22_app_auth_encoded_user.json",
+   "case_id": "case-7ff071b4483797c7",
+   "family": "app_auth",
+   "stream": "app-auth",
+   "vendor": "custom",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  }
+ ]
+}

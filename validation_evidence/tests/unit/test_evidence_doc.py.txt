@@ -1,0 +1,39 @@
+"""The evidence document quotes only what the result files say."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tools import evidence_doc
+
+JUNIT = (
+    "<testsuites><testsuite>"
+    '<testcase classname="tests.unit.test_a" name="test_ok"/>'
+    '<testcase classname="tests.unit.test_a" name="test_bad"><failure/></testcase>'
+    '<testcase classname="tests.live.test_b" name="test_needs_engines"><skipped/></testcase>'
+    "</testsuite></testsuites>"
+)
+
+
+def test_counts_come_from_the_result_files(tmp_path: Path) -> None:
+    (tmp_path / "pytest.xml").write_text(JUNIT, encoding="utf-8")
+    (tmp_path / "chaos_report.json").write_text('{"passed": 8, "total": 8}', encoding="utf-8")
+    logs = tmp_path / "second_computer" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "step3_rerun_pytest_live.xml").write_text(JUNIT, encoding="utf-8")
+    text = evidence_doc.render(tmp_path, tmp_path / "second_computer")
+    assert "| Unit | `tests/unit/` | 1 | 1 | 0 |" in text
+    assert "| **All** |  | 1 | 1 | 1 |" in text
+    assert "- failed: `test_bad`" in text
+    assert "8 of 8 passed" in text
+    # a result file that is absent is reported as not run, never as a pass
+    assert "Mutation testing: not run." in text
+    assert text.count("Not run.") == 5  # the live tests and the four studies
+    # a run of the live tests on the second computer is counted from its own result file
+    assert "| `mac_run_record/logs/step3_rerun_pytest_live.xml` | 1 | 1 | 0 | 1 |" in text
+    assert "step3_pytest_live.xml" not in text
+    # a case whose set-up broke is counted as stopped by an error, not as a failed test
+    (logs / "step3_pytest_live.xml").write_text(JUNIT.replace("<failure/>", "<error/>"),
+                                                encoding="utf-8")
+    text = evidence_doc.render(tmp_path, tmp_path / "second_computer")
+    assert "| `mac_run_record/logs/step3_pytest_live.xml` | 1 | 0 | 1 | 1 |" in text

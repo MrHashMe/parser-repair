@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-system.auth-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{TIMESTAMP_ISO8601:system.auth.timestamp} %{HOSTNAME:host.hostname} sshd\\[%{POSINT:process.pid}\\]: %{WORD:system.auth.ssh.event} %{WORD:system.auth.ssh.method} for %{USERNAME:user.name} from %{IP:source.ip} port %{INT:source.port} ssh2$",
+      "^<%{NONNEGINT:log.syslog.priority:int}>1 %{TIMESTAMP_ISO8601:system.auth.timestamp} %{HOSTNAME:host.hostname} sshd %{POSINT:process.pid} - - %{WORD:system.auth.ssh.event} %{WORD:system.auth.ssh.method} for %{USERNAME:user.name} from %{IP:source.ip} port %{INT:source.port} ssh2$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "Lines now arrive with an RFC 5424 header: a priority and version first, and the process id as its own field."
+}

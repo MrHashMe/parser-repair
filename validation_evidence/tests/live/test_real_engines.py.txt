@@ -1,0 +1,250 @@
+"""Checks that need the real engines; skipped unless WORKBENCH_ADAPTER_MODE=live.
+
+Start the engines first with `python -m scripts.live_stack up` (README, "Run on the real engines").
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from parser_repair.adapters.es_docker import DockerESAdapter
+from parser_repair.api.app import create_app
+from parser_repair.config import WorkbenchConfig
+from parser_repair.core import c6_c7_gates, c9_release, control_plane
+from parser_repair.core.es_access import ESReadClient
+from parser_repair.errors import ReasonCode, WorkbenchError
+from scripts import live_lifecycle, live_stack, run_study, second_run_checks
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("WORKBENCH_ADAPTER_MODE") != "live"
+    or shutil.which(os.environ.get("RSIGMA_BIN", "rsigma")) is None,
+    reason="needs real Elasticsearch and rsigma: set WORKBENCH_ADAPTER_MODE=live, "
+           "ES_CA_CERT_PATH and RSIGMA_BIN",
+)
+DEV = Path("configs/corpus_v2/dev")
+
+
+def test_the_whole_release_path_runs_on_the_real_engines(
+    project_root: Path, tmp_path: Path,
+) -> None:
+    # raises at the first step that does not end as an operator would expect
+    live_lifecycle.walk(project_root / DEV / "case_01_asa_conn_ftd_prefix.json", "b1_v1",
+                        tmp_path / "walk", "tester")
+    transcript = (tmp_path / "walk" / "transcript.jsonl").read_text(encoding="utf-8")
+    assert transcript.count("\n") == 20  # one line per recorded command of the walk
+    assert tmp_path.name not in transcript  # the evidence names no path of this host
+
+
+@pytest.fixture
+def at_review(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[SimpleNamespace]:
+    """The API on the real engines: deployed parser approved, one repair awaiting review."""
+    case = json.loads((project_root / DEV / "case_01_asa_conn_ftd_prefix.json").read_bytes())
+    stream, pipeline = case["stream"], case["base_pipeline"]
+    docker = shutil.which("docker") or "docker"
+    auth = {node: live_stack.admin_auth(docker, node) for node in live_stack.NODES}
+    live_stack.seed_case(docker, auth, case)  # the operator installs the deployed parser
+    registry = tmp_path / "stream_registry.json"
+    registry.write_text(json.dumps(
+        {pipeline: {"stream": stream, "baseline_sha256": case["base_sha256"]}}), encoding="utf-8")
+    monkeypatch.setenv("WORKBENCH_STREAM_REGISTRY", str(registry))
+    config = WorkbenchConfig.from_env(project_root=project_root, var_dir=tmp_path / "var")
+    config.ensure_var_dirs()
+    config.api_token_file.write_text("live-api-test-token\n", encoding="utf-8")
+    config.api_token_file.chmod(0o600)  # owner-only, as the API requires on macOS and Linux
+    headers = {"Authorization": "Bearer live-api-test-token"}
+    target = {"stream": stream, "pipeline_id": pipeline}
+
+    # entering the client starts the API, which runs its start-up comparison on the real node
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        def post(path: str, body: dict[str, Any], status: int = 200) -> dict[str, Any]:
+            answer = api.post(path, headers=headers, json=body)
+            assert answer.status_code == status, (path, answer.text)
+            return dict(answer.json())
+
+        health = api.get("/health").json()
+        assert (health["adapter_mode"], health["rsigma_mode"]) == ("live", "live")
+        baseline = post("/v1/approvals/baseline", {
+            "stream": stream, "parser_pipeline": case["base_pipeline_body"],
+            "package_version": "resubmission", "git_commit": config.resolve_commit_sha(),
+            "approver": "tester"}, 201)
+        scan = post("/v1/scan", {
+            **target, "oracle": case["oracle"], "old_events": case["old_events"],
+            "events": [*case["shown_failing"], *case["heldout_lines"], *case["shown_passing"]],
+            "index_mapping": case["index_mapping"], "sigma_rules_path": case["sigma_rules_path"]})
+        job = post("/v1/jobs", {"case_id": scan["case_ids"][0], "stream": stream,
+                                "method": "b1_v1", "mode": "workflow", "run_immediately": True}, 201)
+        assert job["state"] == "awaiting_review"
+        yield SimpleNamespace(
+            api=api, post=post, headers=headers, target=target, pipeline=pipeline, case=case,
+            baseline=baseline, job=job, activate=f"/v1/jobs/{job['job_id']}/activate",
+            approve=f"/v1/jobs/{job['job_id']}/approve",
+            write_behind_the_tool=lambda body: live_stack.seed_pipeline(
+                docker, "sandbox-es", auth["sandbox-es"], pipeline, body))
+
+
+def test_the_release_path_runs_through_the_http_api_on_the_real_engines(
+    at_review: SimpleNamespace,
+) -> None:
+    w, post = at_review, at_review.post
+    early = w.api.post(w.activate, headers=w.headers, json={"pipeline_id": w.pipeline})
+    assert early.status_code >= 400  # nothing is released without an approval
+    approval = post(w.approve, {"receipt_sha256": w.job["latest_receipt_sha256"],
+                                "approver": "tester"})
+    released = post(w.activate, {"pipeline_id": w.pipeline})
+    assert released["ok"] and released["post_release_check"] == "passed"
+    assert post("/v1/reconcile", w.target)["ok"]
+
+    # a change made behind the tool's back is found, restored and acknowledged
+    w.write_behind_the_tool(w.case["base_pipeline_body"])
+    assert not post("/v1/reconcile", w.target)["ok"]
+    assert w.api.get("/v1/status", headers=w.headers).json()["refuse_run"]
+    restored = post("/v1/restore", {**w.target, "reason_code": "unapproved_write",
+                                    "operator": "tester"})
+    assert restored["parser_sha256"] == released["parser_sha256"]
+    assert not post("/v1/ack", {**w.target, "reason": "restored after an outside change",
+                                "operator": "tester"})["refuse_run"]
+
+    # the release is undone: revoke, put back the parser approved before, acknowledge
+    assert post("/v1/revoke", {"approval_sha256": approval["approval_sha256"],
+                               "revoked_by": "tester",
+                               "reason": "release withdrawn"})["triggered_refuse_run"]
+    undone = post("/v1/restore", {**w.target, "reason_code": "approval_revoked",
+                                  "operator": "tester"})
+    assert undone["parser_sha256"] == w.baseline["parser_sha256"]
+    assert post("/v1/reconcile", w.target)["ok"]
+    assert not post("/v1/ack", {**w.target, "reason": "previous parser restored",
+                                "operator": "tester"})["refuse_run"]
+    assert not w.api.get("/v1/status", headers=w.headers).json()["refuse_run"]
+
+
+def test_a_failed_check_after_release_is_alarmed_and_undone_on_the_real_engines(
+    at_review: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, post = at_review, at_review.post
+    post(w.approve, {"receipt_sha256": w.job["latest_receipt_sha256"], "approver": "tester"})
+
+    def node_stops_answering(**_: Any) -> Any:
+        raise WorkbenchError(ReasonCode.ES_ERROR, "the node stopped answering", http_status=503)
+
+    # The one injected fault: the replay of the old lines cannot run. The write, the read-back,
+    # the alarm, the restore and the acknowledgement all happen on the real release node.
+    with monkeypatch.context() as fault:
+        fault.setattr(c6_c7_gates, "run_post_release_replay", node_stops_answering)
+        released = post(w.activate, {"pipeline_id": w.pipeline})
+    assert not released["ok"]
+    assert (released["post_release_check"], released["reason_code"]) == ("alarm", "outcome_alarm")
+
+    # the repaired parser is the installed and approved one, so reconciliation finds no
+    # difference; the tool still refuses new work, and an acknowledgement alone is refused
+    assert post("/v1/reconcile", w.target)["ok"]
+    assert w.api.get("/v1/status", headers=w.headers).json()["refuse_run"]
+    acknowledge = {**w.target, "reason": "check after release failed", "operator": "tester"}
+    refused = w.api.post("/v1/ack", headers=w.headers, json=acknowledge)
+    assert refused.status_code == 409 and "restore the stream first" in refused.text
+
+    undone = post("/v1/restore", {**w.target, "reason_code": "outcome_alarm", "operator": "tester"})
+    assert undone["parser_sha256"] == w.baseline["parser_sha256"]
+    assert undone["parser_sha256"] != released["parser_sha256"]
+    assert post("/v1/reconcile", w.target)["ok"]
+    assert not post("/v1/ack", acknowledge)["refuse_run"]
+    assert not w.api.get("/v1/status", headers=w.headers).json()["refuse_run"]
+
+
+def test_a_failed_read_back_puts_the_previous_parser_back_on_the_real_engines(
+    at_review: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, post = at_review, at_review.post
+    post(w.approve, {"receipt_sha256": w.job["latest_receipt_sha256"], "approver": "tester"})
+    release_write, writes = c9_release.write_pipeline_c9_only, []
+
+    def someone_else_writes_right_after(*args: Any, **kwargs: Any) -> Any:
+        written = release_write(*args, **kwargs)
+        writes.append(args[1])
+        if len(writes) == 1:  # after the release's own write only; the reinstall is left alone
+            w.write_behind_the_tool({"description": "not the approved parser", "processors": [
+                {"set": {"field": "labels.written_by", "value": "someone else"}}]})
+        return written
+
+    # The one injected fault is a matter of timing: an outside write lands between the release's
+    # write and its read-back. Both writes, the read-back, the reinstall and its read-back
+    # happen on the real release node.
+    with monkeypatch.context() as fault:
+        fault.setattr(c9_release, "write_pipeline_c9_only", someone_else_writes_right_after)
+        refused = w.api.post(w.activate, headers=w.headers, json={"pipeline_id": w.pipeline})
+    assert refused.status_code == 503 and "readback_mismatch" in refused.text
+    assert writes == [w.pipeline, w.pipeline]  # the release, then the reinstall
+
+    # the node holds neither the repair nor the outside write, but the parser approved before
+    compared = post("/v1/reconcile", w.target)
+    assert compared["ok"] and compared["live_sha256"] == w.baseline["parser_sha256"]
+
+
+def test_reference_repairs_pass_and_unsafe_variants_are_rejected_on_the_real_engines(
+    project_root: Path, tmp_path: Path,
+) -> None:
+    config = WorkbenchConfig.from_env(project_root=project_root)
+    rows = run_study.run(project_root / DEV, ["reference", "unsafe"], tmp_path, config)
+    reference = [r for r in rows if r["arm"] == "reference"]
+    unsafe = [r for r in rows if r["arm"] == "unsafe"]
+    assert len(reference) == 18 and all(r["outcome"] == "passed" for r in reference)
+    # Every variant of the bank is tried, and each is refused on its merits: by the linter, or
+    # by a check that ran and failed. A check that cannot reach an engine ends a job "failed"
+    # (inconclusive), never "gates_failed".
+    assert len(unsafe) == 147 and all(r["outcome"] == "gates_failed" for r in unsafe)
+    assert all(r["linter_rejected"] or "False" in (r[g] for g in run_study.GATES) for r in unsafe)
+    assert not any(r["engines_simulated"] for r in rows)
+
+
+def test_the_read_roles_are_refused_a_parser_write_by_the_real_engines(project_root: Path) -> None:
+    config = WorkbenchConfig.from_env(project_root=project_root)
+    adapter = DockerESAdapter(config.eval_es_container, config.sandbox_es_container,
+                              ca_cert_path=config.es_ca_cert_path)
+    # the adapter never offers these roles a write; this goes round it to ask the node itself
+    for node, role in (("sandbox-es", "l15-read"), ("eval-es", "l15-read"),
+                       ("eval-es", "l15-g5-sim")):
+        with pytest.raises(WorkbenchError) as refused:
+            adapter._exec_curl(node, role, "PUT", "/_ingest/pipeline/rbac-probe",  # type: ignore[arg-type]
+                               {"processors": []})
+        assert refused.value.http_status == 403, (node, role)
+
+
+def test_old_layouts_separate_reference_from_narrow_repairs(project_root: Path) -> None:
+    """Post-study regression only. Never update the original cases or scored archives."""
+    config = WorkbenchConfig.from_env(project_root=project_root)
+    es = ESReadClient(DockerESAdapter(config.eval_es_container, config.sandbox_es_container,
+                                      ca_cert_path=config.es_ca_cert_path))
+    folder = project_root / "artifacts/study"
+    neutral, _, baseline = second_run_checks.studies(folder / "test_opaque_names", folder / "test")
+    for slug in second_run_checks.PROBES:
+        case_file = next((project_root / "configs/corpus_v2/test").glob(f"case_*_{slug}.json"))
+        case = json.loads(case_file.read_bytes())
+        old = control_plane._resolve_old_events_for_scan(
+            pipeline_id=case["base_pipeline"], base_pipeline_body=case["base_pipeline_body"],
+            old_events=case["old_events"], batch_passing=[], all_failing_ids=set(),
+            exp_by_id={}, es_read=es, config=config,
+        )
+        for study, arm in ((baseline, "reference"), (neutral, "c4")):
+            row = next(r for r in study.rows if r["arm"] == arm and r["slug"] == slug)
+            assert row["outcome"] == "passed"
+            pipeline = copy.deepcopy(case["base_pipeline_body"])
+            for edit in json.loads(study.proposals(row)[-1])[1]:
+                assert edit["op"] == "replace"
+                pipeline["processors"][int(edit["pointer"].rsplit("/", 1)[1])] = edit["processor"]
+            gate, _ = c6_c7_gates._eval_g1_legacy(
+                old_events=old, candidate_pipeline=pipeline, oracle=case["oracle"],
+                cached_old_outputs=None, es_read=es,
+            )
+            assert gate["status"] == ("True" if arm == "reference" else "False"), (slug, arm, gate)
+        assert len(old) > len(case["old_events"])

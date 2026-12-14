@@ -1,0 +1,80 @@
+"""The fresh-line check: its lines come from the corpus generator, and its count can fail."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from scripts import corpus_specs, fresh_line_check
+
+
+def _stored_lines(case: dict[str, Any], *parts: str) -> list[str]:
+    return [event["message"] for part in parts for event in case[part]]
+
+
+def test_fresh_lines_come_from_the_generator_that_wrote_the_stored_cases(
+    project_root: Path,
+) -> None:
+    stored = {case["slug"]: case for file in
+              sorted((project_root / "configs/corpus_v2/test").glob("case_*.json"))
+              for case in [json.loads(file.read_bytes())]}
+    assert len(stored) == 36
+
+    fresh = fresh_line_check.fresh_lines("test", count=20)
+    assert fresh == fresh_line_check.fresh_lines("test", count=20)  # seeded, so repeatable
+    assert set(fresh) == set(stored)
+    for slug, case in stored.items():
+        used = set(_stored_lines(case, "old_events", "shown_passing", "shown_failing",
+                                 "heldout_lines"))
+        assert len(fresh[slug]["old"]) == len(fresh[slug]["new"]) == 20
+        assert not used & {*fresh[slug]["old"], *fresh[slug]["new"]}  # no line a check has used
+
+    # The generator is left as it was: with its own rows it still writes the stored cases.
+    for spec in corpus_specs.SPLITS["test"]():
+        case = stored[spec["slug"]]
+        assert spec["old_lines"][:5] == _stored_lines(case, "old_events", "shown_passing")
+        assert spec["new_lines"][5:] == _stored_lines(case, "shown_failing", "heldout_lines")
+
+
+def test_fresh_rows_stay_inside_the_tables_of_the_generator() -> None:
+    rows = fresh_line_check.fresh_rows("asa-fw", 60, "seed")
+    assert rows == fresh_line_check.fresh_rows("asa-fw", 60, "seed")
+    assert rows != fresh_line_check.fresh_rows("asa-fw", 60, "other seed")
+    assert {row["i"] for row in rows} == set(range(13))
+    assert {row["dport"] for row in rows} <= set(corpus_specs.PORTS)
+    assert len({row["sip"] for row in rows}) > 50  # new values, not thirteen repeated ones
+
+
+def test_compare_counts_a_rejected_and_a_different_line_and_skips_an_unparsed_one() -> None:
+    wanted = [{"source": {"ip": "10.0.0.1", "port": 1}}, {"source": {"ip": "10.0.0.2", "port": 2}},
+              {"source": {"ip": "10.0.0.3", "port": 3}}, None, {"source": {"port": 5}}]
+    got = [{"source": {"ip": "10.0.0.1", "port": 1}, "extra": True}, None,
+           {"source": {"ip": "10.0.0.9", "port": 3}}, {"source": {"ip": "x"}}, None]
+    lines = ["a", "b", "c", "d", "e"]
+
+    by_field = fresh_line_check.compare(wanted, got, lines, ["source.ip", "source.port"])
+    assert by_field == {"lines": 3, "same": 1, "rejected": 1, "different": 1,
+                        "not_counted": 2, "example": "b"}
+    # whole documents: the extra field of the first line now counts as a difference
+    whole = fresh_line_check.compare(wanted, got, lines, None)
+    assert (whole["lines"], whole["same"], whole["rejected"], whole["different"]) == (4, 0, 2, 2)
+    assert whole["example"] == "a"
+
+
+def test_report_names_the_first_line_a_repair_gets_wrong() -> None:
+    def part(same: int, example: str | None) -> dict[str, object]:
+        return {"lines": 200, "same": same, "rejected": 200 - same, "different": 0,
+                "not_counted": 0, "example": example}
+
+    text = fresh_line_check.render({
+        "seed": "s", "lines_per_case": 200, "split": "test", "elasticsearch": "9.5.4",
+        "repairs": [
+            {"run": "run_a", "method": "c4", "slug": "good", "new": part(200, None),
+             "old": part(200, None), "deployed_parser_same_on_new": 0, "agrees": True},
+            {"run": "run_a", "method": "c4", "slug": "narrow", "new": part(150, "a new line"),
+             "old": part(200, None), "deployed_parser_same_on_new": 0, "agrees": False},
+        ]})
+    assert "**1 of 2 accepted repairs agree on every fresh line.**" in text
+    assert "| run_a | narrow | 200 | 150 | 50 | 0 | 200 | 200 | 0 |" in text
+    assert "- run_a, narrow (new format): `a new line`" in text

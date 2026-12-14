@@ -1,0 +1,45 @@
+The six tests that need the real engines (tests/live), run on 10 December 2026 at commit c2b0d56,
+which adds one line to the set-up that three of them share: the API token file is made readable by
+its owner only. The tests failed without that line on the MacBook Pro (mac_run_record/CHANGES.md).
+Engines: Elasticsearch 9.5.4 in two containers without a network and rsigma 0.23.0, with the
+settings of README.md. No model server was running: these tests do not call the model.
+The product code is that of the third fix: git diff cf0199e c2b0d56 -- src configs scripts prints nothing.
+
+Lines of the script that started the run, with the commit it read from git (local time):
+  04:22:38 real-engine tests commit=c2b0d5604808
+  04:27:13 done real-engine tests exit=0
+
+Output of: python tools/tasks.py live-test
+=== [pytest-live] ===
+$ <repository>\.venv\Scripts\python.exe -m pytest tests/live --junitxml=artifacts/pytest_live.xml
+......                                                                   [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repository>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+6 passed, 1 warning in 272.65s (0:04:32)
+--- [pytest-live] PASS (275.06s) ---
+
+Time of each test in seconds, setup included, from artifacts/pytest_live.xml (written by this run at
+2026-12-10T04:22:39.322684+04:00):
+    25.717  test_the_whole_release_path_runs_on_the_real_engines
+    12.768  test_the_release_path_runs_through_the_http_api_on_the_real_engines
+    12.845  test_a_failed_check_after_release_is_alarmed_and_undone_on_the_real_engines
+    13.422  test_a_failed_read_back_puts_the_previous_parser_back_on_the_real_engines
+   207.166  test_reference_repairs_pass_and_unsafe_variants_are_rejected_on_the_real_engines
+     0.349  test_the_read_roles_are_refused_a_parser_write_by_the_real_engines
+
+The run before this one, on 9 December 2026 at commit cf0199e, the commit of the third fix, with
+the 27B model on the llama.cpp server running beside the engines. Its result file is the
+artifacts/pytest_live.xml of commit 43bfb07.
+  06:32:09 real-engine tests commit=cf0199ed65aa
+  06:39:52 done real-engine tests exit=0
+  6 passed, 1 warning in 461.40s (0:07:41)
+    25.271  test_the_whole_release_path_runs_on_the_real_engines
+    12.687  test_the_release_path_runs_through_the_http_api_on_the_real_engines
+    12.434  test_a_failed_check_after_release_is_alarmed_and_undone_on_the_real_engines
+    13.664  test_a_failed_read_back_puts_the_previous_parser_back_on_the_real_engines
+   395.255  test_reference_repairs_pass_and_unsafe_variants_are_rejected_on_the_real_engines
+     0.748  test_the_read_roles_are_refused_a_parser_write_by_the_real_engines

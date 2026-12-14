@@ -1,0 +1,26 @@
+"""An operator enrols release destinations in a registry file of their own."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from parser_repair.config import WorkbenchConfig
+from parser_repair.core.c8_report import registered_baseline
+
+
+def test_registry_file_named_by_the_environment_enrols_a_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project_root: Path,
+) -> None:
+    digest = "sha256:" + "a" * 64
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"logs-x-default": {"stream": "x", "baseline_sha256": digest}}),
+                        encoding="utf-8")
+    monkeypatch.setenv("WORKBENCH_STREAM_REGISTRY", str(registry))
+    config = WorkbenchConfig.from_env(project_root=project_root)
+    assert registered_baseline(config, "x") == ("logs-x-default", digest)
+    monkeypatch.delenv("WORKBENCH_STREAM_REGISTRY")
+    assert "logs-x-default" not in WorkbenchConfig.from_env(
+        project_root=project_root).default_stream_fixtures

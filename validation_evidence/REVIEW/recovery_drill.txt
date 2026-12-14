@@ -1,0 +1,137 @@
+Crash-recovery drill of a parser release on the real engines (scripts/real_crash_drill.py).
+
+Date (UTC): 2026-12-12 09:16:11 to 09:16:37; run time 25 s.
+Ran on: the Windows workstation
+  eval-es Elasticsearch 9.5.4 (network mode none, cluster health green), sandbox-es Elasticsearch 9.5.4 (network mode none, cluster health green); the image and versions those of configs/env.lock.json (checked by live_stack.measured_environment), rsigma 0.23.0; no network. Python 3.11.7.
+Code: commit a11d5f06905f; src/, configs/ and docs/specs/ as committed (git status lists no change in them); this script and scripts/live_stack.py, which it uses, as committed; scripts/real_crash_drill.py sha256:42565a66f37ebd469c8ed7d3257b2fd34c797b1819fec425cdc9a7d1f416da2b, scripts/live_stack.py sha256:b028e2cb0fd951a6f5093eab9dd85fe0e187a151084b6fa3818eb4d9015636ca.
+Command (settings of README.md, 'Run on the real engines': WORKBENCH_ADAPTER_MODE=live, ES_CA_CERT_PATH, RSIGMA_BIN;
+  WORKBENCH_MEMORY_CEILING_BYTES 96636764160):
+    python -m scripts.real_crash_drill --case configs/corpus_v2/test/case_01_asa_acl_ftd_prefix.json --method b1_v1 --out REVIEW/recovery_drill.txt
+Case: configs/corpus_v2/test/case_01_asa_acl_ftd_prefix.json (stream cisco-asa-acl, parser logs-cisco_asa.log-default).
+Proposer: b1_v1 (the deterministic baseline); no model server was used. Approvals were given by the script as 'operator': a rehearsal of the path, not a person's decision.
+New work: tried with `submit` of the same case (queued, not run) by a proposer that has no queued, running, awaiting-review or approved job of the case at that moment. The schema allows one such job per case and proposer (docs/specs/schema.sql, one_active_workflow_job); with the release job's own proposer, that rule alone would refuse the try before recovery.
+Parsers named below: the deployed parser = sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a; the repair = sha256:48703f0c7c70a2803f4f6eb8bdd816aa5900cc1392bf9b28e9f7831104b0d9b2.
+Cut: the release ran as `parser-repair activate` (parser_repair.cli.main.main) in a child process. In that process only, the name write_pipeline_c9_only of parser_repair.core.c9_release was wrapped: the real write ran, then os._exit(86) ended the process; no handler, `finally` block or lock release of the product ran, and no product file was changed. The cut is in activate_job (src/parser_repair/core/c9_release.py, line 1233), after the activation was claimed (_claim_activation_slot, line 1267: activation row with ok NULL and ledger record activation_claimed, both committed and written), inside _push_and_verify_readback (called at line 1276): right after write_pipeline_c9_only (line 700) returned sandbox-es's acknowledgement, before the read-back (line 701), the commit of the outcome (_commit_activation_success_in_tx, line 1307) and the check after release (_finalize_activation_success, line 1327).
+Database and stores: a new var directory in <temporary folder>, outside the repository; removed at the end.
+Not covered: a crash of Elasticsearch or of the computer itself (only the release's own process was cut; its claim had been committed to the database and written to the ledger before the write); the API's own start-up (startup-recover runs the same check); a cut at another point of the release (this is the one cut point: after the write, before the read-back); other cases, and a model as the proposer; and a run of the new job, which was only queued.
+
+Steps and observations (each command in a fresh process; digests as the product computes them):
+
+== seed: the operator installs logs-cisco_asa.log-default on both nodes and its destination on eval-es (scripts/live_stack.py, as scripts/live_lifecycle.py does)
+
+== approve-baseline
+   $ parser-repair --json --var-dir <temporary folder>/var approve-baseline --stream cisco-asa-acl --pipeline-file <temporary folder>/inputs/deployed_parser.json --package-version resubmission --git-commit a11d5f06905f --approver operator
+   exit 0  {"approval_sha256": "sha256:28d8b75ded3cb20f6a2f2e7bc7140bd56c69d8d55163706af3d6583eb01e9285", "parser_sha256": "sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a", "report_sha256": "sha256:d8c6d700c4b6857ebe55b6e314d46311b5f3b5e1497132f3a393cbf7a53d6849", "seeded_activation_seq": 1}
+
+== scan
+   $ parser-repair --json --var-dir <temporary folder>/var scan --stream cisco-asa-acl --pipeline logs-cisco_asa.log-default --events <temporary folder>/inputs/events.jsonl --oracle <temporary folder>/inputs/oracle.json --old-events <temporary folder>/inputs/old_events.jsonl --index-mapping <temporary folder>/inputs/index_mapping.json --sigma-rules configs/corpus_v2/sigma_rules_ecs.yml
+   exit 0  {"case_ids": ["case-927c7748e16aa920"], "incident_digests": ["sha256:c6b0f174608b1fc579a5704329d9be02c92d4b17252fc41c5c6e75a75dfe89c2"], "incidents_count": 1, "reason_code": null}
+
+== submit (b1_v1)
+   $ parser-repair --json --var-dir <temporary folder>/var submit --case case-927c7748e16aa920 --stream cisco-asa-acl --method b1_v1 --run
+   exit 0  {"approval_sha256": null, "attempts_used": 1, "case_id": "case-927c7748e16aa920", "job_id": "job-ea02fed81264", "latest_receipt_sha256": "sha256:ef1230455548f31a9be0927f49806daceaa25875221c36702595b83910967b5b", "method": "b1_v1", "mode": "workflow", "queued_at": "2026-12-12T09:16:23Z", "reason_code": null, "report_available": true, "state": "awaiting_review", "stream": "cisco-asa-acl"}
+
+== approve
+   $ parser-repair --json --var-dir <temporary folder>/var approve --job job-ea02fed81264 --receipt sha256:ef1230455548f31a9be0927f49806daceaa25875221c36702595b83910967b5b --approver operator
+   exit 0  {"approval_kind": "receipt", "approval_sha256": "sha256:884c0794db9ee6ca1569896b1842ab39e2ddcbe678b545a7142ca42c13a2b572", "job_id": "job-ea02fed81264", "report_sha256": "sha256:c06d1cdb5dc8ea77a3e36cb17437f4dca1134451c8e7e1410614f5e19b039215", "state": "approved"}
+
+-- observation: before the release
+   sandbox-es, parser logs-cisco_asa.log-default: sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a (the deployed parser)
+   job job-ea02fed81264 (Database.get_job): state approved, reason_code None, approval in force
+   activation rows of stream cisco-asa-acl (seq action ok reason_code parser; ok NULL = claimed, no outcome):
+     1 activate ok=1 the deployed parser
+   ledger check (OutboxWriter.recover_and_verify): ok True, 4 records, chain head 4; before the check 0 records were not yet in run_records.jsonl; torn bytes cut 0; errors none
+   ledger records since the previous reading (seq step outcome reason_code raised_by):
+     1 approve_baseline ok None None
+     2 c1_scan drift_detected None C1 Monitor
+     3 awaiting_review ok None None
+     4 approve_receipt ok None None
+   status (parser-repair status, exit 0): refuse_run False, open alarms none, queue depth 0
+
+== activate, in a child process cut right after the write to sandbox-es
+   $ python -c <cut_release of scripts/real_crash_drill.py> <temporary folder>/var job-ea02fed81264 logs-cisco_asa.log-default
+     which runs: parser-repair --json --var-dir <temporary folder>/var activate --job job-ea02fed81264 --pipeline logs-cisco_asa.log-default
+   exit 86 after 1.1 s; answer of the command: none (it never answered)
+   last line the child wrote: {"cut_after_write_of": "logs-cisco_asa.log-default", "sandbox_es_answer": {"acknowledged": true}}
+   release lock locks/activation.lock, held by the child at the cut: free 0.00 s after the child's exit
+
+-- observation: right after the cut, before any recovery
+   sandbox-es, parser logs-cisco_asa.log-default: sha256:48703f0c7c70a2803f4f6eb8bdd816aa5900cc1392bf9b28e9f7831104b0d9b2 (the repair)
+   job job-ea02fed81264 (Database.get_job): state approved, reason_code None, approval in force
+   activation rows of stream cisco-asa-acl (seq action ok reason_code parser; ok NULL = claimed, no outcome):
+     1 activate ok=1 the deployed parser
+     2 activate ok=NULL the repair   job job-ea02fed81264
+   ledger check (OutboxWriter.recover_and_verify): ok True, 5 records, chain head 5; before the check 0 records were not yet in run_records.jsonl; torn bytes cut 0; errors none
+   ledger records since the previous reading (seq step outcome reason_code raised_by):
+     5 activation_claimed in_flight None None
+   status (parser-repair status, exit 0): refuse_run True, open alarms none, queue depth 0
+
+== submit (new work: proposer manual, queued, not run), before any recovery
+   $ parser-repair --json --var-dir <temporary folder>/var submit --case case-927c7748e16aa920 --stream cisco-asa-acl --method manual --manual configs/corpus_v2/test/reference_repairs/case_01_asa_acl_ftd_prefix.json
+   exit 2  no answer
+   refused: {"detail": "Release in progress or interrupted. Wait for it to finish or run startup-recover.", "http_status": 503, "reason_code": "refuse_run"}
+
+== startup-recover: the start-up check (the API runs it when it starts)
+   $ parser-repair --json --var-dir <temporary folder>/var startup-recover --stream cisco-asa-acl --pipeline logs-cisco_asa.log-default
+   exit 2  {"errors": ["release_unchecked:cisco-asa-acl"], "ok": false, "recovered_activations": 1, "recovered_jobs": [], "refuse_run": true}
+
+-- observation: after the start-up check
+   sandbox-es, parser logs-cisco_asa.log-default: sha256:48703f0c7c70a2803f4f6eb8bdd816aa5900cc1392bf9b28e9f7831104b0d9b2 (the repair)
+   job job-ea02fed81264 (Database.get_job): state activated, reason_code None, approval in force
+   activation rows of stream cisco-asa-acl (seq action ok reason_code parser; ok NULL = claimed, no outcome):
+     1 activate ok=1 the deployed parser
+     2 activate ok=1 the repair   job job-ea02fed81264
+   ledger check (OutboxWriter.recover_and_verify): ok True, 7 records, chain head 7; before the check 0 records were not yet in run_records.jsonl; torn bytes cut 0; errors none
+   ledger records since the previous reading (seq step outcome reason_code raised_by):
+     6 orphan_activation_recovered ok None None
+     7 alarm_raised alarm outcome_alarm C7 post-release replay
+   status (parser-repair status, exit 0): refuse_run True, open alarms ['outcome_alarm (C7 post-release replay)'], queue depth 0
+
+== submit (new work: proposer manual, queued, not run), after the start-up check
+   $ parser-repair --json --var-dir <temporary folder>/var submit --case case-927c7748e16aa920 --stream cisco-asa-acl --method manual --manual configs/corpus_v2/test/reference_repairs/case_01_asa_acl_ftd_prefix.json
+   exit 2  no answer
+   refused: {"detail": "Cannot submit jobs while system refuse_run alarm is active", "http_status": 503, "reason_code": "refuse_run"}
+
+== ack, before any restore
+   $ parser-repair --json --var-dir <temporary folder>/var ack --stream cisco-asa-acl --pipeline logs-cisco_asa.log-default --operator operator --reason "release interrupted after its write"
+   exit 2  no answer
+   refused: {"detail": "Cannot ack alarms: the check after release failed for job job-ea02fed81264 and its parser is still installed on 'cisco-asa-acl'; restore the stream first", "http_status": 409, "reason_code": "refuse_run"}
+
+== restore --reason outcome_alarm (the reason of the open alarm)
+   $ parser-repair --json --var-dir <temporary folder>/var restore --stream cisco-asa-acl --pipeline logs-cisco_asa.log-default --reason outcome_alarm --operator operator
+   exit 0  {"manifest_sha256": "sha256:5fa263ab06f84e422d9bfe61eb5e3763cb85faf54ce78ca5e10bb888c4d7b5bf", "ok": true, "parser_sha256": "sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a", "reason_code": "outcome_alarm", "reinstalled_prior_sha256": null, "seq": 3, "state": "restored", "stream": "cisco-asa-acl"}
+
+== reconcile
+   $ parser-repair --json --var-dir <temporary folder>/var reconcile --stream cisco-asa-acl --pipeline logs-cisco_asa.log-default
+   exit 0  {"detail": "Stream 'cisco-asa-acl' live sandbox-es digest matches approved activation", "expected_sha256": "sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a", "live_sha256": "sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a", "ok": true, "reason_code": null, "stream": "cisco-asa-acl"}
+
+== ack
+   $ parser-repair --json --var-dir <temporary folder>/var ack --stream cisco-asa-acl --pipeline logs-cisco_asa.log-default --operator operator --reason "previous parser restored after an interrupted release"
+   exit 0  {"acked": true, "refuse_run": false, "seq": 12}
+
+-- observation: at the end
+   sandbox-es, parser logs-cisco_asa.log-default: sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a (the deployed parser)
+   job job-ea02fed81264 (Database.get_job): state activated, reason_code None, approval revoked
+   activation rows of stream cisco-asa-acl (seq action ok reason_code parser; ok NULL = claimed, no outcome):
+     1 activate ok=1 the deployed parser
+     2 activate ok=1 the repair   job job-ea02fed81264
+     3 restore ok=1 outcome_alarm the deployed parser
+   ledger check (OutboxWriter.recover_and_verify): ok True, 12 records, chain head 12; before the check 0 records were not yet in run_records.jsonl; torn bytes cut 0; errors none
+   ledger records since the previous reading (seq step outcome reason_code raised_by):
+     8 revoke_approval revoked approval_revoked C8 Report and approval
+     9 alarm_raised alarm approval_revoked C8 Report and approval
+     10 restore_claimed in_flight outcome_alarm operator
+     11 restore ok outcome_alarm operator
+     12 alarm_acked ok None operator
+   status (parser-repair status, exit 0): refuse_run False, open alarms none, queue depth 0
+
+== submit (new work: proposer manual, queued, not run), at the end
+   $ parser-repair --json --var-dir <temporary folder>/var submit --case case-927c7748e16aa920 --stream cisco-asa-acl --method manual --manual configs/corpus_v2/test/reference_repairs/case_01_asa_acl_ftd_prefix.json
+   exit 0  {"approval_sha256": null, "attempts_used": 0, "case_id": "case-927c7748e16aa920", "job_id": "job-12fa9d6231c3", "latest_receipt_sha256": null, "method": "manual", "mode": "workflow", "queued_at": "2026-12-12T09:16:37Z", "reason_code": null, "report_available": false, "state": "queued", "stream": "cisco-asa-acl", "timings_ms": null}
+
+== sandbox-es at the end: sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a (the deployed parser), as a walk of scripts/live_lifecycle.py leaves it; nothing written by the drill
+
+Outcome in short (the same fields for every run of the drill):
+  {"ack": {"exit": 0, "refuse_run": false}, "after_cut": {"activations": ["1 activate ok=1 the deployed parser", "2 activate ok=NULL the repair"], "approval": "in force", "in_flight": 1, "job": "approved", "ledger_ok": true, "open_alarms": [], "records": 5, "refuse_run": true, "release_activation": "2 activate ok=NULL the repair", "sandbox": "the repair", "submit": "refused (refuse_run)", "submit_method": "manual"}, "after_startup": {"ack": "refused (refuse_run)", "activations": ["1 activate ok=1 the deployed parser", "2 activate ok=1 the repair"], "approval": "in force", "in_flight": 0, "job": "activated", "ledger_ok": true, "open_alarms": ["outcome_alarm (C7 post-release replay)"], "records": 7, "refuse_run": true, "release_activation": "2 activate ok=1 the repair", "sandbox": "the repair", "submit": "refused (refuse_run)", "submit_method": "manual"}, "before": {"activations": ["1 activate ok=1 the deployed parser"], "approval": "in force", "in_flight": 0, "job": "approved", "ledger_ok": true, "open_alarms": [], "records": 4, "refuse_run": false, "release_activation": "none", "sandbox": "the deployed parser"}, "cut": {"answered": false, "exit": 86, "lock": "free", "sandbox_es_answer": {"acknowledged": true}}, "end": {"activations": ["1 activate ok=1 the deployed parser", "2 activate ok=1 the repair", "3 restore ok=1 outcome_alarm the deployed parser"], "approval": "revoked", "in_flight": 0, "job": "activated", "ledger_ok": true, "open_alarms": [], "records": 12, "refuse_run": false, "release_activation": "2 activate ok=1 the repair", "sandbox": "the deployed parser", "submit": "accepted (queued)", "submit_method": "manual"}, "node_left_by": "nothing to write", "reconcile": {"exit": 0, "ok": true}, "restore": {"exit": 0, "parser": "the deployed parser", "reason": "outcome_alarm"}, "startup_recover": {"errors": ["release_unchecked:cisco-asa-acl"], "exit": 2, "ok": false, "recovered_activations": 1, "recovered_jobs": [], "refuse_run": true}}
+
+Result. The child process running `parser-repair activate` ended with exit code 86 right after sandbox-es acknowledged the write ({"acknowledged": true}), without answering. sandbox-es then held the repair; the release's activation row was '2 activate ok=NULL the repair' and the job was approved. Until something ran the start-up check, `status` reported refuse_run True and a new job of the case (manual) was refused (refuse_run). In a fresh process, `startup-recover` (exit 2) reported recovered_activations 1, errors ['release_unchecked:cisco-asa-acl'] and refuse_run True: the activation became '2 activate ok=1 the repair', the job activated, sandbox-es still held the repair, and the open alarms were ['outcome_alarm (C7 post-release replay)']. With that, a new job of the case (manual) was refused (refuse_run) and an acknowledgement alone was refused (refuse_run). `restore --reason outcome_alarm` (exit 0) installed the deployed parser; `reconcile` answered ok True; `ack` (exit 0) answered refuse_run False; then a new job of the case (manual) was accepted (queued). At the end sandbox-es held the deployed parser, the job was activated with its approval revoked, 0 activation(s) were without an outcome, and the ledger's hash chain verified at 4 of 4 readings (12 records at the end). The next start recovered the interrupted release: it settled the activation by what sandbox-es held, refused new work until an operator had put the previous approved parser back and acknowledged, and left the record and the node in agreement.

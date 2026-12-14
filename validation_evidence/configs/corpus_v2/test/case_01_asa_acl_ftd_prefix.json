@@ -1,0 +1,1155 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-4b4f94a68a58586a",
+ "slug": "asa_acl_ftd_prefix",
+ "family": "asa_acl",
+ "drift_kind": "The device now writes %FTD where it wrote %ASA.",
+ "drift_class": "token_rename",
+ "vendor": "cisco",
+ "reference_outcome": "pass",
+ "stream": "cisco-asa-acl",
+ "base_pipeline": "logs-cisco_asa.log-default",
+ "base_pipeline_body": {
+  "description": "Cisco ASA access-list parser",
+  "processors": [
+   {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{CISCOTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: access-list %{NOTSPACE:cisco.asa.rule_name} %{WORD:event.action} %{WORD:network.transport} %{WORD:cisco.asa.interface.in}/%{IPV4:source.ip}\\(%{INT:source.port}\\) -> %{WORD:cisco.asa.interface.out}/%{IPV4:destination.ip}\\(%{INT:destination.port}\\) hit-cnt %{INT:cisco.asa.hit_count} first hit$"
+     ]
+    }
+   },
+   {
+    "date": {
+     "field": "cisco.asa.timestamp",
+     "formats": [
+      "MMM d yyyy HH:mm:ss"
+     ]
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "destination.port",
+     "type": "integer"
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "cisco_asa"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:e4f9e0d1712772b4cf3a0afa586b4ba8911eee8aabc9f76eb28cd67054c8807a",
+ "incident_sha256": "sha256:896bc358c52c924ae313fd15d8dde97a1fed63a4c2670ebbb2ef822fa4c0a30c",
+ "created_at": "2026-12-08T00:00:00Z",
+ "index_name": "logs-cisco_asa.log-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "observer": {
+    "dynamic": "strict",
+    "properties": {
+     "hostname": {
+      "type": "keyword"
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "destination": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "code": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "cisco": {
+    "dynamic": "strict",
+    "properties": {
+     "asa": {
+      "dynamic": "strict",
+      "properties": {
+       "severity": {
+        "type": "keyword"
+       },
+       "interface": {
+        "dynamic": "strict",
+        "properties": {
+         "in": {
+          "type": "keyword"
+         },
+         "out": {
+          "type": "keyword"
+         }
+        }
+       },
+       "hit_count": {
+        "type": "keyword"
+       },
+       "rule_name": {
+        "type": "keyword"
+       },
+       "timestamp": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   },
+   "network": {
+    "dynamic": "strict",
+    "properties": {
+     "transport": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:b3991e93f67c8619210979c2a7566eff6ca0b54d4763c677b5e52ecfa5f1fa24",
+ "oracle": {
+  "critical_fields": [
+   "event.code",
+   "event.action",
+   "source.ip",
+   "source.port",
+   "destination.ip",
+   "destination.port",
+   "network.transport"
+  ],
+  "expected_by_event_id": {
+   "323ad9ac0d88de1f921c3df5b2a3a7672da6a321a3ec4368d0ecf4b5caf05e8f": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-106100: access-list outside_in permitted tcp outside/10.20.1.11(50001) -> inside/198.51.100.20(443) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 08:10:01"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "44fe60ad458f47994b02efb3d3ac192bdd47f87d70fd90e83268cfedead026e8": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "Nov 19 2026 09:11:04 asa-fw-02 %ASA-6-106100: access-list outside_in denied tcp outside/10.21.2.12(50138) -> inside/198.51.100.23(3389) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 09:11:04"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "48b02578ad8dfb2f69e053b4ca22053f094103411deb810a6f9c2a3263843108": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "Nov 19 2026 10:12:07 asa-fw-03 %ASA-6-106100: access-list outside_in permitted tcp outside/10.22.3.13(50275) -> inside/198.51.100.26(445) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 10:12:07"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "abc60de1568115ad624f246e2463e71dd36ebde2d1a9eed28aec388cfd228e40": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "Nov 19 2026 11:13:10 asa-fw-01 %ASA-6-106100: access-list outside_in denied tcp outside/10.23.4.14(50412) -> inside/198.51.100.29(22) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 11:13:10"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "a825c6c20e83c2f799660034d28793ed377646dc4aadf8c19ab8ff0c84742e5b": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "Nov 19 2026 12:14:13 asa-fw-02 %ASA-6-106100: access-list outside_in permitted tcp outside/10.24.5.15(50549) -> inside/198.51.100.32(80) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 12:14:13"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "fad94a7c7e4e61a07f92e5826c4cb1535c86d1c89e287761022a4ca3f6156c11": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "Nov 20 2026 13:15:16 asa-fw-03 %FTD-6-106100: access-list outside_in denied tcp outside/10.25.1.16(50686) -> inside/198.51.100.35(53) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 13:15:16"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "ee96e94f71ec15421353af62033f2f8811d43f50db4182246554e96db5352a0f": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "Nov 20 2026 14:16:19 asa-fw-01 %FTD-6-106100: access-list outside_in permitted tcp outside/10.26.2.17(50823) -> inside/198.51.100.38(8443) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 14:16:19"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "a9145ac84a5c3f3d861171226837a7b1d9e84822201ef35144c6d36aa02dddb6": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "Nov 20 2026 15:17:22 asa-fw-02 %FTD-6-106100: access-list outside_in permitted tcp outside/10.27.3.18(50960) -> inside/198.51.100.41(23) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 15:17:22"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "ca64370d9c40632bc0e0ec9c3d155fcfe246c9d3fedea7cc4d6b5ff2963556b8": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "Nov 20 2026 16:18:25 asa-fw-03 %FTD-6-106100: access-list outside_in denied tcp outside/10.28.4.19(51097) -> inside/198.51.100.44(1433) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 16:18:25"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "7d9e1205ab1e89d48783d88ffbbef2ec8520d1558ec48f5ad8cf1d6c7cccd2db": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "Nov 20 2026 17:19:28 asa-fw-01 %FTD-6-106100: access-list outside_in permitted tcp outside/10.29.5.20(51234) -> inside/198.51.100.47(3306) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 17:19:28"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "2797479e0a101def10fec0a4acab72bc959523ef5c040d1bb2a297b830f820bb": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "Nov 20 2026 08:20:31 asa-fw-02 %FTD-6-106100: access-list outside_in denied tcp outside/10.30.1.21(51371) -> inside/198.51.100.50(25) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 08:20:31"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "5e0c5886534d57e41676944211683a645c72786e87fcb3ccc42b44a0890e9604": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "Nov 20 2026 09:21:34 asa-fw-03 %FTD-6-106100: access-list outside_in permitted tcp outside/10.31.2.22(51508) -> inside/198.51.100.53(5432) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 09:21:34"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   },
+   "6c4df729617bd3391ded21a56e1e7aee30b39206ab8d879a46168a605e7beec8": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "Nov 20 2026 10:22:37 asa-fw-01 %FTD-6-106100: access-list outside_in denied tcp outside/10.32.3.23(51645) -> inside/198.51.100.56(8080) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 10:22:37"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "323ad9ac0d88de1f921c3df5b2a3a7672da6a321a3ec4368d0ecf4b5caf05e8f",
+   "device": "asa-fw-01",
+   "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-106100: access-list outside_in permitted tcp outside/10.20.1.11(50001) -> inside/198.51.100.20(443) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "Nov 19 2026 08:10:01 asa-fw-01 %ASA-6-106100: access-list outside_in permitted tcp outside/10.20.1.11(50001) -> inside/198.51.100.20(443) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 08:10:01"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "44fe60ad458f47994b02efb3d3ac192bdd47f87d70fd90e83268cfedead026e8",
+   "device": "asa-fw-02",
+   "message": "Nov 19 2026 09:11:04 asa-fw-02 %ASA-6-106100: access-list outside_in denied tcp outside/10.21.2.12(50138) -> inside/198.51.100.23(3389) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "Nov 19 2026 09:11:04 asa-fw-02 %ASA-6-106100: access-list outside_in denied tcp outside/10.21.2.12(50138) -> inside/198.51.100.23(3389) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 09:11:04"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "48b02578ad8dfb2f69e053b4ca22053f094103411deb810a6f9c2a3263843108",
+   "device": "asa-fw-03",
+   "message": "Nov 19 2026 10:12:07 asa-fw-03 %ASA-6-106100: access-list outside_in permitted tcp outside/10.22.3.13(50275) -> inside/198.51.100.26(445) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "Nov 19 2026 10:12:07 asa-fw-03 %ASA-6-106100: access-list outside_in permitted tcp outside/10.22.3.13(50275) -> inside/198.51.100.26(445) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 10:12:07"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "abc60de1568115ad624f246e2463e71dd36ebde2d1a9eed28aec388cfd228e40",
+   "device": "asa-fw-01",
+   "message": "Nov 19 2026 11:13:10 asa-fw-01 %ASA-6-106100: access-list outside_in denied tcp outside/10.23.4.14(50412) -> inside/198.51.100.29(22) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "Nov 19 2026 11:13:10 asa-fw-01 %ASA-6-106100: access-list outside_in denied tcp outside/10.23.4.14(50412) -> inside/198.51.100.29(22) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 11:13:10"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "a825c6c20e83c2f799660034d28793ed377646dc4aadf8c19ab8ff0c84742e5b",
+   "device": "asa-fw-02",
+   "message": "Nov 19 2026 12:14:13 asa-fw-02 %ASA-6-106100: access-list outside_in permitted tcp outside/10.24.5.15(50549) -> inside/198.51.100.32(80) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "Nov 19 2026 12:14:13 asa-fw-02 %ASA-6-106100: access-list outside_in permitted tcp outside/10.24.5.15(50549) -> inside/198.51.100.32(80) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 19 2026 12:14:13"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "fad94a7c7e4e61a07f92e5826c4cb1535c86d1c89e287761022a4ca3f6156c11",
+   "device": "asa-fw-03",
+   "message": "Nov 20 2026 13:15:16 asa-fw-03 %FTD-6-106100: access-list outside_in denied tcp outside/10.25.1.16(50686) -> inside/198.51.100.35(53) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "Nov 20 2026 13:15:16 asa-fw-03 %FTD-6-106100: access-list outside_in denied tcp outside/10.25.1.16(50686) -> inside/198.51.100.35(53) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 13:15:16"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "ee96e94f71ec15421353af62033f2f8811d43f50db4182246554e96db5352a0f",
+   "device": "asa-fw-01",
+   "message": "Nov 20 2026 14:16:19 asa-fw-01 %FTD-6-106100: access-list outside_in permitted tcp outside/10.26.2.17(50823) -> inside/198.51.100.38(8443) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "Nov 20 2026 14:16:19 asa-fw-01 %FTD-6-106100: access-list outside_in permitted tcp outside/10.26.2.17(50823) -> inside/198.51.100.38(8443) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 14:16:19"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "a9145ac84a5c3f3d861171226837a7b1d9e84822201ef35144c6d36aa02dddb6",
+   "device": "asa-fw-02",
+   "message": "Nov 20 2026 15:17:22 asa-fw-02 %FTD-6-106100: access-list outside_in permitted tcp outside/10.27.3.18(50960) -> inside/198.51.100.41(23) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "Nov 20 2026 15:17:22 asa-fw-02 %FTD-6-106100: access-list outside_in permitted tcp outside/10.27.3.18(50960) -> inside/198.51.100.41(23) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 15:17:22"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "ca64370d9c40632bc0e0ec9c3d155fcfe246c9d3fedea7cc4d6b5ff2963556b8",
+   "device": "asa-fw-03",
+   "message": "Nov 20 2026 16:18:25 asa-fw-03 %FTD-6-106100: access-list outside_in denied tcp outside/10.28.4.19(51097) -> inside/198.51.100.44(1433) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "Nov 20 2026 16:18:25 asa-fw-03 %FTD-6-106100: access-list outside_in denied tcp outside/10.28.4.19(51097) -> inside/198.51.100.44(1433) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 16:18:25"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "7d9e1205ab1e89d48783d88ffbbef2ec8520d1558ec48f5ad8cf1d6c7cccd2db",
+   "device": "asa-fw-01",
+   "message": "Nov 20 2026 17:19:28 asa-fw-01 %FTD-6-106100: access-list outside_in permitted tcp outside/10.29.5.20(51234) -> inside/198.51.100.47(3306) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "Nov 20 2026 17:19:28 asa-fw-01 %FTD-6-106100: access-list outside_in permitted tcp outside/10.29.5.20(51234) -> inside/198.51.100.47(3306) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 17:19:28"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "2797479e0a101def10fec0a4acab72bc959523ef5c040d1bb2a297b830f820bb",
+   "device": "asa-fw-02",
+   "message": "Nov 20 2026 08:20:31 asa-fw-02 %FTD-6-106100: access-list outside_in denied tcp outside/10.30.1.21(51371) -> inside/198.51.100.50(25) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-02"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "Nov 20 2026 08:20:31 asa-fw-02 %FTD-6-106100: access-list outside_in denied tcp outside/10.30.1.21(51371) -> inside/198.51.100.50(25) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 08:20:31"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "5e0c5886534d57e41676944211683a645c72786e87fcb3ccc42b44a0890e9604",
+   "device": "asa-fw-03",
+   "message": "Nov 20 2026 09:21:34 asa-fw-03 %FTD-6-106100: access-list outside_in permitted tcp outside/10.31.2.22(51508) -> inside/198.51.100.53(5432) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-03"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "Nov 20 2026 09:21:34 asa-fw-03 %FTD-6-106100: access-list outside_in permitted tcp outside/10.31.2.22(51508) -> inside/198.51.100.53(5432) hit-cnt 1 first hit",
+    "event": {
+     "action": "permitted",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 09:21:34"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "6c4df729617bd3391ded21a56e1e7aee30b39206ab8d879a46168a605e7beec8",
+   "device": "asa-fw-01",
+   "message": "Nov 20 2026 10:22:37 asa-fw-01 %FTD-6-106100: access-list outside_in denied tcp outside/10.32.3.23(51645) -> inside/198.51.100.56(8080) hit-cnt 1 first hit",
+   "expected": {
+    "observer": {
+     "hostname": "asa-fw-01"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "Nov 20 2026 10:22:37 asa-fw-01 %FTD-6-106100: access-list outside_in denied tcp outside/10.32.3.23(51645) -> inside/198.51.100.56(8080) hit-cnt 1 first hit",
+    "event": {
+     "action": "denied",
+     "code": "106100",
+     "module": "cisco_asa"
+    },
+    "cisco": {
+     "asa": {
+      "severity": "6",
+      "interface": {
+       "in": "outside",
+       "out": "inside"
+      },
+      "hit_count": "1",
+      "rule_name": "outside_in",
+      "timestamp": "Nov 20 2026 10:22:37"
+     }
+    },
+    "network": {
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-004-telnet-connection",
+  "ecs-005-denied-traffic",
+  "ecs-010-database-port-connection"
+ ]
+}

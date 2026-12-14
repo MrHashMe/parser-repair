@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "The byte count is now two columns (sent, received); the total needs arithmetic."
+}

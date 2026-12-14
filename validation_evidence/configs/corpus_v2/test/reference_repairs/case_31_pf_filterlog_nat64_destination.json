@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "The destination is now written as a NAT64 address (64:ff9b::/96) that holds the IPv4 address in hexadecimal; turning it back needs arithmetic."
+}

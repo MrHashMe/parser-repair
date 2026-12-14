@@ -1,0 +1,34 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-cisco_asa.log-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^(?:%{CISCOTIMESTAMP:cisco.asa.timestamp}|%{TIMESTAMP_ISO8601:cisco.asa.timestamp}) %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: Built %{WORD:network.direction} %{WORD:network.transport} connection %{INT:network.connection_id} for %{WORD:cisco.asa.interface.in}:%{IPV4:source.ip}/%{INT:source.port} to %{WORD:cisco.asa.interface.out}:%{IPV4:destination.ip}/%{INT:destination.port}$"
+     ]
+    }
+   }
+  },
+  {
+   "op": "replace",
+   "pipeline": "logs-cisco_asa.log-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "date": {
+     "field": "cisco.asa.timestamp",
+     "formats": [
+      "MMM d yyyy HH:mm:ss",
+      "ISO8601"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The timestamp is now ISO 8601 instead of 'Nov 20 2026 08:15:16'."
+}

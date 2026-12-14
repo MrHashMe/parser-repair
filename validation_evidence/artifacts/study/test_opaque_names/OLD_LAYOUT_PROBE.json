@@ -1,0 +1,27 @@
+{
+ "date": "2026-12-08",
+ "elasticsearch": "9.5.4",
+ "lines": [
+  {
+   "accepted repair": "rejected",
+   "case": "pf_filterlog_ipv6_layout",
+   "deployed parser": "parsed",
+   "line": "the sub-rule, anchor and ECN columns empty",
+   "reference repair": "parsed"
+  },
+  {
+   "accepted repair": "rejected",
+   "case": "pf_filterlog_label_column_added",
+   "deployed parser": "parsed",
+   "line": "the sub-rule, anchor and ECN columns empty",
+   "reference repair": "parsed"
+  },
+  {
+   "accepted repair": "rejected",
+   "case": "zeek_conn_iso_timestamps",
+   "deployed parser": "parsed",
+   "line": "IPv6 addresses in both address columns",
+   "reference repair": "parsed"
+  }
+ ]
+}

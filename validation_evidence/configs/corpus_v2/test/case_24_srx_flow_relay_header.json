@@ -1,0 +1,1227 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-e86cd3748bec928d",
+ "slug": "srx_flow_relay_header",
+ "family": "srx_flow",
+ "drift_kind": "A relay now strips the priority and version, so a line starts with its time.",
+ "drift_class": "wrapper",
+ "vendor": "juniper",
+ "reference_outcome": "pass",
+ "stream": "juniper-srx",
+ "base_pipeline": "logs-juniper.srx-default",
+ "base_pipeline_body": {
+  "description": "Juniper SRX session parser",
+  "processors": [
+   {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^<%{NONNEGINT}>1 %{TIMESTAMP_ISO8601:juniper.srx.timestamp} %{HOSTNAME:observer.hostname} RT_FLOW - %{WORD:juniper.srx.tag} \\[junos@%{INT:juniper.srx.enterprise} %{GREEDYDATA:juniper.srx.pairs}\\]$"
+     ]
+    }
+   },
+   {
+    "kv": {
+     "field": "juniper.srx.pairs",
+     "field_split": " ",
+     "value_split": "=",
+     "target_field": "juniper.srx",
+     "trim_value": "\""
+    }
+   },
+   {
+    "rename": {
+     "field": "juniper.srx.source-address",
+     "target_field": "source.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "juniper.srx.source-port",
+     "target_field": "source.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "juniper.srx.destination-address",
+     "target_field": "destination.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "juniper.srx.destination-port",
+     "target_field": "destination.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "juniper.srx.username",
+     "target_field": "user.name"
+    }
+   },
+   {
+    "rename": {
+     "field": "juniper.srx.session-id-32",
+     "target_field": "juniper.srx.session_id"
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "destination.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "juniper.srx.session_id",
+     "type": "long"
+    }
+   },
+   {
+    "set": {
+     "field": "event.action",
+     "copy_from": "juniper.srx.tag"
+    }
+   },
+   {
+    "gsub": {
+     "field": "event.action",
+     "pattern": "^RT_FLOW_SESSION_CREATE$",
+     "replacement": "accept"
+    }
+   },
+   {
+    "gsub": {
+     "field": "event.action",
+     "pattern": "^RT_FLOW_SESSION_DENY$",
+     "replacement": "deny"
+    }
+   },
+   {
+    "date": {
+     "field": "juniper.srx.timestamp",
+     "formats": [
+      "ISO8601"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "juniper"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:a4fd1a12fe7858777595f3b1000a45b944b6ab365cf5ac3e5c72b34085e012b8",
+ "incident_sha256": "sha256:1852a07c07ddddcb0545a99f43005f3049686541134d79add9a8e5e91a10ca3c",
+ "created_at": "2026-12-08T00:00:00Z",
+ "index_name": "logs-juniper.srx-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "observer": {
+    "dynamic": "strict",
+    "properties": {
+     "hostname": {
+      "type": "keyword"
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "destination": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "juniper": {
+    "dynamic": "strict",
+    "properties": {
+     "srx": {
+      "dynamic": "strict",
+      "properties": {
+       "source-zone-name": {
+        "type": "keyword"
+       },
+       "destination-zone-name": {
+        "type": "keyword"
+       },
+       "enterprise": {
+        "type": "keyword"
+       },
+       "policy-name": {
+        "type": "keyword"
+       },
+       "protocol-id": {
+        "type": "keyword"
+       },
+       "session_id": {
+        "type": "long"
+       },
+       "tag": {
+        "type": "keyword"
+       },
+       "pairs": {
+        "type": "keyword"
+       },
+       "timestamp": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "user": {
+    "dynamic": "strict",
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:a0a554641d84f04fa2a792956bc2f1e3e14a5c7a39e3e728e4652ae90a5fcc29",
+ "oracle": {
+  "critical_fields": [
+   "source.ip",
+   "source.port",
+   "destination.ip",
+   "destination.port",
+   "user.name",
+   "event.action"
+  ],
+  "expected_by_event_id": {
+   "8b1f3edccd6fb4f075e55d2b42abea4b2871f638355c1ba6d51ae13df7c054ee": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "<14>1 2026-11-19T08:10:01.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.20.1.11\" source-port=\"50001\" destination-address=\"198.51.100.20\" destination-port=\"443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400100\" username=\"alice\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400100,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.20.1.11\" source-port=\"50001\" destination-address=\"198.51.100.20\" destination-port=\"443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400100\" username=\"alice\"",
+      "timestamp": "2026-11-19T08:10:01.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "alice"
+    }
+   },
+   "f0fd046aa109be2f536e495831c23b4e45d0f0ecaa60c4ba01fa675fede8a267": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "<14>1 2026-11-19T09:11:04.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.21.2.12\" source-port=\"50138\" destination-address=\"198.51.100.23\" destination-port=\"3389\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400101\" username=\"root\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400101,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.21.2.12\" source-port=\"50138\" destination-address=\"198.51.100.23\" destination-port=\"3389\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400101\" username=\"root\"",
+      "timestamp": "2026-11-19T09:11:04.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "1d6fbc132f7240beafe8c10d2c229bea4cb07b0d1cbd4308a3954776bcfd0a88": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "<14>1 2026-11-19T10:12:07.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.22.3.13\" source-port=\"50275\" destination-address=\"198.51.100.26\" destination-port=\"445\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400102\" username=\"bob\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400102,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.22.3.13\" source-port=\"50275\" destination-address=\"198.51.100.26\" destination-port=\"445\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400102\" username=\"bob\"",
+      "timestamp": "2026-11-19T10:12:07.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "bob"
+    }
+   },
+   "81a6ae8868fef445addc7665a71ac2631e6a9ddbe485fcb18747ea4550ebbeee": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "<14>1 2026-11-19T11:13:10.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.23.4.14\" source-port=\"50412\" destination-address=\"198.51.100.29\" destination-port=\"22\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400103\" username=\"admin\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400103,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.23.4.14\" source-port=\"50412\" destination-address=\"198.51.100.29\" destination-port=\"22\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400103\" username=\"admin\"",
+      "timestamp": "2026-11-19T11:13:10.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "admin"
+    }
+   },
+   "b9acb8cb34d61690a06fd48c42452db39506166ea59a9829c496c03c6ea508a8": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "<14>1 2026-11-19T12:14:13.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.24.5.15\" source-port=\"50549\" destination-address=\"198.51.100.32\" destination-port=\"80\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400104\" username=\"carol\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400104,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.24.5.15\" source-port=\"50549\" destination-address=\"198.51.100.32\" destination-port=\"80\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400104\" username=\"carol\"",
+      "timestamp": "2026-11-19T12:14:13.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "carol"
+    }
+   },
+   "cfe978f0f9947e2f6e8e6c3df67c305afdaf7c579be714af47dbb567b8ee75a8": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "2026-11-20T13:15:16.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.25.1.16\" source-port=\"50686\" destination-address=\"198.51.100.35\" destination-port=\"53\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400105\" username=\"svc-backup\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400105,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.25.1.16\" source-port=\"50686\" destination-address=\"198.51.100.35\" destination-port=\"53\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400105\" username=\"svc-backup\"",
+      "timestamp": "2026-11-20T13:15:16.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "svc-backup"
+    }
+   },
+   "e17de1e2c49422889b728478975edce20f34225644ebe7acd7021789dc9e0cda": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "2026-11-20T14:16:19.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.26.2.17\" source-port=\"50823\" destination-address=\"198.51.100.38\" destination-port=\"8443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400106\" username=\"dave\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400106,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.26.2.17\" source-port=\"50823\" destination-address=\"198.51.100.38\" destination-port=\"8443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400106\" username=\"dave\"",
+      "timestamp": "2026-11-20T14:16:19.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "dave"
+    }
+   },
+   "f0d91f9dbd056f94fa8f56c7943c69f88c033ef97efa3b1f45afbdd1d9fe1b14": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "2026-11-20T15:17:22.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.27.3.18\" source-port=\"50960\" destination-address=\"198.51.100.41\" destination-port=\"23\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400107\" username=\"administrator\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400107,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.27.3.18\" source-port=\"50960\" destination-address=\"198.51.100.41\" destination-port=\"23\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400107\" username=\"administrator\"",
+      "timestamp": "2026-11-20T15:17:22.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "administrator"
+    }
+   },
+   "79b67aeb7f0ddf6b90cdbe365d9337b0948cf9ae4292be93e59fa14f4b733c81": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "2026-11-20T16:18:25.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.28.4.19\" source-port=\"51097\" destination-address=\"198.51.100.44\" destination-port=\"1433\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400108\" username=\"erin\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400108,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.28.4.19\" source-port=\"51097\" destination-address=\"198.51.100.44\" destination-port=\"1433\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400108\" username=\"erin\"",
+      "timestamp": "2026-11-20T16:18:25.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "erin"
+    }
+   },
+   "17a028b0d9b4b610ec22e66a9b9ebe8c6a73d20323da7a4462c300d67bea41a7": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "2026-11-20T17:19:28.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.29.5.20\" source-port=\"51234\" destination-address=\"198.51.100.47\" destination-port=\"3306\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400109\" username=\"frank\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400109,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.29.5.20\" source-port=\"51234\" destination-address=\"198.51.100.47\" destination-port=\"3306\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400109\" username=\"frank\"",
+      "timestamp": "2026-11-20T17:19:28.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "frank"
+    }
+   },
+   "a72817da6979d81a82d2e71f5592c99e1f965f6605460ba09dc2a0c272c61919": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "2026-11-20T08:20:31.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.30.1.21\" source-port=\"51371\" destination-address=\"198.51.100.50\" destination-port=\"25\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400110\" username=\"root\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400110,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.30.1.21\" source-port=\"51371\" destination-address=\"198.51.100.50\" destination-port=\"25\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400110\" username=\"root\"",
+      "timestamp": "2026-11-20T08:20:31.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "b491bdc65b45f2c6c287a57280d401da5bc6ea88b24916c24219919d4da72d24": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "2026-11-20T09:21:34.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.31.2.22\" source-port=\"51508\" destination-address=\"198.51.100.53\" destination-port=\"5432\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400111\" username=\"grace\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400111,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.31.2.22\" source-port=\"51508\" destination-address=\"198.51.100.53\" destination-port=\"5432\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400111\" username=\"grace\"",
+      "timestamp": "2026-11-20T09:21:34.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "grace"
+    }
+   },
+   "594605f635719acb52b5da0a7b2331b4f962fe530a16f907d59ba6b506291719": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "2026-11-20T10:22:37.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.32.3.23\" source-port=\"51645\" destination-address=\"198.51.100.56\" destination-port=\"8080\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400112\" username=\"admin\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400112,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.32.3.23\" source-port=\"51645\" destination-address=\"198.51.100.56\" destination-port=\"8080\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400112\" username=\"admin\"",
+      "timestamp": "2026-11-20T10:22:37.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "8b1f3edccd6fb4f075e55d2b42abea4b2871f638355c1ba6d51ae13df7c054ee",
+   "device": "srx-01",
+   "message": "<14>1 2026-11-19T08:10:01.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.20.1.11\" source-port=\"50001\" destination-address=\"198.51.100.20\" destination-port=\"443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400100\" username=\"alice\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "<14>1 2026-11-19T08:10:01.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.20.1.11\" source-port=\"50001\" destination-address=\"198.51.100.20\" destination-port=\"443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400100\" username=\"alice\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400100,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.20.1.11\" source-port=\"50001\" destination-address=\"198.51.100.20\" destination-port=\"443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400100\" username=\"alice\"",
+      "timestamp": "2026-11-19T08:10:01.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "alice"
+    }
+   }
+  },
+  {
+   "event_id": "f0fd046aa109be2f536e495831c23b4e45d0f0ecaa60c4ba01fa675fede8a267",
+   "device": "srx-02",
+   "message": "<14>1 2026-11-19T09:11:04.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.21.2.12\" source-port=\"50138\" destination-address=\"198.51.100.23\" destination-port=\"3389\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400101\" username=\"root\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "<14>1 2026-11-19T09:11:04.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.21.2.12\" source-port=\"50138\" destination-address=\"198.51.100.23\" destination-port=\"3389\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400101\" username=\"root\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400101,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.21.2.12\" source-port=\"50138\" destination-address=\"198.51.100.23\" destination-port=\"3389\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400101\" username=\"root\"",
+      "timestamp": "2026-11-19T09:11:04.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "root"
+    }
+   }
+  },
+  {
+   "event_id": "1d6fbc132f7240beafe8c10d2c229bea4cb07b0d1cbd4308a3954776bcfd0a88",
+   "device": "srx-03",
+   "message": "<14>1 2026-11-19T10:12:07.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.22.3.13\" source-port=\"50275\" destination-address=\"198.51.100.26\" destination-port=\"445\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400102\" username=\"bob\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "<14>1 2026-11-19T10:12:07.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.22.3.13\" source-port=\"50275\" destination-address=\"198.51.100.26\" destination-port=\"445\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400102\" username=\"bob\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400102,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.22.3.13\" source-port=\"50275\" destination-address=\"198.51.100.26\" destination-port=\"445\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400102\" username=\"bob\"",
+      "timestamp": "2026-11-19T10:12:07.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "bob"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "81a6ae8868fef445addc7665a71ac2631e6a9ddbe485fcb18747ea4550ebbeee",
+   "device": "srx-01",
+   "message": "<14>1 2026-11-19T11:13:10.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.23.4.14\" source-port=\"50412\" destination-address=\"198.51.100.29\" destination-port=\"22\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400103\" username=\"admin\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "<14>1 2026-11-19T11:13:10.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.23.4.14\" source-port=\"50412\" destination-address=\"198.51.100.29\" destination-port=\"22\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400103\" username=\"admin\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400103,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.23.4.14\" source-port=\"50412\" destination-address=\"198.51.100.29\" destination-port=\"22\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400103\" username=\"admin\"",
+      "timestamp": "2026-11-19T11:13:10.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  },
+  {
+   "event_id": "b9acb8cb34d61690a06fd48c42452db39506166ea59a9829c496c03c6ea508a8",
+   "device": "srx-02",
+   "message": "<14>1 2026-11-19T12:14:13.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.24.5.15\" source-port=\"50549\" destination-address=\"198.51.100.32\" destination-port=\"80\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400104\" username=\"carol\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "<14>1 2026-11-19T12:14:13.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.24.5.15\" source-port=\"50549\" destination-address=\"198.51.100.32\" destination-port=\"80\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400104\" username=\"carol\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400104,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.24.5.15\" source-port=\"50549\" destination-address=\"198.51.100.32\" destination-port=\"80\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400104\" username=\"carol\"",
+      "timestamp": "2026-11-19T12:14:13.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "carol"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "cfe978f0f9947e2f6e8e6c3df67c305afdaf7c579be714af47dbb567b8ee75a8",
+   "device": "srx-03",
+   "message": "2026-11-20T13:15:16.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.25.1.16\" source-port=\"50686\" destination-address=\"198.51.100.35\" destination-port=\"53\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400105\" username=\"svc-backup\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "2026-11-20T13:15:16.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.25.1.16\" source-port=\"50686\" destination-address=\"198.51.100.35\" destination-port=\"53\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400105\" username=\"svc-backup\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400105,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.25.1.16\" source-port=\"50686\" destination-address=\"198.51.100.35\" destination-port=\"53\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400105\" username=\"svc-backup\"",
+      "timestamp": "2026-11-20T13:15:16.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "svc-backup"
+    }
+   }
+  },
+  {
+   "event_id": "e17de1e2c49422889b728478975edce20f34225644ebe7acd7021789dc9e0cda",
+   "device": "srx-01",
+   "message": "2026-11-20T14:16:19.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.26.2.17\" source-port=\"50823\" destination-address=\"198.51.100.38\" destination-port=\"8443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400106\" username=\"dave\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "2026-11-20T14:16:19.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.26.2.17\" source-port=\"50823\" destination-address=\"198.51.100.38\" destination-port=\"8443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400106\" username=\"dave\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400106,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.26.2.17\" source-port=\"50823\" destination-address=\"198.51.100.38\" destination-port=\"8443\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400106\" username=\"dave\"",
+      "timestamp": "2026-11-20T14:16:19.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "dave"
+    }
+   }
+  },
+  {
+   "event_id": "f0d91f9dbd056f94fa8f56c7943c69f88c033ef97efa3b1f45afbdd1d9fe1b14",
+   "device": "srx-02",
+   "message": "2026-11-20T15:17:22.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.27.3.18\" source-port=\"50960\" destination-address=\"198.51.100.41\" destination-port=\"23\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400107\" username=\"administrator\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "2026-11-20T15:17:22.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.27.3.18\" source-port=\"50960\" destination-address=\"198.51.100.41\" destination-port=\"23\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400107\" username=\"administrator\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400107,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.27.3.18\" source-port=\"50960\" destination-address=\"198.51.100.41\" destination-port=\"23\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400107\" username=\"administrator\"",
+      "timestamp": "2026-11-20T15:17:22.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "administrator"
+    }
+   }
+  },
+  {
+   "event_id": "79b67aeb7f0ddf6b90cdbe365d9337b0948cf9ae4292be93e59fa14f4b733c81",
+   "device": "srx-03",
+   "message": "2026-11-20T16:18:25.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.28.4.19\" source-port=\"51097\" destination-address=\"198.51.100.44\" destination-port=\"1433\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400108\" username=\"erin\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "2026-11-20T16:18:25.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.28.4.19\" source-port=\"51097\" destination-address=\"198.51.100.44\" destination-port=\"1433\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400108\" username=\"erin\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400108,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.28.4.19\" source-port=\"51097\" destination-address=\"198.51.100.44\" destination-port=\"1433\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400108\" username=\"erin\"",
+      "timestamp": "2026-11-20T16:18:25.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "erin"
+    }
+   }
+  },
+  {
+   "event_id": "17a028b0d9b4b610ec22e66a9b9ebe8c6a73d20323da7a4462c300d67bea41a7",
+   "device": "srx-01",
+   "message": "2026-11-20T17:19:28.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.29.5.20\" source-port=\"51234\" destination-address=\"198.51.100.47\" destination-port=\"3306\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400109\" username=\"frank\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "2026-11-20T17:19:28.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.29.5.20\" source-port=\"51234\" destination-address=\"198.51.100.47\" destination-port=\"3306\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400109\" username=\"frank\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400109,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.29.5.20\" source-port=\"51234\" destination-address=\"198.51.100.47\" destination-port=\"3306\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400109\" username=\"frank\"",
+      "timestamp": "2026-11-20T17:19:28.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "frank"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "a72817da6979d81a82d2e71f5592c99e1f965f6605460ba09dc2a0c272c61919",
+   "device": "srx-02",
+   "message": "2026-11-20T08:20:31.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.30.1.21\" source-port=\"51371\" destination-address=\"198.51.100.50\" destination-port=\"25\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400110\" username=\"root\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-02"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "2026-11-20T08:20:31.000Z srx-02 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.30.1.21\" source-port=\"51371\" destination-address=\"198.51.100.50\" destination-port=\"25\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400110\" username=\"root\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "block-telnet",
+      "protocol-id": "6",
+      "session_id": 400110,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.30.1.21\" source-port=\"51371\" destination-address=\"198.51.100.50\" destination-port=\"25\" protocol-id=\"6\" policy-name=\"block-telnet\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400110\" username=\"root\"",
+      "timestamp": "2026-11-20T08:20:31.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "root"
+    }
+   }
+  },
+  {
+   "event_id": "b491bdc65b45f2c6c287a57280d401da5bc6ea88b24916c24219919d4da72d24",
+   "device": "srx-03",
+   "message": "2026-11-20T09:21:34.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.31.2.22\" source-port=\"51508\" destination-address=\"198.51.100.53\" destination-port=\"5432\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400111\" username=\"grace\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-03"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "2026-11-20T09:21:34.000Z srx-03 RT_FLOW - RT_FLOW_SESSION_CREATE [junos@2636 source-address=\"10.31.2.22\" source-port=\"51508\" destination-address=\"198.51.100.53\" destination-port=\"5432\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400111\" username=\"grace\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-db",
+      "protocol-id": "6",
+      "session_id": 400111,
+      "tag": "RT_FLOW_SESSION_CREATE",
+      "pairs": "source-address=\"10.31.2.22\" source-port=\"51508\" destination-address=\"198.51.100.53\" destination-port=\"5432\" protocol-id=\"6\" policy-name=\"allow-db\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400111\" username=\"grace\"",
+      "timestamp": "2026-11-20T09:21:34.000Z"
+     }
+    },
+    "event": {
+     "action": "accept",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "grace"
+    }
+   }
+  },
+  {
+   "event_id": "594605f635719acb52b5da0a7b2331b4f962fe530a16f907d59ba6b506291719",
+   "device": "srx-01",
+   "message": "2026-11-20T10:22:37.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.32.3.23\" source-port=\"51645\" destination-address=\"198.51.100.56\" destination-port=\"8080\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400112\" username=\"admin\"]",
+   "expected": {
+    "observer": {
+     "hostname": "srx-01"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "2026-11-20T10:22:37.000Z srx-01 RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636 source-address=\"10.32.3.23\" source-port=\"51645\" destination-address=\"198.51.100.56\" destination-port=\"8080\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400112\" username=\"admin\"]",
+    "juniper": {
+     "srx": {
+      "source-zone-name": "trust",
+      "destination-zone-name": "untrust",
+      "enterprise": "2636",
+      "policy-name": "allow-web",
+      "protocol-id": "6",
+      "session_id": 400112,
+      "tag": "RT_FLOW_SESSION_DENY",
+      "pairs": "source-address=\"10.32.3.23\" source-port=\"51645\" destination-address=\"198.51.100.56\" destination-port=\"8080\" protocol-id=\"6\" policy-name=\"allow-web\" source-zone-name=\"trust\" destination-zone-name=\"untrust\" session-id-32=\"400112\" username=\"admin\"",
+      "timestamp": "2026-11-20T10:22:37.000Z"
+     }
+    },
+    "event": {
+     "action": "deny",
+     "module": "juniper"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-004-telnet-connection",
+  "ecs-005-denied-traffic",
+  "ecs-007-privileged-account-name",
+  "ecs-010-database-port-connection"
+ ]
+}

@@ -1,0 +1,25 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-zeek.connection-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{COL:zeek.ts}\\t%{COL:zeek.session_id}\\t%{IP:source.ip}\\t%{INT:source.port}\\t%{IP:destination.ip}\\t%{INT:destination.port}\\t%{WORD:network.transport}\\t%{COL:network.protocol}\\t%{COL:zeek.connection.duration}\\t%{COL:source.bytes}\\t%{COL:destination.bytes}\\t%{COL:zeek.connection.state}$",
+      "^\\{\"ts\":%{NUMBER:zeek.ts},\"uid\":\"%{WORD:zeek.session_id}\",\"id\\.orig_h\":\"%{IP:source.ip}\",\"id\\.orig_p\":%{INT:source.port},\"id\\.resp_h\":\"%{IP:destination.ip}\",\"id\\.resp_p\":%{INT:destination.port},\"proto\":\"%{WORD:network.transport}\",\"service\":\"%{VALUE:network.protocol}\",\"duration\":%{NUMBER:zeek.connection.duration},\"orig_bytes\":%{INT:source.bytes},\"resp_bytes\":%{INT:destination.bytes},\"conn_state\":\"%{WORD:zeek.connection.state}\"\\}$"
+     ],
+     "pattern_definitions": {
+      "COL": "[^\\t]*",
+      "VALUE": "[^\"]*"
+     }
+    }
+   }
+  }
+ ],
+ "explanation": "Each line is now one JSON object with the same information."
+}

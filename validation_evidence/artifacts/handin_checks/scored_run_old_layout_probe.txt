@@ -1,0 +1,22 @@
+Repeat of the old-layout check of the scored run (section 6 of
+artifacts/study/test/POST_HOC_CHECKS.md) on the real evaluation node: eval-es,
+Elasticsearch 9.5.4, no network. Run on 9 December 2026. Read-only: six simulate requests,
+nothing is written to the node.
+
+Command (the real engines must be up; README.md, "Run on the real engines"):
+
+    python scripts/post_hoc_checks.py artifacts/study/test --dev artifacts/study/dev --probe
+
+The line sent is the first old-format line of the case with its sub-rule, anchor and ECN
+columns emptied. "accepted repair" is the last proposal of the 27B model with four features
+in the scored run (artifacts/study/test/27b_all_features), "reference repair" the reference
+repair of the case, "deployed parser" the parser before any repair.
+
+Output:
+
+    pf_filterlog_udp_lines: deployed parser: parsed
+    pf_filterlog_udp_lines: accepted repair: REJECTED (Provided Grok expressions do not match field value: )
+    pf_filterlog_udp_lines: reference repair: parsed
+    pf_filterlog_ipv6_layout: deployed parser: parsed
+    pf_filterlog_ipv6_layout: accepted repair: REJECTED (Provided Grok expressions do not match field value: )
+    pf_filterlog_ipv6_layout: reference repair: parsed

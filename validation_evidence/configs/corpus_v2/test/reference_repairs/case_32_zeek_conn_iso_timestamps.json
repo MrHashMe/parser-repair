@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-zeek.connection-default",
+   "pointer": "/processors/6",
+   "processor": {
+    "date": {
+     "field": "zeek.ts",
+     "formats": [
+      "UNIX",
+      "ISO8601"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The time is now ISO 8601 text instead of seconds since 1970."
+}

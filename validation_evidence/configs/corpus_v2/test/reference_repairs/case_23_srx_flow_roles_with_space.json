@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-juniper.srx-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "kv": {
+     "field": "juniper.srx.pairs",
+     "field_split": "\" ",
+     "value_split": "=",
+     "target_field": "juniper.srx",
+     "trim_value": "\""
+    }
+   }
+  }
+ ],
+ "explanation": "A roles value that contains a space is now appended to every line."
+}

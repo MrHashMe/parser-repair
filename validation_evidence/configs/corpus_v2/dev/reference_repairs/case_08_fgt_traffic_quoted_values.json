@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-fortinet_fortigate.log-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "kv": {
+     "field": "message",
+     "field_split": " ",
+     "value_split": "=",
+     "target_field": "fgt",
+     "trim_value": "\""
+    }
+   }
+  }
+ ],
+ "explanation": "Text values are now wrapped in double quotes."
+}

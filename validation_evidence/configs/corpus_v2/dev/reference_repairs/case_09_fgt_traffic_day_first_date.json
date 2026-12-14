@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-fortinet_fortigate.log-default",
+   "pointer": "/processors/10",
+   "processor": {
+    "date": {
+     "field": "fgt.timestamp",
+     "formats": [
+      "yyyy-MM-dd HH:mm:ss",
+      "dd/MM/yyyy HH:mm:ss"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The date is now written day/month/year."
+}

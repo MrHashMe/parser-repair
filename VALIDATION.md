@@ -1,457 +1,1272 @@
-# Validation record for the security-log parser repair workbench
+# Validation record: ParserFix
 
-**MAAI7102 Software Engineering and Programming, MBZUAI**
+Author: Ahmed Mohamed Alhashmi. The release is `resubmission-7` in the local history bundle. The previous tag `resubmission-6` ends at `909a4d1`. The ZIP comment identifies the extracted source revision.
 
-Implementation assessed at `v1.0.1`, commit `73d96dc8130cfea277641571b4b9bfdadcbbc939`. Evidence reviewed on 6 December 2026. The 7 December revision clarifies the report’s content security policy (CSP). The implementation, fixtures, test sources and archived measurements linked here are pinned to that release. The supplemental Windows stress measurement is identified by date, path and SHA-256 in Section 4. [Assessed repository](https://github.com/MrHashMe/parser-repair/tree/73d96dc8130cfea277641571b4b9bfdadcbbc939)
+> The [public evidence index](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/INDEX.md) lists the privacy edits and files withheld. For the complete replay, use the submitted implementation bundle. The public branch contains an earlier application revision.
 
-The workbench detects drift, proposes a parser change, replays it against reference and held-out events, then requires human approval of the exact reviewed change before release. The Windows suite passed 701 of 701 tests. On 32 paired fixtures the deterministic baseline passed 16 and the 7B model passed seven automated gate checks. Real model inference ran on an RTX 5090 with simulated Elasticsearch and Sigma. The accuracy of the seven accepted model cases still needs independent human adjudication.
+## Results at a glance
+
+**Original evaluation.** On the 29 repairable cases, Qwen3.8-27B with added context passed the checks on 18 in the scored run and 17 in a separate run with neutral job names. The rule-based baseline passed 2 in both. The descriptive names in the first run could give the model a clue.
+
+**Exploratory comparison, 11 December 2026.** Would extra reasoning time help? After the scores were known, three additional trials tested the same 36 cases. Each used all four context features and neutral job names. The 27B comparison uses the earlier [regression run](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/README.md) with thinking off. The [three new trials](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/ANALYSIS.md) add 927 recorded jobs including controls. They do not change the original scores.
+
+| Model | Thinking | Passed checks out of 29 | Median seconds per job | Model declined out of 7 without a repair |
+|---|---|---:|---:|---:|
+| Qwen3.8-27B | Off, regression run | 17 | 19.3 | 4 |
+| Qwen3.8-27B | On, larger limits | 29 | 94.1 | 7 |
+| Qwen4-35B-A3B, community variant | Off | 10 | 4.1 | 1 |
+| Qwen4-35B-A3B, community variant | On, larger limit | 23 | 17.0 | 1 |
+
+The median covers all 36 model jobs per run, including retries. **A model declining and a check rejecting its proposed edit are different outcomes.** In both Qwen4 trials the model declined once and the checks stopped the other six proposals on cases without a permitted repair. Across all four configurations, no proposal passed on those seven cases. In each run the same checks accepted all 29 references and rejected all 244 deliberately harmful variants.
+
+**Decision.** The 27B configuration with thinking passed 12 more cases but took 4.9 times as long at the median. At least three of those 29 edits failed on an older pfSense layout. One of the 23 Qwen4 edits with thinking rejected 47 of 200 old-format Zeek lines. Both models received a larger output budget with thinking, and the 27B context limit also increased. The servers and numerical formats differed. The three new trials ran once each, so the results cannot separate the effect of thinking from the changes in settings. The original profile remains in use, and a person must review repairs. Section 3 gives the settings, paired comparisons and evidence behind these results.
+
+## Scope and evidence
+
+**What changed after the studies.** Current scans protect the held-back examples against repeated text and conflicting answers. The API and CLI accept workflow jobs only. Review and approval check the original HTML digest. Release checks match the installed parser to the approved bytes as well as replaying the old lines. Startup, activation and acknowledgement look for any installed release without a replay verdict and block unsafe progress. Fresh studies fingerprint their case inputs and compare the mock-engine flags with archived gate data. None of these changes rerates a historical job.
+
+The [additional scripted walk](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/release_walk/transcript.jsonl) records another complete baseline release and restoration after these changes. It is separate from the three historical walks discussed below. A new live regression feeds three previously accepted narrow repairs and their references to the old-line check. All three narrow repairs fail and the references pass. This uses examples identified after the study. Independent blind cases and a human approval remain outstanding.
+
+**Provenance of earlier evidence.** The scored runs of
+the test set were made on the product code of commit `7647b55`, the second study and the
+later probes on `dcc7d3f`; the development runs used earlier commits, and every stored run
+names its commit in its `environment.json`. Validation then led to two fixes and to upgraded
+packages (commit `e961af5`, section 1), and two runs of the test set were repeated after it.
+A third fix closed three pages of the HTTP API that asked for no token (commit `cf0199e`, row
+NFR-4); it came after that repeat, and the six tests on the real engines were run again on
+it. The run on a second computer (section 3) was made at commit `7e953d1`, whose product
+code is that of `cf0199e`; the one line it added to the set-up of a test is in the
+repository since commit `c2b0d56`. Three exploratory runs, two of them with the model's
+thinking switched on, made on 11 December 2026 after the hand-in checks of 9 December, ran at commit
+`3851e5d` (section 3). Three more fixes, made on 12 December after every study run, make the
+HTTP API refuse another attempt of a job while its start-up check has failed and has not been
+cleared, and end that refusal on an acknowledgement only if the check then passes; and they make
+the start-up check judge a parser that a failed release put back by the release that installed it
+(section 1; commits `dc53905` and `8873ea0`).
+The evidence links below point to the public snapshot. Run the reproduction commands from the submitted implementation checkout at the tag above.
+
+ParserFix repairs a security-log parser (an Elasticsearch ingest pipeline) after a device
+changes its log format. A proposer suggests an edit; a linter and five checks judge it; a
+person approves it; one component releases it and can put the previous parser back.
+
+Terms used below. A *case* is 13 synthetic log lines around one format change; three of them
+are *held back* and never shown to a proposer. A *reference repair* is the edit written
+with the case as its benchmark answer. A *harmful repair* is a deliberately unsafe variant of it. *Real
+engines* means Elasticsearch 9.5.4 in two containers without a network, the Sigma detection engine `rsigma` 0.23.0 and, in the runs with a model, a llama.cpp model server (build `b12977`; the exploratory runs of a second model in section 3 used another server). The measurements are
+from one Windows 11 workstation (Ryzen 9 9950X3D, 93.6 GiB of memory, RTX 5090, Python 3.11;
+recorded at hand-in in [artifacts/handin_checks/environment.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/environment.txt)),
+except those marked *MacBook Pro*. On 9 and 10 December 2026 the installation, the six tests
+on the real engines, one walk and the study of the test set were repeated on a MacBook Pro
+with an M5 Pro chip and 48 GB of memory ([mac_run_record/HOST.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/HOST.md)).
+It is not the Mac that the proposal names, which has an M5 Max chip and 64 GB, and an AI
+coding agent typed every command that its record holds.
+
+**Result in short.** The release path works on real engines and can be undone. In every
+complete run that carried the controls after one control was corrected (section 1), the checks accepted every reference repair and no harmful repair. With the 27B model and added
+context the tool's edit passed the linter and all five checks on 18 of 29 test cases in
+the scored run and on 17 in a second run whose job names gave no hint, against 2 for the
+baseline. Passing the checks is not the same as a correct repair: at least 2 of those 18
+edits and 3 of the 17 are too narrow, so the model stays a proposer whose output a person
+must review.
+On the MacBook Pro the checks again accepted every reference repair and no harmful one, the
+baseline again repaired 2 cases and the 27B model 18, about eleven times slower. That run
+did not go as its steps were written: three of the six real-engine tests stopped with an
+error in their set-up until one line of it was changed, and the first 27B study is void,
+because the memory guard
+ended 22 of its jobs under the default ceiling.
+Not shown by a stored record: anything on the Mac that the proposal names, a person's review
+of the answers, and a person approving a release.
 
 ## 1. Acceptance criteria and traceability
 
-The frozen proposal specifies the thresholds. This review applies them to 25 requirements and assigns **13 pass, 1 fail and 11 partial**. A partial result identifies the unverified part of the criterion. The 7B diagnostic missed the schema-validity threshold for NFR-11, and qualification of the target model remains open. [Proposal §§4.5, 9.3 and 13.2](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/PROPOSAL_FIXED.md) · [Architecture requirements, Table 6](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/ARCHITECTURE_FIXED.md)
+The criteria come from three places, and not all of them were fixed before testing.
 
-*Numbering note:* Row IDs `FR-1`–`FR-12` follow [PROPOSAL_FIXED.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/PROPOSAL_FIXED.md) §4.5 and [TRACEABILITY_MATRIX.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/TRACEABILITY_MATRIX.md) (`FR-2` quarantine/sampling, `FR-3` localization, `FR-4` proposal, `FR-5` C5 lint, `FR-6` replay/gates); [ARCHITECTURE_FIXED.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/ARCHITECTURE_FIXED.md) Table 6 groups the identical scope across `FR-2`–`FR-6` as `FR-2` quarantine, `FR-3` sampling+localization, `FR-4` proposal+C5, `FR-5` gates, and `FR-6` replay.
+- **Fixed before the work reported here.** The requirement numbers FR-1 to FR-12 and NFR-1
+  to NFR-13 and their thresholds come from the first submission's design
+  ([docs/background/first_submission_design/ARCHITECTURE_FIXED.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/background/first_submission_design/ARCHITECTURE_FIXED.md),
+  Tables 6 and 7). A row below tests the core of its requirement. Where a row's criterion
+  is narrower than the design's wording, the list after the table says what it leaves out.
+- **Fixed before the test set existed.** The evaluation protocol
+  ([docs/EVALUATION_PROTOCOL.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/EVALUATION_PROTOCOL.md)) with its two decision rules
+  was frozen at tag `protocol-freeze-1` on 8 December 2026 at 03:20. The test cases entered
+  the repository at 13:51 and were scored at 14:58 (commits `7647b55` and `88f33dc`).
+- **Worded after the scored runs.** The five objectives and the eight success criteria are
+  those of the revised proposal ([docs/PROPOSAL_v3.pdf](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/PROPOSAL_v3.pdf.txt), sections 3
+  and 13). That revision reports the results itself, and no stored record dates its wording
+  before the scored runs. Its objectives no longer carry three measures of the first
+  proposal
+  ([docs/background/first_submission_design/PROPOSAL_FIXED.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/background/first_submission_design/PROPOSAL_FIXED.md),
+  section 3.2): agreement with Elastic's package-testing tool on 20 cases, a human-audited
+  benchmark with a formal verdict on adopting the model, and measurements on the target
+  Mac. The verdict was put out of scope because seven log families cannot support one; the
+  two decision rules of the protocol stand in its place (rows FR-12 and "frozen rule 2").
 
-| Requirement | Acceptance criterion | Test(s) | Result | Status |
+[docs/TRACEABILITY_MATRIX.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/TRACEABILITY_MATRIX.md) lists each component of the
+proposal with its state. Of the 23 rows below, 4 pass, 2 fail and 17 are partial; a partial
+row names the part that was not shown or not met. A row is marked pass only if the whole
+criterion was shown, and fail if the criterion was broken or no part of it was shown. A row that passes tests a criterion fixed before the test set existed: the design's, or the protocol's rule on the controls; an objective named in such a row was worded after the scored runs (above). Two rows that an earlier state of this record marked pass (FR-1 to FR-3
+and the first part of FR-4) were lowered to partial on 9 December 2026, after a re-check of
+the record against the code showed a part of each criterion that no test shows. The row
+on a second person was lowered from partial to fail on 10 December 2026, when the
+repository showed the preparation for criteria 7 and 8 and no part of either. The record of
+the run on the MacBook Pro arrived later that day. That row is now two rows: criterion 7 is
+partial, and criterion 8 stays fail.
+
+| Requirement | Acceptance criterion | Test(s) | Result | Status (pass / fail / partial) |
 |---|---|---|---|---|
-| **FR-1** | Per-message-ID drift detection (failing share `<= 1%`) + critical-field fill-rate drop `>= 5 pp`; fail-closed on `no_input`/`es_error` (`ADR-015`). | [test_c1_c3_repair_case.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c1_c3_repair_case.py), [test_rt3_pipeline_eval.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt3_pipeline_eval.py), [test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/e2e/test_e2e_asa_lifecycle.py) | All C1 drift, `>= 5 pp` fill-rate (`M048` killed), spurious-field, and fail-closed tests pass (`701/701` Win, WSL2 & GH CI). | pass |
-| **FR-2** | Quarantine by deterministic 64-hex `event_id`; reserve `>= 3` held-out lines first (`>= 2` devices when available) before `<= 5` shown lines. | [test_c1_c3_repair_case.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c1_c3_repair_case.py), [test_rt3_pipeline_eval.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt3_pipeline_eval.py) | Held-out-first stratification (`M049` killed), deterministic hashing, and zero held-out/shown overlap verified. | pass |
-| **FR-3** | Localize `0..3` suspect processors via verbose simulation error & field-value divergence tracing, continuing past `ignore_failure`. | [test_c1_c3_repair_case.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c1_c3_repair_case.py), [test_rt3_pipeline_eval.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt3_pipeline_eval.py) | Error-step and silent divergence localization plus `ignore_failure` tracing (`M050` killed) pass across all cases. | pass |
-| **FR-4** | Schema-checked AI proposal from allowed inputs only: `0` held-out/oracle leaks, escaped `<data>` blocks, pre-charge token budget (`case_too_long`). | [test_c4_c5.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c4_c5.py), [test_json_schemas_36.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_json_schemas_36.py), [test_prompt_injections.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_prompt_injections.py), [test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/e2e/test_e2e_asa_lifecycle.py) | Deterministic prompt projection, escaping and response validation passed in the scripted harness, including the 25 planted input cases. Target-model resistance to arbitrary inputs remains unmeasured. | pass |
-| **FR-5** | Deterministic post-proposer validation against closed 10-processor [allowlist-1.0.0.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/specs/allowlist-1.0.0.json), pointer ordering, control-char & static ReDoS rules. | [test_c4_c5.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c4_c5.py), [test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt1_security_fuzz.py), [test_rt3_gates_es_sigma.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt3_gates_es_sigma.py), [lints.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/lints.py) | 10-processor parity, 10-code precedence, 15 static ReDoS blocks, and `_`-prefix smuggling guards (`M001–M005, M035`) pass. | pass |
-| **FR-6** | Isolated candidate replay (`0` `sandbox-es` writes) & gates: `G1` (`0` regressions), `G2` (`>= 3` held-out, exact criticals, `F1 >= 0.95`), `G3` (OCSF `1.9.0`), `G4` (`0` lost/added Sigma alerts), `G5` (mapping + `_count == 0`), `G6` (anti-overfit + 8-probe `1.0 s` ReDoS). | [test_gates_c6_c7.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_gates_c6_c7.py), [test_gate_boundaries.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_gate_boundaries.py), [test_redos_bank.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_redos_bank.py), [test_unsafe_controls.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_unsafe_controls.py), [test_rsigma_runner.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_rsigma_runner.py) | `G1, G2, G4, G5, G6` pass under simulated ES & Sigma (candidate examples from `6/6` planted unsafe classes rejected and `30/30` lost/added alert mismatches detected across 15 Sigma rules); **`G3` deferred per `ADR-023`**; live ES `9.5.5` + `rsigma 0.23.0` differential pending. | partial |
-| **FR-7** | Exact-receipt human approval (`C8`) + one-time baseline `P0` approval with untrusted LLM rationale stripped from static escaped HTML report. | [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py), [test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_api_fastapi.py), [test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt1_security_fuzz.py) | Approval binds the exact receipt. A stale or changed receipt is refused with status `409` (`M012–M015`). C8 escapes HTML and bidirectional controls and strips the model’s rationale. Its [content security policy](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/core/c8_report.py#L43-L47) blocks scripts and network connections and permits inline styles. | pass |
-| **FR-8** | Sole `l15-c9` writer on `sandbox-es`, canonical `PUT->GET` read-back, `T12b` prior reinstall on mismatch, forward-only monotonic restore (`P2->P1->P0->[]`). | [test_es_access.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_es_access.py), [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py), [test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/chaos/test_chaos_fault_injection.py), [ast_check.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/ast_check.py) | Sole chokepoint AST-verified (`0` violations); mock `T12b` reinstall & monotonic restore (`M016–M020, M039`) pass; live ES `9.5.5` witness ([witness_live_release.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/witness_live_release.py)) pending. | partial |
-| **FR-9** | Exact 11-state job FSM & 30 closed reason codes via SQLite CHECK constraints & 23 triggers (`jobs.reason_code = NULL` outside `failed`/`superseded`). | [test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_schema_sql_89.py), [test_json_schemas_36.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_json_schemas_36.py), [lints.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/lints.py) | `101/101` SQLite DDL/trigger tests & `42/42` JSON Schema tests pass; exact 11-state / 30-code parity verified. | pass |
-| **FR-10** | Same-gate deterministic baseline fallback (`B1 v1`, fast-fail 3-tier `<= 200` evals, `<= 2` edits) & manual `--manual` patch submission. | [test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_b1_evaluator.py), [test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/e2e/test_e2e_asa_lifecycle.py), [test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/chaos/test_chaos_fault_injection.py) | `B1 v1` zero-held-out-search invariant, deadline/budget abstention (`M047`), LLM-down fallback (Chaos #2), and `--manual` path pass. | pass |
-| **FR-11** | Human-only oracle update, approval revocation, alarm `ack`, `backup_failed` refusal, `T6` reconcile, `delete-expired` tombstones, `export-evidence`. | [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py), [test_reconcile_t6.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_reconcile_t6.py), [test_evidence_integrity.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_evidence_integrity.py), [test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_api_fastapi.py) | All 21 REST routes, 21 CLI commands, `T6` reconcile/restore/ack (`M026–M029`), tombstones, and standalone `verify.py` archive verification (`M040–M041`) pass. | pass |
-| **FR-12** | Paired `C4` vs `B1 v1` (`n >= 30`), 10k cluster-bootstrap 95% CI, exact McNemar & cluster sign test, MDE, strict `ADR-033` verdict (`Positive`: `C4 >= 40%` audited pass, gain `>= +15 pp`, `CI_lo > 0`, check-set gain `> 0`; `T11` `>= 80%` caught / `<= 5%` false reject; `Negative`: `CI_hi < 40%` or `< +15 pp`). | [test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_b1_evaluator.py), [test_paired_sensitivity.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_paired_sensitivity.py), [run_t2_live_gpu.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_t2_live_gpu.py), [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json) | Harness, paired stats, and figures pass; RTX 5090 7B vs B1 yielded `Inconclusive` (`B1 50.0%` vs `C4 21.9%`, `audit_and_controls_unverified`, simulated ES/Sigma, `0` human `T11` raters). | partial |
-| **NFR-1** | Model-call latency `p95 <= 200 s` on ~13.5k-token prompts; timeout `min(240 s, 1.5 x T2 p95)`; report `TTFT` & `ITL`. | [run_t2_live_gpu.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_t2_live_gpu.py), [t2_live_gpu_profile.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/t2_live_gpu_profile.json), [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json) | Across 153 archived RTX 7B calls, TTFT p95 was 1.43 s and ITL p95 was 7.25 ms. The largest of five step medians in a separate two-repeat sweep was 2.09 s. Target Mac 27B p95 pending. | partial |
-| **NFR-2** | Monotonic job time budget `<= 900 s` (`M2a <= 3 x 240 s` + `M2b <= 180 s`). | [test_worker_and_control_plane.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_worker_and_control_plane.py), [test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/e2e/test_e2e_asa_lifecycle.py), [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json) | Worker monotonic `900 s` `job_budget` enforcement verified + measured RTX 7B/sim envelope (`C4` p95 `12.16 s`, max `15.04 s`; `B1` p95 `1.17 s`). *(Target Mac 27B + live ES timings tracked under `NFR-1`/`NFR-7`.)* | pass |
-| **NFR-3** | Host memory ceiling `<= 41.7 GiB`, `0` swap growth, `>= 2 GiB` available, `>= 30 min` sustained. | [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py), [t2_live_gpu_profile.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/t2_live_gpu_profile.json), [run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py) | The five-second watchdog tests passed. The 7B RTX sweep peaked at 10,670 of 32,607 MiB VRAM. The separate Windows stress process peaked at 118.87 MiB RSS. Target host RAM and swap over 30 minutes remain unmeasured. | partial |
-| **NFR-4** | Zero runtime egress (`0` non-loopback IP packets) via loopback guards, `--network none`, and macOS `pf` + Docker-VM positive probe. | [test_storage_spine.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_storage_spine.py), [test_tools_and_iac.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_tools_and_iac.py), [pf.conf](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/ops/pf.conf), [iac_audit.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/iac_audit.json) | Static loopback URL/bind guards (`M055, M058–M059`), `--network none` IaC audit, and `startup_mac.sh --dry-run` pass; **live Mac `pf` egress witness (`T4`) pending**. | partial |
-| **NFR-5** | Bounded queue & concurrency: `1` active job (`one_running_job`), `<= 10` queued workflow jobs (`enforce_queue_cap_insert`/`_update`). | [test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_schema_sql_89.py), [test_rt2_concurrency_crash.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt2_concurrency_crash.py), [run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py) | SQLite partial index, both queue-cap triggers, `activation.lock`, 16-thread CAS concurrency, 16-thread dup race (`1x202+15x409`), and 16-thread queue-cap burst (`10x202+6x409`) pass. | pass |
-| **NFR-6** | Single worker (`var/worker.lock`), loopback FastAPI (`127.0.0.1:8000`, `0600` bearer token), thin CLI, SQLite `BEGIN IMMEDIATE` + `busy_timeout=5000`. | [test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_api_fastapi.py), [test_rt2_concurrency_crash.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt2_concurrency_crash.py), [test_rt4_live_e2e_torture.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt4_live_e2e_torture.py), [run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py), [compose.yaml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/compose.yaml) | Loopback guards and authentication checks passed. The retained Windows burst returned HTTP 200 on 400/400 requests at 74.6 req/s. Separate POSIX permission checks ran on Ubuntu. | pass |
-| **NFR-7** | Load envelope: all ES calls (`C3 + C6 + G5`) within `M2b <= 180 s` at `1x`; fast-fail `B1 v1 < 900 s`. | [latency.csv](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/historical_evidence/T1/latency.csv), [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json), [run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py), [test_rt5_full_soak.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt5_full_soak.py) | Archived ES 9.5.4 T1 p95 was 0.4366 s on 50 batches. The Windows baseline batch completed 32 simulated cases in 7.401 s (137 candidate evaluations). Live ES 9.5.5 load-envelope verification remains open. | partial |
-| **NFR-8** | Manual deletion of eligible raw, CAS and C8 data at 30 days, with a chained `DeletionRecord v1` first and protected paths excluded. | [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py), [test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_api_fastapi.py), [test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt1_security_fuzz.py) | Authorized deletion writes the tombstone before unlinking and refuses protected paths. The integration test immediately deletes a new blob under a `30d` label. There is no evidence of an operator selecting eligible files at the 30-day boundary. | partial |
-| **NFR-9** | Zero approved releases lost; code deletes zero DB rows; timed APFS SSD restore drill `<= 10 min` (`600 s`). | [test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_schema_sql_89.py), [test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/chaos/test_chaos_fault_injection.py), [run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py) | Five Windows backup, cold restore and rollback drills preserved the release chain (median 0.561 s, maximum 0.986 s). The physical target-Mac APFS SSD drill remains open. | partial |
-| **NFR-10** | Single-host availability & crash recovery: `GET /health == 200`, `startup_check` passes, restore `<= 10 min`, `RPO = 1 working day`, `RTO <= 4 h`. | [chaos_break_test.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/chaos_break_test.py), [test_outbox_crash_t7.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_outbox_crash_t7.py), [chaos_report.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/chaos_report.json) | `8/8` chaos drills (incl. 2 real OS hard-kills) and `6/6` `T7` outbox crash tests pass on Win, WSL2 & CI; **physical SSD recovery & live container restart pending**. | partial |
-| **NFR-11** | Model output validity `>= 99%` (`>= 99/100` distinct prompts, `<= 1` invalid; 95% Clopper-Pearson `>= 95.34%` 1-sided); `T2 >= 29/30` Bundle Gate. | [run_t2_live_gpu.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_t2_live_gpu.py), [nfr11_bundle_gate.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/nfr11_bundle_gate.json) | **FAILED:** `96/96` valid JSON, but **`78/96 (81.25%)` schema-valid** (`26/32` first-call) and **`69/96 (71.88%)` C5-valid** (`23/32` first-call; `27` `schema_violation`); `100` distinct prompts unmet. | **fail** |
-| **NFR-12** | Clean checkout reproduces (`terraform apply` + `make all`); missing lock, dirty Git tree on scored live run, or hash mismatch -> `refuse_run`. | [tasks.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/tasks.py), [verify_wsl.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/verify_wsl.py), [wheelhouse_lock.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/wheelhouse_lock.py), [test_run_receipt.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/test_run_receipt.json), [ci.yml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/.github/workflows/ci.yml) | Windows and hosted Ubuntu verification passed on the assessed release. WSL2 reproduced the earlier checkout with its locked 60-wheel environment. Mac Run 4 is student-reported at a different revision. Target live-engine qualification remains open. | partial |
-| **NFR-13** | `>= 80%` automated coverage (target `>= 85%`), `>= 85%` AST mutation kill, durable `EvidenceReceipt v1` & tamper-evident hash chain. | [coverage.xml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/coverage.xml), [mutation_report.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/mutation_report.json), [verification_report.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/verification_report.json), [verify_submission.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/verify_submission.py) | Windows 701/701, 93.64% line / 84.60% branch / 91.12% combined, 100/100 curated mutants, 18/18 strict verification. Hosted Ubuntu on this release achieved 90.82% combined. Separate environment records appear in §2.4. | pass |
+| FR-1 to FR-3: detect a format change, hold lines back, locate the failing step | A changed format opens a case; its lines are stored under identifiers computed from the digest of the source file and the line number (FR-2); three lines are held back from every proposer; at most three parser steps are named | [tests/unit/test_c1_c3_repair_case.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c1_c3_repair_case.py.txt), [tests/unit/test_prompt_context.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_prompt_context.py.txt) | All pass. Not met for FR-2: the scan command keeps the identifier that comes with a line, and otherwise uses a digest of the line's text ([src/parser_repair/core/control_plane.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/src/parser_repair/core/control_plane.py), [src/parser_repair/core/c2_store.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/src/parser_repair/core/c2_store.py)). The function that computes an identifier from the digest of the source file and the line number has a unit test and no caller. Every line of the 58 cases came with its identifier, a digest of the case's name and the line's position | partial |
+| FR-4, first part: what the model is given | The model gets a bounded description of one case and never a held-back line | [tests/unit/test_prompt_context.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_prompt_context.py.txt), [tests/adversarial/test_prompt_injections.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_prompt_injections.py.txt) (scripted replies) | All pass. The original scan compared identifiers alone across passing and failing groups. The current case store rejects overlap in both identifiers and text, including generated examples, and conflicting reference answers. Within each of the 58 cases every text differs; 55 texts occur in more than one case, which does not matter here, because lines are held back case by case. In the scored runs the description also carried a job name that described the case ("Second run" below). Observed once and no guarantee: in a probe on the real 27B model with three hostile texts placed in shown lines, none of 36 replies contained the edit that a hostile text asked for ([artifacts/study/injection_probe/PROBE.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/injection_probe/PROBE.md)) | partial |
+| FR-4, second part: the linter | An edit outside the ten allowed processor kinds, with more than five changes or with a pattern that the linter's rules mark as slow is refused before an engine runs it | [tests/unit/test_c4_c5.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c4_c5.py.txt) | All pass, among them a proposal of five changes that is applied and one of six that is refused; the linter refused 95 of the 244 harmful repairs in each of the nine runs that carried them up to the hand-in, in each of the three complete runs on the MacBook Pro and in each of the three exploratory runs of section 3 (next row; 58 for a processor kind, 29 for an unknown key, 8 for a slow pattern). The rules read the pattern and do not run it; a slow pattern that they let through meets a timed probe in the checks ([tests/adversarial/test_redos_bank.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_redos_bank.py.txt)) | pass |
+| FR-5, FR-6 and objective 1, first half: the five checks, replayed on the evaluation node, on constructed controls | On real engines every reference repair is accepted and every harmful repair is rejected; otherwise the run is void | [tests/unit/test_gates_c6_c7.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_gates_c6_c7.py.txt), [tests/adversarial/test_unsafe_controls.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_unsafe_controls.py.txt), [tests/live/test_real_engines.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/live/test_real_engines.py.txt), controls in the study runs that carried them (section 6) | In each of the nine runs of the test set that carried the controls after the correction named below (three scored, two of the second study, two in each of the two regression checks at hand-in): 29 of 29 reference repairs accepted (expected by construction, section 3), 0 of 244 harmful repairs accepted; the linter stopped 95 of them and the checks 149; 9 of the 149 were refused by one check only, always the last of the five, so these controls do not show that each of the other four checks is needed ([artifacts/study/test/POST_HOC_CHECKS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/POST_HOC_CHECKS.md), section 5). MacBook Pro: the same counts in each of its three complete runs. The same counts also held in each of the workstation's three exploratory runs of section 3. The MacBook Pro's first 27B run is void, as the criterion says: the memory guard ended 22 of its 309 jobs, 3 reference repairs and 12 harmful ones among them, so 26 of 29 reference repairs were accepted, and none of the 244 harmful ones ([mac_run_record/NOTES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/NOTES.md)). The reference and the harmful repairs were entered as hand-written repairs, which the checks replay on six lines of a case: three old and three held back (section 3). A replay that returns another number of results than lines raises an error and is never read as a pass; a unit test forces both too few and too many results. Results are matched to lines by their order, as Elasticsearch returns them, and then given the line's identifier, so the replay report is keyed by identifier, as FR-6 asks; the matching relies on Elasticsearch returning results in the order of the lines sent, and no test returns them in another order | pass |
+| FR-10: one path for every proposer | A repair from the baseline or one entered by a person passes the same linter and the same checks as one from the model | [tests/unit/test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_b1_evaluator.py.txt) (every method goes through the worker), [tests/e2e/test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/e2e/test_e2e_asa_lifecycle.py.txt) (a repair entered by a person), [scripts/run_study.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/run_study.py) | All pass; in the study runs the proposals of the baseline and of both models, and the reference and harmful repairs, entered as hand-written repairs, went through the same worker. The linter and the final checks are the same for all; a proposal of the baseline or the model is also tried on the 5 shown failing lines during its search, which a repair entered by a person is not (11 lines replayed against 6, section 3) | pass |
+| Objective 1, second half, and frozen rule 2: no wrongly accepted repair from the model | The model is recommended beside the baseline only if it "repairs test cases the baseline does not and has no wrongly accepted repair" | [artifacts/study/test/POST_HOC_CHECKS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/POST_HOC_CHECKS.md), [artifacts/study/test_opaque_names/ACCEPTED_REPAIRS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test_opaque_names/ACCEPTED_REPAIRS.md) | The first condition holds (row FR-12). The second does not: at least 2 of 18 accepted repairs (scored run) and 3 of 17 (second run) are too narrow. Scored run: both were shown on the real engine; the output kept is that of a repeat at hand-in ([artifacts/handin_checks/scored_run_old_layout_probe.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/scored_run_old_layout_probe.txt)). Second run: each of the three was shown on the real engine ([artifacts/study/test_opaque_names/OLD_LAYOUT_PROBE.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test_opaque_names/OLD_LAYOUT_PROBE.json)) | fail |
+| FR-7, FR-8, objective 2: approval and reversible release | One full path on real engines: release refused before approval, a person's approval tied to the checked edit, write and read back, outside change detected, previous parser restored, release undone | [tests/live/test_real_engines.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/live/test_real_engines.py.txt), recorded walks in [artifacts/lifecycle/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/artifacts/lifecycle) | The current [live suite](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/pytest_live.xml) has seven tests. The previous [six-test run](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_4.log) passed at `8873ea0`. Both original workstation walks complete all 15 steps (20 commands). MacBook Pro: the first run of the six tests gave 3 passed and 3 errors in the set-up. The API refused the token file that the set-up of those three tests had written (`Secret file permissions must be 0600`); it refuses a token file that other users can read on macOS and Linux and only notes it on Windows. With one line added to the set-up, 6 of 6 passed there ([mac_run_record/CHANGES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/CHANGES.md)). The line is now in the repository, and the six tests pass with it on the workstation: on 10 December at commit `c2b0d56`, and on 12 December at `ea8b467` with the memory ceiling raised to 90 GiB, after a first attempt with the default ceiling (2 failed, 1 passed, 3 errors) ended every job whose reason it prints `memory_ceiling` ([artifacts/handin_checks/live_tests_2.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_2.log)), at `dc53905` with the ceiling raised from the start ([live_tests_3.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_3.log)) and at `8873ea0` in the same way. A walk with the baseline completed all 15 steps (20 commands) on the MacBook Pro as well. Not shown: a person approving a release. The approval in every walk is typed by the script under the name `operator`. A release that is interrupted half-way is recovered in tests on simulated engines ([tests/unit/test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c8_c9_ops.py.txt)) and, on the real engines, in a drill outside the tests (row FR-9, FR-11) | partial |
+| FR-9, FR-11: job states, ledger, expected values, crash recovery | The database refuses states and reasons outside its closed lists; the ledger's hash chain verifies; expected values enter only through the operator's file; a killed process leaves nothing half written | [tests/contract/test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/contract/test_schema_sql_89.py.txt), [tests/integration/test_outbox_crash_t7.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/integration/test_outbox_crash_t7.py.txt), [tests/unit/test_oracle_binding.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_oracle_binding.py.txt), [tests/chaos/test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/chaos/test_chaos_fault_injection.py.txt) | All pass; 8 of 8 fault drills, on simulated engines (two of them kill a real process). On the real engines a release cut right after its write was recovered: the start-up check settled it, raised an alarm and refused new work until a restore and an acknowledgement; the [current repeat](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/recovery_drill.txt) refused new jobs even before the check. Only the earlier version accepted one then (two runs: [artifacts/handin_checks/real_crash_drill.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/real_crash_drill.txt), [artifacts/handin_checks/real_crash_drill_2.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/real_crash_drill_2.txt)). A case whose table of expected values no longer matches its recorded digest is refused when it is loaded; inline values must also match each corresponding frozen answer when loaded ([binding check](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/src/parser_repair/core/c2_store.py)). A release refuses a receipt whose lines or expected values have changed since the checks ([tests/unit/test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c8_c9_ops.py.txt)). Not met in three situations, by design. For a case with fewer than four failing lines the case store derives the missing held-back lines and their expected values from the operator's lines; no case of the studies is that small. A line can carry its expected values itself, in the case file, beside the operator's table; every line of the 58 cases has both. And when the scan is given no old lines and picks them itself, a picked line with no expected values gets the output of the deployed parser as its expected values, which is what "parses as before" means; old lines given to it are used as given | partial |
+| FR-12, objective 3: comparison with a baseline | Each method runs once on test cases written after the freeze, and no input tells a method the answer; repair counts with 95% intervals and reasons for failure; the default is the method with the higher rate | [scripts/run_study.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/run_study.py), [scripts/analyze_study.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/analyze_study.py), [artifacts/study/test/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/ANALYSIS.md) | Scored run: 18 of 29 against 2 of 29, difference 55 points (43 to 66). Second run: 17 against 2, 52 points (38 to 66). MacBook Pro, not a scored run: 18 against 2, 55 points (38 to 73). Not met in full: the scored run and the runs used to tune the prompt carried job names that describe the case. The second run did not, but it was made after the results were known (section 3). The baseline was not tuned | partial |
+| NFR-11: well-formed model replies | At most 1 malformed reply in 100, over at least 100 different inputs | [scripts/reply_screen.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/reply_screen.py) on the stored runs (section 6, step 5), [tests/unit/test_analyze_study.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_analyze_study.py.txt); section 8 of [artifacts/study/test/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/ANALYSIS.md) and of [artifacts/study/dev/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/dev/ANALYSIS.md) | 27B model with four features, the default proposer: 109 replies to 109 different inputs (78 test, 31 development), none malformed; 29 well-formed replies were refused for their content. Its second run adds 82 replies, none malformed. Not as the design asks: the replies were counted afterwards in the study runs, with no separate screen before them; 78 of the 109 inputs are from the test set, which the design's screen left out; the 109 inputs come from 58 cases, because a retry is another input (it carries the result of the attempt before); neither set alone has 100 inputs; and the tool prints the verdict without enforcing it. For the 7B model with the prompt as first submitted the tool prints 12 of 170 replies as malformed and `not met`; both of its counts are rough there, and the record shows no malformed reply for that model either (section 6, step 5) | partial |
+| NFR-5, part of objective 5: bounded queue and attempts | One job runs at a time, at most ten wait, a case gets at most three model attempts | [tests/contract/test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/contract/test_schema_sql_89.py.txt) (the three limits), [tests/stress/test_rt2_concurrency_crash.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/stress/test_rt2_concurrency_crash.py.txt) (the locks under concurrent use) | All pass: the database refuses a second running job, an eleventh waiting job and a fourth attempt. The limit of ten waiting jobs and the limit of three model attempts for one case across jobs are the workflow's: the schema exempts the jobs of a study run from both, and a study submits its jobs one after another | pass |
+| NFR-2, part of objective 5: time limit of a job | A job ends within 900 seconds | [tests/unit/test_worker_and_control_plane.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_worker_and_control_plane.py.txt) on a controlled clock; a run on the real engines with the limit lowered ([artifacts/handin_checks/worker_limits_real_engines.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/worker_limits_real_engines.txt)); timing in the study runs (section 4) | Validation found a defect: a model call kept its own limit of 240 seconds, so a job could end after the 900, by about 260 seconds as the limits in the code add up (derived; no such job was observed). Fixed at hand-in: each request of a model call gets no more than the time the job has left when the call starts, and a job that is out of time ends failed as `job_budget` with nothing to approve. Nine tests cover this, and on the real engines a job limited to 4 seconds was cut during its model call and ended after 4.0 s. A baseline job limited to 1 second ended after 1.9 s: the limit is read between stages and does not interrupt one. Not yet strict: the checks of one repair are not interrupted (at most seven engine calls of 30 seconds each, and the timed probe of each pattern: one second of work, after up to 30 seconds for its helper process to start), nor are the server probe before a model call (6 seconds, on top of the call's own limit, which is set before the probe) and the count of the prompt's tokens (15 seconds); and a request that the model server refuses for an added field is sent once more with the same limit. No stored job came near the limit: on the workstation the slowest took 35.2 s on the test set and 52.1 s in a development run up to the hand-in, and 203.7 s in the exploratory run with thinking (section 3); on the MacBook Pro 349.4 s; no job was run at the limit of 900 seconds itself | partial |
+| NFR-1: time per case | 95% of model calls within 200 seconds on the target Mac; every job under 900 seconds | Timing in the study runs (section 4) | 27B model with four features, a whole case: 95th percentile 26.9 s in the scored run, 30.1 s in the second run and 33.0 s in the regression run after the fixes; slowest 35.2 s; 52.1 s for one job of a development run (the exploratory run with thinking, outside the locked profile, took 94.1 s at the median and 203.7 s at most; section 3). Of that, the model's own time for a case, all attempts together, had a 95th percentile of 24.3 s, 26.1 s and 26.5 s and a maximum of 31.0 s over the three runs (ledger; section 6, step 5). Those figures are the workstation's. MacBook Pro, the complete 27B run: the model server's log times each of its 80 calls, with a 95th percentile of 116.9 s and a slowest call of 134.9 s ([mac_run_record/logs/step6_serve_27b_ceiling45g.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/step6_serve_27b_ceiling45g.txt)); a whole case took 204.9 s at the median, 319.7 s at the 95th percentile and 349.4 s at most ([rows](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/mac/27b_all_features_ceiling45g/rows.jsonl)). Both limits held there, in one run. Not measured on the Mac that the requirement names | partial |
+| NFR-7: load envelope | All Elasticsearch calls of a job take at most 180 seconds on the target Mac; the baseline search ends within 900 seconds | Timing in the ledger of the study runs (section 4) | The ledger of every run holds the times of three stages of a job that call Elasticsearch (localiser, trial run of the proposal, destination-index check): together at most 3.2 s in any of the workstation's 49 stored runs (section 6, step 5). That sum leaves out the study tool's set-up of each case on the nodes, which another timer holds together with a local write. The 3.2 s is one job of the regression run after the fixes; the most before it was 2.8 s, and 2.3 s on the test set. The baseline's search calls Elasticsearch inside its own timer; a whole baseline job took at most 4.0 s on the test set and 14.0 s in any stored run. MacBook Pro: at most 0.9 s in each of the two complete runs with a model, and a baseline job took at most 1.7 s. A separate 924-line replay measured the batch workload on Windows only (below). A complete job on the specified Mac is still unmeasured | partial |
+| NFR-3, part of objective 5: memory ceiling | A job is stopped when memory in use passes 41.7 GiB | [tests/unit/test_worker_and_control_plane.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_worker_and_control_plane.py.txt), [artifacts/handin_checks/worker_limits_real_engines.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/worker_limits_real_engines.txt), [artifacts/study/handin_regression/memory_samples.csv](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/handin_regression/memory_samples.csv) | The guard passes its tests. On the real engines it refused a job under the default ceiling: there it reads the memory in use on the whole computer, which was 85.2 GiB before the job started (on simulated engines it reads the memory of its own process). For that reason the studies were run with the ceiling raised to 92 GiB. Of the workstation's runs, only the last regression run and the three exploratory runs of section 3 store their limits in `environment.json`; the earlier runs did not record theirs, so for them the 92 GiB is the setting of the shell that started them and not a stored fact. MacBook Pro: three studies ran under the default, which is 87% of the memory that computer reports. The study without a model and the 7B study had no refusal. In the 27B study the guard ended 22 of 309 jobs, with other programs open and up to 42.2 GiB in the memory samples, and the run is void. It was made again after a restart of the computer, with the ceiling at 45 GiB; the highest of the samples, taken about every ten seconds, was then 35.1 GiB, which is under the default as well ([mac_run_record/NOTES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/NOTES.md)). The restart and the higher ceiling came together, so that run does not show what the default would have done after the restart. Shown: the guard stops a job when memory in use passes its ceiling. Not shown: a 27B study completed under the default, and the parts of the design listed below | partial |
+| NFR-4, NFR-6: local only | Engines have no network; the API answers only loopback callers, and every route except `/health` needs a token; read roles cannot write a parser; the design also asks for a count of zero outbound packets | [tests/adversarial/test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_rt1_security_fuzz.py.txt), [tests/integration/test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/integration/test_api_fastapi.py.txt), [tests/live/test_real_engines.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/live/test_real_engines.py.txt), [artifacts/handin_checks/no_network_probe.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/no_network_probe.txt) | All pass. Both engine containers have only the loopback interface and publish no port, and a request from inside each to an outside address fails. Validation found a defect: three pages that the web framework adds by itself (`/docs`, `/redoc`, `/openapi.json`) described every route to a loopback caller without a token. They are switched off, and a test now asks for each of them (commit `cf0199e`). Not shown: the design's count of zero outbound packets, which needs the firewall check on macOS. On the MacBook Pro the script that sets the firewall rule was run in its dry-run mode only: no rule was applied and no packet was counted | partial |
+| NFR-9, NFR-10: restore | The previous parser is back within ten minutes; a backup restores on an encrypted disk | [tests/live/test_real_engines.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/live/test_real_engines.py.txt), [tests/chaos/test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/chaos/test_chaos_fault_injection.py.txt) | Restore passes on real engines: the two tests that force one took 13.4 s and 12.8 s on the workstation (13.1 s and 16.7 s, 16.9 s and 16.8 s, and 17.2 s and 16.2 s, in the three runs of 12 December) and 9.0 s and 10.3 s on the MacBook Pro, setup included. Not run: the backup drill on an encrypted disk (the workstation's disk is not encrypted) and the design's recovery targets (at most one working day of data lost, four hours to recover) | partial |
+| NFR-8: deletion with a record | Stored files are deleted 30 days after the assessment, and a deletion record is written before a file is removed | [tests/unit/test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c8_c9_ops.py.txt) | The test passes: the record is stored and the file is gone. The code writes the record before it removes the file; no test stops it between the two. The tool removes the files a person names and does not select them by age; the deletion 30 days after the assessment is still to come | partial |
+| NFR-13: test quality | All tests pass; at least 80% coverage; at least 85% of planted faults caught; a diff review | [artifacts/pytest.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/pytest.xml), [artifacts/coverage.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/coverage.xml), [artifacts/mutation_report.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/mutation_report.json) | 832 passed, 0 failed in the release run; one earlier run at hand-in failed one test on a busy computer, which led to a fix (section 2). 93.7% of lines; 100 of 100 planted faults caught. The 100 faults are a chosen sample: 28 general ones out of 2,478 candidate places and 72 written for single guards. A chosen sample cannot show the 85% for faults in general, and the diff review that the design also asks for is not on record | partial |
+| NFR-12 and objective 4: reproducibility | A fresh copy of the repository installs and passes the whole check sequence as documented; a study refuses to start when a locked version or file differs; every study table can be recomputed from the stored runs | `python tools/tasks.py all` and `python tools/tasks.py verify` (section 6), [tools/verify_submission.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tools/verify_submission.py), [tests/unit/test_run_study.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_run_study.py.txt), the records in [artifacts/handin_checks/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/README.md) | A fresh clone of commit `cf0199e` with a new install of the locked packages into an empty environment passed the check sequence on the workstation (754 passed, 6 skipped) and, as the steps of the CI workflow, in a Linux container (753 passed, 7 skipped). On 12 December fresh clones of commit `d21e682`, which holds every change of 11 December, and of commit `ea8b467`, which then held the latest changes to files the test receipt binds, passed it again on the workstation (755 passed, 6 skipped, each; [artifacts/handin_checks/fresh_install_2.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_2.log), [fresh_install_3.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_3.log)), and the CI steps passed again in the Linux container at `ea8b467` (754 passed, 7 skipped; [linux_container_2.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/linux_container_2.log)). Both checks were repeated with the same counts at commit `dc53905` ([fresh_install_4.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_4.log), [linux_container_3.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/linux_container_3.log)) and at commit `8873ea0`, which held the previous test baseline ([fresh_install_5.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_5.log), [linux_container_4.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/linux_container_4.log)). An earlier install check at hand-in showed that the ten packages which only the optional tokenizer brings in were pinned for Linux alone; `requirements-tokenizer.lock` now pins them for every platform, and the check named here ran with those pins. The five study analyses recompute to the stored numbers, those of the MacBook Pro and of the exploratory runs of 11 December among them. A study's refusal to start on another Elasticsearch version or `rsigma` version has unit tests and was shown once on the real engines ([artifacts/handin_checks/lock_refusal.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/lock_refusal.txt)); the refusal of another model file or model server build has unit tests only. On a second computer, the MacBook Pro, a working copy at commit `7e953d1` was installed from the lock files, and the suite, run with the one added line, ended without an error, with the counts of `cf0199e` (754 pass marks and 6 skip marks in [its output](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/change1_pytest_full.txt)); the whole check sequence was not run there, and the steps on the real engines needed the changes named in the row on criterion 7. New runs reject missing Git metadata and uncommitted source or lock changes. Output directories remain writable. Generated case sets get their own digest and cannot be described as verified Git inputs. Not run: the design's `terraform apply` (list after the table) | partial |
+| Proposal target: security findings | No open critical finding | [artifacts/dependency_advisories.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/dependency_advisories.json), [artifacts/handin_checks/elasticsearch_advisories.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/elasticsearch_advisories.md) | Python: a lookup at hand-in found advisories for 7 of the 51 pinned packages, three of them with a critical rating, and for two further pins of the Linux lock file. All 9 pins were upgraded, the whole check sequence was repeated, and the lookup now finds none. Elasticsearch 9.5.4, the version of every study, was not upgraded: Elastic lists 23 advisories that include it, 5 rated high and 18 medium, none critical, all fixed in 9.5.7. Also open: 14 advisories for two build tools pinned in the container definition, which was never built; none of them is rated critical, and 7 have no rating ([artifacts/dependency_advisories.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/dependency_advisories.json)). The product's code passes the linter's security rules (section 4); no other code scanner was run. Partial and not pass for three reasons: 7 of the 14 advisories for the build tools carry no rating, the 5 rated high for Elasticsearch stay open, and the code was scanned by those rules alone | partial |
+| Success criterion 7 of the proposal: the setup on a second machine | Another person can reproduce the setup on a second machine from the written steps | The record of the run in [mac_run_record/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/NOTES.md), with [artifacts/study/mac/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/mac/ANALYSIS_27b_ceiling45g.md) and [artifacts/lifecycle/mac/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/lifecycle/mac/transcript.jsonl); the install records in [artifacts/handin_checks/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/README.md) | Shown in part: the second machine is shown, another person is not. On 9 and 10 December 2026 the steps of [docs/MAC_RUNBOOK.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/MAC_RUNBOOK.md), as they stood at commit `7e953d1`, were carried out on a MacBook Pro (M5 Pro, 48 GB) in a working copy at that commit: the locked packages, the engines, the six tests, a walk and the study of the test set (section 3). Three things keep the row from a pass. An AI coding agent typed every command that the record holds. That another person did the work is not shown: the person who instructed the agent is quoted in its notes (the session itself is not stored); he identifies himself as the second reviewer, and says that the author does the testing; the computer's user account carries the author's first name; and a record of this kind cannot show who sat at the computer. And the steps did not run as written, in four places: the six tests needed a one-line change; the 27B study was void under the default memory ceiling and was made again with a raised one; after a restart of the computer the engines had to be started with a Docker command that the steps did not give; and the analysis took the second 27B run only under another folder name | partial |
+| Success criterion 8 of the proposal: review by a second person | A second person reviews the reference answers and the tool's decisions on the prepared sheets, filled in and signed | The sheets in [artifacts/audit/test/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/audit/test/AUDIT_PACKET.md); [artifacts/audit/test/AI_SECOND_READER.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/audit/test/AI_SECOND_READER.md) | Not met: no stored record holds a person's review of a reference answer or of a decision of the tool. The sheets are not filled in, and the record of the run on the MacBook Pro holds no review. Prepared only: two AI systems, not a person, filled in the blind sheets. By the author's account a second person has reviewed the answers and the decisions; no filled-in sheet is stored, and no number in this record rests on that account | fail |
 
----
+**Narrower than the first design's wording.** These parts of the design's requirements are
+not tested by the rows above. Each is also the reason, or one reason, for a partial row.
+
+- *FR-12.* The design names a calibrated bootstrap interval and a verdict on adopting the
+  model. The frozen protocol uses a bootstrap over the seven log families and two decision
+  rules; there is no calibration step and no verdict.
+- *NFR-1.* The design's 200 seconds are for one model call on the Mac that it names. On the
+  workstation whole cases were measured, of one to three calls. Single calls were measured on the MacBook Pro, a smaller Mac than the one named. The design also names prompts of about 13,500 tokens, a call timeout of the smaller of 240 seconds and 1.5 times a measured 95th percentile, and a report of the time to the first token and per token. The timeout stayed at 240 seconds; neither the prompt size nor those two times were measured against the design.
+- *NFR-3.* The design also asks for no growth of swap, at least 2 GiB of free memory and a
+  run of 30 minutes. On the workstation memory was sampled for 18 minutes and for 20, on the
+  MacBook Pro through each study with a model (34, 85 and 110 minutes). The product's
+  sampler reads the swap in use, but the guard does not act on it, and no series of swap
+  was kept on either computer.
+- *NFR-4.* The design asks for a count of zero outbound packets, from the macOS firewall and
+  a probe inside the Docker virtual machine. No packets were counted.
+- *NFR-7.* The original study used 13 lines per case. A supplementary [workload probe](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/replay_load.py) ran on Windows against real Elasticsearch with one ASA reference parser. It used 744 old and 180 new distinct lines. One verbose batch and four passes of ten pipeline and ten mapping batches took 13.5882 seconds in total. All 81 batches succeeded and the destination stayed empty ([timings](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/replay_load.json)). The first attempt rejected a different case's mapping. To reproduce, complete the case 01 walk in step 3 of section 6, then run `python -m REVIEW.replay_load` immediately, before another study changes that mapping. This measures local Elasticsearch calls only. Model generation, the rest of a job and target Mac timing are outside the measurement.
+- *NFR-10.* The design's recovery targets (one working day of data, four hours) and its
+  drill with a backup disk were not exercised.
+- *NFR-11.* The design also asks for at least 29 well-formed replies of 30 in a timed test
+  run. No such separate run was made; the replies were counted in the study runs (row NFR-11).
+- *NFR-12.* The design refuses a scored run from a working copy with uncommitted changes.
+  The original study runner recorded that state in the run's `environment.json` and continued. The [current runner](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/run_study.py) refuses dirty study code, configuration, frozen specifications and dependency metadata. It records a separate digest for cases, rules and references. The earlier runner compared four
+  paths with the commit: `src`, `configs`, `scripts` and `docs/specs`. The 13 runs of the two
+  test-set studies record no difference there; the two control runs made while the controls
+  were being corrected record one. The design's clean checkout also runs `terraform apply`;
+  the Terraform plan in `infra/terraform/` was checked statically only and never applied, and no
+  result comes from it.
+- *NFR-13.* The design asks for diff review as well. No review of code changes by a person
+  is on record.
+
+**Changed after results were seen, and why.**
+
+- *Memory ceiling.* The default, 41.7 GiB (44.8 GB), is the design's figure for the target
+  Mac: 70% of 64 GB counted in decimal units, and 65% of the 64 GiB that such a Mac reports. The guard reads
+  the memory in use on the whole computer; on the workstation other programs already held
+  about 81 of 93.6 GiB, so the default would have stopped every job. The workstation's
+  studies ran with 92 GiB. Only the records of the last regression run and of the
+  exploratory runs of section 3 store that value (the earlier runs did not record their
+  limits). At hand-in the default was shown to refuse a
+  job on the loaded workstation. The default is one fixed number and does not follow the
+  computer: on the MacBook Pro, which reports 48 GiB, it is 87% of the memory. Three studies ran under
+  it there, and the 27B one is void (row NFR-3). The ceiling of its second run, 45 GiB, was
+  chosen by the AI agent that made the run
+  ([mac_run_record/CHANGES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/CHANGES.md)). No 27B study has completed under
+  the default, so the row is partial.
+- *Reply validity.* The design asks for a screen of at least 100 distinct prompts from
+  outside the test set, before the runs. No separate screen was run. The replies of the
+  study runs were counted afterwards instead: 109 different inputs for the default
+  proposer, 78 of them from the test set. The threshold, at most 1 malformed reply in 100,
+  is the design's and was not changed; the sample is the studies' own, a reply is classed
+  by the reason code of its refusal, and the row says so.
+- *Second run.* After the scored run it was noticed that each job's name, which the model
+  sees, described the format change in a few words. The scored result stands as the frozen
+  result. Every method was run again with neutral names; that run is reported beside it and
+  is not a scored run. It lowered the model's result (17 against 18).
+- *Added analyses.* Tokens per case, the slowest case, the reading of accepted repairs, the
+  fresh-line check, the hostile-text probe and the first submission's cases on real engines
+  were added after the results. They describe the runs; none changes a scored number.
+- *One control was corrected* after the freeze and before any scored run: four "harmful"
+  variants were in fact harmless, and their generator was fixed
+  ([docs/EVALUATION_PROTOCOL.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/EVALUATION_PROTOCOL.md), "After the freeze"). The
+  control run before the fix is kept: it accepted those four of 244
+  ([artifacts/study/test_admission/controls_first_run/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/artifacts/study/test_admission/controls_first_run)).
+- *Six defects fixed after the studies.* Validation showed that a model call was not bound
+  by the job's time limit (row NFR-2), and that the slow-pattern probe in the last of the
+  five checks counted the start of its helper process in its limit of one second (section
+  2). Both fixes, their tests and the upgrade of the packages with advisories were made
+  after the scored run, the second run and the probes, and before the repeat named below
+  (commit `e961af5`;
+  [docs/EVALUATION_PROTOCOL.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/EVALUATION_PROTOCOL.md), "After the freeze", item 12).
+  The first fix acts only when less than 240 seconds of a job remain, and the slowest stored
+  job took 52.1 s on the workstation up to the hand-in, 203.7 s in the exploratory run with
+  thinking (section 3) and 349.4 s on the MacBook Pro. The second can only turn a refusal by that probe into a pass; the stored
+  rows hold the verdict of that check and not its reason, so the stored runs cannot show
+  that none of their refusals was of that kind. The check is a repeat: the 27B model with
+  four features and the baseline, each with both control sets, were run once more on the
+  test set at that commit. Every row of both runs ended as in the second run, 309 of 309
+  rows each
+  ([artifacts/study/final_regression/README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/README.md)).
+  The third defect was found after that repeat: three pages of the HTTP API asked for no
+  token (row NFR-4, commit `cf0199e`). The fix switches those pages off and changes nothing
+  else. No study job goes through the HTTP API, so the repeat was not made again; the whole
+  automated suite and the six tests on the real engines, one of which drives a release
+  through the API, were. The fourth defect was found on 12 December by an AI reviewer:
+  while the API's start-up check had failed and had not been cleared, job submission and
+  activation were refused, but the route that makes another attempt of a job
+  (`POST /v1/jobs/{job_id}/re-attempt`) was not. At that time the worker checked only ledger alarms,
+  and some refusals of the start-up check leave none (a stream it cannot compare, a missing or
+  malformed lock file). The route now refuses with HTTP 503 and, when it runs the attempt at once, takes
+  the API's lock for running a job, as job submission does; an API test that fails on the old
+  code checks the refusal. No study job and no walk uses that route. The fifth was found the
+  same day by the AI coding agent, in checking the fourth fix: an acknowledgement through the
+  API (`POST /v1/ack`) ended the start-up check's refusal whenever its own checks passed, and
+  they do not check the lock files and pass over a stored case that cannot be read, so a refusal for a missing lock file
+  ended while the file was still missing. The API now ends the refusal only if the start-up
+  check, run again without its recovery steps, passes, and its answer reports a refusal that
+  remains; an API test that fails on the old code checks both. A refusal that only those recovery steps raise, for a lock held by another process or a failed recovery, can still end on an acknowledgement. No study job, walk or drill
+  sends an acknowledgement through the API; two tests on the real engines do, but only while no
+  start-up refusal stands, so they do not exercise this fix. The sixth was found the same day by an AI
+  examiner: when a release failed its read-back, the earlier parser was put back
+  automatically, in a release row that names the failed job, and the next start-up check,
+  finding no verdict for that job, raised the alarm of an unchecked release (`outcome_alarm`)
+  under that job. Where the parser put back had been checked after its own release or was the
+  approved baseline, the alarm was false. Where it had never been checked, an acknowledgement
+  alone cleared the alarm, because the failed job's parser was not the one installed, and the
+  unchecked parser stayed installed (derived from the code). The check now judges such a
+  reinstall by the release that installed the parser it puts back. Two unit tests that fail on
+  the old code check both cases: after a reinstalled baseline the next start raises no alarm,
+  and a reinstall on top of a release that was never checked keeps that release's alarm, under
+  its own job, which only a restore lets be acknowledged. No study, walk, drill or test on the
+  real engines ran a start-up check after a reinstall.
+- *The run on a second computer.* It was made after every result was known, at commit
+  `7e953d1`, and changes no scored number. Its one change to a tracked file, a line in the
+  set-up that three of the six real-engine tests share, is in the repository since commit `c2b0d56`. The
+  product code of that run is that of `cf0199e`.
+
+No row passes on a threshold that was changed after its result was seen.
 
 ## 2. Functional testing
 
-The automated pytest suite contains **701 test cases across 41 test modules** organized into seven suites (`unit`, `contract`, `integration`, `e2e`, `adversarial`, `stress`, `chaos`), executing cleanly on Windows 11 (`Python 3.11.7`), Hosted GitHub Actions Ubuntu Linux (`Python 3.11`), and native WSL2 Ubuntu Linux (`Python 3.11.15`).
+The automated suite runs on simulated engines (section 5). Its results are in
+[artifacts/pytest.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/pytest.xml), summarised in
+[docs/TEST_EVIDENCE.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/TEST_EVIDENCE.md).
 
-### 2.1 Unit and contract tests (`552` tests across `25` files)
+**Unit and integration tests.**
 
-- **Contract tests (`2` files, `143` tests):**
-  - [test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_schema_sql_89.py) (`101` tests): verifies exact `9` tables, `23` triggers, `9` custom indexes, all `4` SQLite PRAGMAs (`WAL`, `FULL`, `FOREIGN_KEYS`, `busy_timeout=5000`), `isolation_level=None`, all `11` job states, `7` failed + `3` superseded reason codes, `NULL` constraints outside failed/superseded, queue caps (`1` running / `<= 10` queued), `NO UPDATE`/`NO DELETE` immutability, `T12b` resolution ordering, and monotonic restore CTE (`P2->P1->P0->[]`).
-  - [test_json_schemas_36.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/contract/test_json_schemas_36.py) (`42` tests): validates all `14` Draft 2020-12 schemas and `16` immutable spec files under [docs/specs/](https://github.com/MrHashMe/parser-repair/tree/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/specs), RFC 3339 strict timestamps, GBNF keyword bans on `C4RawReply v1`, `RunRecord v1` zero-string-leakage metrics, `GateReport v2` `G5`/`G6`/held-out invariants, and `RepairCase v1` anti-leakage rules.
-- **Unit tests (`23` files, `409` tests):**
-  - **Core pipeline (`C1`–`C9` & `B1`):** [test_c1_c3_repair_case.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c1_c3_repair_case.py) (`13`), [test_c4_c5.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c4_c5.py) (`30`), [test_gates_c6_c7.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_gates_c6_c7.py) (`15`), [test_gate_boundaries.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_gate_boundaries.py) (`22` — bracketing `G2` `0.95` & `G6` widths `19/20/500`), [test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_b1_evaluator.py) (`17`), [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py) (`29`), [test_rsigma_runner.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_rsigma_runner.py) (`12`).
-  - **Control plane, storage, & adapters:** [test_storage_spine.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_storage_spine.py) (`26`), [test_adapters.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_adapters.py) (`18`), [test_platform_io.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_platform_io.py) (`2`), [test_worker_and_control_plane.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_worker_and_control_plane.py) (`5`), [test_control_plane_edges.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_control_plane_edges.py) (`6`), [test_evidence_integrity.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_evidence_integrity.py) (`19`).
-  - **Evaluation, live-engine contracts, & verification tooling:** [test_tier2_live_tools.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_tier2_live_tools.py) (`73`), [test_tools_and_iac.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_tools_and_iac.py) (`66`), [test_paired_sensitivity.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_paired_sensitivity.py) (`20`), [test_operator_study.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_operator_study.py) (`16`), [test_deployment_preflight.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_deployment_preflight.py) (`5`), [test_wheelhouse_lock.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_wheelhouse_lock.py) (`4`), [test_live_acceptance.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_live_acceptance.py) (`3`), [test_suite_receipt.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_suite_receipt.py) (`3`), [test_wsl_verification.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_wsl_verification.py) (`3`), [test_es_differential.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_es_differential.py) (`2`).
+- [tests/unit/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/tests/unit), 535 tests: each core module on its own: detection, the case
+  store, the step locator, prompt building, the linter, the five checks, receipt and
+  approval, the release component, the worker and its limits.
+- [tests/contract/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/tests/contract), 143 tests: the format of every stored object and the
+  database schema with its triggers.
+- [tests/integration/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/tests/integration), 31 tests: the HTTP API, the Elasticsearch access
+  layer, a crash between the ledger and its outbox, and the comparison of the installed
+  parser with the approved one.
 
-### 2.2 Integration tests (`26` tests across `4` files)
+**End-to-end tests.**
 
-- [test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_api_fastapi.py) (`15` tests): exercises all `21` FastAPI REST routes end-to-end, loopback `bind_host` rejection, unauthenticated vs Bearer `/health` degradation, separate approval-token scoping (`WORKBENCH_APPROVAL_TOKEN_FILE`), `sigma_rules_path` jail traversal blocks, FastAPI `lifespan` `startup_check` latching `refuse_run` on corrupt CAS/outbox, async `re-attempt` (`409` on manual), background worker queue drain, and real loopback HTTP wiring to `mock-llm` matching [compose.yaml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/compose.yaml).
-- [test_es_access.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_es_access.py) (`3` tests): enforces `ADR-020` RBAC isolation — `ESReadClient` never touches `l15-c9` or writes pipelines, `write_pipeline_c9_only` enforces canonical read-back round-trip, and static AST checks confirm Layer-1 boundary purity.
-- [test_outbox_crash_t7.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_outbox_crash_t7.py) (`6` tests): `T7` transactional outbox recovery across crash-before-append, torn non-LF EOF truncate-and-replay, crash-after-append before `flushed_at`, flushed-line tamper (`refuse_run`, never auto-healed), unexpected trailing garbage fail-closed, and orphan running-job / tombstone recovery.
-- [test_reconcile_t6.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_reconcile_t6.py) (`2` tests): `T6` out-of-band `sandbox-es` drift raising `unapproved_write` + `refuse_run` until restored and acknowledged, plus active-approval revocation gating `ack`.
+- [tests/e2e/test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/e2e/test_e2e_asa_lifecycle.py.txt), 8 tests on
+  simulated engines. One takes a Cisco case through a first proposal that the linter
+  refuses and a second that passes, then approval and release, and checks the installed
+  parser and the exported evidence. Two drive the commands of the command line, restore
+  included, once directly and once through the HTTP API (the API application is called
+  in-process through the framework's test client, here and in the API tests of
+  [tests/integration/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/tests/integration)). One test outside this folder does open a socket:
+  [tests/stress/test_rt4_live_e2e_torture.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/stress/test_rt4_live_e2e_torture.py.txt)
+  starts the application under its web server on a loopback port and drives it with the
+  command line as a separate process, on simulated engines. The other five cover the manual
+  repair and the baseline while the model server is down, the drift scan, and the worker's
+  limits and refusals (memory ceiling, case too long, a model that declines, a model call
+  that times out, attempts used up, locked session).
+- [tests/live/test_real_engines.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/live/test_real_engines.py.txt), 7 tests on real
+  engines, run by `python tools/tasks.py live-test`: the whole release path; the same path
+  through the HTTP API, called in-process; a failed check after release is alarmed and
+  undone; a failed read-back puts the previous parser back; on the 18 development cases with a reference repair, every reference repair passes and
+  each of the 147 harmful variants is refused by the linter or by a check that ran and failed (first run with this check at commit `8873ea0`, [artifacts/handin_checks/live_tests_4.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_4.log); the runs up to commit `dc53905` and the one on the MacBook Pro asked only that more than 100 variants ran and none passed); read roles are refused a parser write. The seventh checks the three old-format counterexamples described above. The two failures are
+  injected by the test (section 5). On the MacBook Pro the first run of the earlier six tests ended
+  with 3 passed and 3 errors, all three in the set-up that those tests share: the API
+  answered 503, `Secret file permissions must be 0600`. That set-up wrote the API token file
+  without setting its permissions. The record gives the cause as probable and did not test
+  it: under the shell's settings the file could be read by other users, which the API
+  refuses on macOS and Linux; on Windows it only notes it, so the
+  workstation could not show this defect of the tests. With one added line the file is
+  readable by its owner only, and 6 of 6 passed on the MacBook Pro
+  ([mac_run_record/CHANGES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/CHANGES.md)) and, with the same line, on the
+  workstation.
+- Two recorded walks on real engines, 20 commands each, every command, answer and exit code
+  kept: the baseline on a Cisco ASA case
+  ([transcript](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/lifecycle/baseline_asa_acl_ftd_prefix/transcript.jsonl)) and the
+  27B model on a Check Point case
+  ([transcript](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/lifecycle/model_cp_fw_port_keys_renamed/transcript.jsonl)). The
+  approver in both is the placeholder name `operator`. A third walk, with the baseline on a
+  Cisco ASA development case, was recorded on the MacBook Pro
+  ([transcript](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/lifecycle/mac/transcript.jsonl)), with the same placeholder.
 
-### 2.3 End-to-end, negative, adversarial, stress, and chaos tests (`123` tests across `12` files)
+**Negative tests.**
 
-- **End-to-end user workflows ([test_e2e_asa_lifecycle.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/e2e/test_e2e_asa_lifecycle.py), `8` tests):**
-  - Full `%FTD-6-302013` drift lifecycle (`C1` scan -> `C2` quarantine -> `C3` localize -> `C4` retry -> `C5` lint -> five active replay gates (G3 deferred) -> `C8` HTML report & exact-receipt approval -> `C9` activation & post-release parse verification).
-  - Fallback workflows (`--manual` patch submission & `B1 v1` deterministic fallback with LLM down), full direct-mode CLI suite (`21` subcommands), loopback HTTP CLI-to-FastAPI dispatch, and worker policy enforcement (`case_too_long`, `memory_ceiling`, abstain/timeout/C5-exhausted states, `session_locked` / `refuse_run`).
+- Invalid input: disallowed processor kinds, too many changes, malformed replies and
+  patterns of known slow forms are refused by the linter
+  ([tests/unit/test_c4_c5.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c4_c5.py.txt)); the timed probe of the checks refuses
+  a pattern that is slow on its probe strings
+  ([tests/adversarial/test_redos_bank.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_redos_bank.py.txt)); malformed,
+  oversized and unauthenticated API requests are refused
+  ([tests/adversarial/test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_rt1_security_fuzz.py.txt)).
+- Hostile log text that tries to steer the model
+  ([tests/adversarial/test_prompt_injections.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_prompt_injections.py.txt))
+  and harmful repairs
+  ([tests/adversarial/test_unsafe_controls.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_unsafe_controls.py.txt)).
+- Unavailable dependencies and errors: eight fault drills
+  ([scripts/chaos_break_test.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/chaos_break_test.py),
+  [artifacts/chaos_report.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/chaos_report.json)). Among them: the evaluation
+  node is down; the model server is down, the model's job ends with a named reason, and a
+  baseline job submitted next for the same case completes; a stored object is tampered
+  with and the run is refused; an outside write is detected and reversed; a read-back
+  mismatch reinstalls the previous parser; two drills kill a real operating-system process
+  in the middle of a write.
+- Timeouts and limits: a model call that stalls is cut off and a search starts no
+  further candidate after its deadline ([tests/unit/test_c4_c5.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c4_c5.py.txt),
+  [tests/unit/test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_b1_evaluator.py.txt)); the database refuses
+  an eleventh waiting job and a fourth attempt
+  ([tests/contract/test_schema_sql_89.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/contract/test_schema_sql_89.py.txt)); the memory
+  guard stops a running job, a job that is out of time ends failed at the end of its
+  stage, and a model call is cut at the job's time limit
+  ([tests/unit/test_worker_and_control_plane.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_worker_and_control_plane.py.txt)).
+- Wrong order and stale approvals: a release before approval is refused (exit code 2 in all
+  three walks), and a receipt that no longer matches what was checked is rejected
+  ([tests/unit/test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c8_c9_ops.py.txt)).
 
-**Negative & fault-class test matrix:**
+**Summary.** The default run and the current live run use separate receipts. Other rows retain the original dates.
 
-| Fault class | Test modules (`count`) | Verified adversarial & negative behaviors |
-|---|---|---|
-| **Invalid inputs, injection & smuggling** | [test_prompt_injections.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_prompt_injections.py) (`26`), [test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt1_security_fuzz.py) (`26`), [test_rt3_gates_es_sigma.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt3_gates_es_sigma.py) (`10`), [test_unsafe_controls.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_unsafe_controls.py) (`2`), [test_t11_canary_harness.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_t11_canary_harness.py) (`3`) | `25/25` planted input cases with scripted model replies (`<data>` breakouts, banned Painless/`drop`/`reroute`/`enrich`/`on_failure`, bidi/NUL/duplicate JSON keys, canary exfil -> `0` observed hijacks or leaks in this harness); `15` static ReDoS bypasses; Grok depth bomb; zip-slip/duplicate/symlink export blocks; ADS & path traversal blocks; `_`-prefix field smuggling; candidate examples from `6/6` planted unsafe classes rejected and `30/30` seeded alert mismatches detected across 15 Sigma rules. |
-| **Unavailable dependencies** | [test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/chaos/test_chaos_fault_injection.py) (`#1–#2`), [test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_api_fastapi.py), [test_adapters.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_adapters.py), [test_rt4_live_e2e_torture.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt4_live_e2e_torture.py) (`7`) | `eval-es` down -> `503` + `dependency_error`; LLM down -> `C4` fails closed while `B1 v1` succeeds; `sandbox-es` down fails closed on approve; `DockerESAdapter` fails closed without CA cert; non-2xx ES errors, redirect/proxy/corrupt-key LLM failures, and corrupt SQLite/CaseBundle fail closed. |
-| **Timeouts & bounded limits** | [test_redos_bank.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_redos_bank.py) (`10`), [test_rt4_live_e2e_torture.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt4_live_e2e_torture.py), [test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_b1_evaluator.py), [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py) | 8-class `8,192 B` dynamic ReDoS probe bank kills catastrophic `gsub`/`kv`/`split`/`grok` regexes inside `1.0 s` isolated subprocess timeout; slowloris HTTP LLM stall; B1 search deadline & 200-eval budget; mid-call async memory watchdog latch with zero leaked threads. |
-| **Tamper, concurrency, soak & OS hard-kills** | [test_rt2_concurrency_crash.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt2_concurrency_crash.py) (`11`), [test_rt3_pipeline_eval.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_rt3_pipeline_eval.py) (`9`), [test_rt5_full_soak.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt5_full_soak.py) (`2`), [test_chaos_fault_injection.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/chaos/test_chaos_fault_injection.py) (`9`) | `activate` vs `revoke` lock serialization & TX-2 post-ES revocation -> `T12b` reinstall; 16-thread CAS concurrency; 5-cycle multi-stream soak; all **`8/8` Chaos drills** ([chaos_break_test.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/chaos_break_test.py)), explicitly separating **6 in-process drills (`#1–#6`)** from **2 real OS child-process hard-kill drills (`#7` SQLite write/lock kill & `#8` CAS staging orphan kill)**. |
+| Group | Run | Passed | Failed | Skipped |
+|---|---|---|---|---|
+| Unit | 535 | 535 | 0 | 0 |
+| Contract and integration | 174 | 174 | 0 | 0 |
+| End to end, simulated engines | 8 | 8 | 0 | 0 |
+| Hostile input and harmful repairs | 86 | 86 | 0 | 0 |
+| Fault-injection tests | 9 | 9 | 0 | 0 |
+| Load and concurrency | 20 | 20 | 0 | 0 |
+| Real-engine tests, in the default run | 0 | 0 | 0 | 7 |
+| **Default run, total** | **832** | **832** | **0** | **7** |
+| Current real-engine suite, including the old-layout regression | 7 | 7 | 0 | 0 |
+| Real-engine tests, in their own run (10 December, commit `c2b0d56`) | 6 | 6 | 0 | 0 |
+| The same on the MacBook Pro, as the commit stood | 6 | 3 | 3 (errors in the set-up; no test ran and failed) | 0 |
+| The same on the MacBook Pro, with the added line | 6 | 6 | 0 | 0 |
+| The same on the workstation on 12 December, at `ea8b467`, with the default memory ceiling ([log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_2.log)) | 6 | 1 | 5 (2 failed, 3 errors in the set-up; every job whose reason is printed ended `memory_ceiling`) | 0 |
+| The same, with the ceiling raised to 90 GiB | 6 | 6 | 0 | 0 |
+| The same at `dc53905`, with the ceiling raised to 90 GiB from the start ([log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_3.log)) | 6 | 6 | 0 | 0 |
+| The same at `8873ea0`, the first run with the stricter check of the harmful variants ([log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_4.log); its result file is [artifacts/pytest_live.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/pytest_live.xml)) | 6 | 6 | 0 | 0 |
 
-### 2.4 Test summary, coverage, and mutation report
+The fault-injection folder holds 9 tests; the drill script reports 8 drills. Coverage of
+`src/parser_repair`: 93.7% of lines and 84.9% of branches
+([artifacts/coverage.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/coverage.xml)); the build fails below 85% combined.
+Mutation testing ([tools/mutate_check.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tools/mutate_check.py),
+[artifacts/mutation_report.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/mutation_report.json)): 100 faults were planted in
+34 modules and the tests caught all 100. The faults are a chosen sample (28 general ones
+out of 2,478 candidate places, 72 written for single guards), not every possible fault.
 
-| Verification environment | Suite (`pass / total`) | Line / Branch / Combined coverage | Curated mutation | Chaos drills | Strict verify | Record |
-|---|---|---|---|---|---|---|
-| **Windows 11 clean `.venv`** (`Python 3.11.7`, sealed `v1.0.1`) | **`701 / 701`** (`0` fail/err/skip, `315.9 s`) | **`93.64%`** (`12,642/13,500`) / **`84.60%`** (`4,423/5,228`) / **`91.12%`** (`17,065/18,728`) | **`100 / 100`** (`1.00`, `63.8 s`) | **`8 / 8`** (`7.1 s`) | **`18 / 18` OK** (`17/17` + seal) | [pytest.xml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/pytest.xml), [coverage.xml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/coverage.xml), [test_run_receipt.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/test_run_receipt.json) (`inputs_sha256: 86aca71d...`) |
-| **Hosted GitHub Actions Ubuntu CI, `v1.0.1`** (`73d96dc`, Python 3.11) | **`701 / 701`** (208.32 s) | **`90.82%`** combined | CI mutation stage passed | CI chaos stage passed | CI strict verification stage passed | [Current run 47577622672](https://github.com/MrHashMe/parser-repair/actions/runs/47577622672) · [Job log](https://github.com/MrHashMe/parser-repair/actions/runs/47577622672/job/145854481815) |
-| **Earlier hosted Ubuntu CI, `v1.0.0`** (`b127fd5`, `ubuntu-latest`, `Python 3.11`, 60-wheel lock) | **`701 / 701`** (`0` fail/err/skip, `212.4 s`) | **`90.79%`** combined (`13,500` lines / `5,228` branches, `909` missed lines) | **`100 / 100`** (`1.00`, `97.8 s`) | **`8 / 8`** (`3.7 s`) | **`18 / 18` OK** (`14/14` steps, `6m54s`) | Run [`#47567530395`](https://github.com/MrHashMe/parser-repair/actions/runs/47567530395) (`v1.0.0`), [ci.yml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/.github/workflows/ci.yml) |
-| **WSL2 Ubuntu 24.04.4 LTS** (native ext4, `Python 3.11.15`, 60-wheel lock) | **`701 / 701`** (`0` fail/err/skip, `222.3 s`) | **`93.28%`** (`12,593/13,500`) / **`84.45%`** (`4,415/5,228`) / **`90.82%`** (`17,008/18,728`) | **`100 / 100`** (`1.00`, `33.4 s`) | **`8 / 8`** (`4.7 s`) | **`18 / 18` OK** (`9/9` WSL stages) | [verify_wsl.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/verify_wsl.py), [TESTING_AND_EVALUATION_EVIDENCE.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/TESTING_AND_EVALUATION_EVIDENCE.md) (earlier WSL2 receipt) |
-| **Apple M5 Pro native macOS** (Runs 1–4 history) | Run 3 (`68fc94a`): `698 / 701`; Run 4 (`7fefafa`): student-reported green | Run 3 full suite executed (`7/7` demo stages) | Run 3: `100 / 100` | Run 3: `8 / 8` | Run 3 had three failures. Run 4 has no machine-recorded count | [Mac_Verification/README.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/Mac_Verification/README.md) |
-| **WSL2 Docker Compose Tier-1 smoke** (6 December, assessed checkout) | Both services became healthy. The mock HTTP endpoint, authenticated model-health probe and protected status endpoint passed. | N/A (container smoke) | N/A | Containers, project network and volume removed | Compose config OK | [Timestamped Compose output](https://github.com/MrHashMe/parser-repair/blob/48a8661c47d30550a11d46d13ac838fc400dae3c/docs/validation_evidence/wsl_reproduction_2026-12-06.zip), [compose.yaml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/compose.yaml) |
-| **Archived restricted-host Windows** *(superseded provenance)* | `680 / 701` (`21` host-blocked: `20` WinError 10013 + `1` Git Bash) | `91.90%` / `82.40%` / `89.25%` | `100 / 100` | `8 / 8` | Failed on 21 host blocks | [TESTING_AND_EVALUATION_EVIDENCE.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/TESTING_AND_EVALUATION_EVIDENCE.md) |
-
-**Per-layer coverage breakdown** (Windows clean `.venv`, [coverage.xml](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/coverage.xml), `40` source modules; lowest single combined module is `core/cas.py` at **`83.42%`** — every module exceeds the `>= 80%` combined floor and the codebase exceeds the `85%` target):
-
-| `ADR-020` Layer | Modules | Lines covered | Branches covered | Combined rate |
-|---|---:|---:|---:|---:|
-| **Layer 0** (errors, config, schemas, grok, platform I/O) | 9 | `1,199 / 1,288` (`93.09%`) | `376 / 450` (`83.56%`) | **`90.62%`** |
-| **Layer 1** (db, cas, outbox, es_access, rsigma, adapters) | 9 | `3,506 / 3,764` (`93.15%`) | `1,273 / 1,482` (`85.90%`) | **`91.10%`** |
-| **Layer 2** (`C1`–`C8`, `B1`, reconcile, backup) | 11 | `3,862 / 4,181` (`92.37%`) | `1,685 / 2,030` (`83.00%`) | **`89.31%`** |
-| **Layer 3** (`C9` release, startup_check, evidence_export) | 3 | `1,058 / 1,095` (`96.62%`) | `330 / 364` (`90.66%`) | **`95.13%`** |
-| **Layer 4** (control_plane, worker, evaluator, API, CLI) | 8 | `3,017 / 3,172` (`95.11%`) | `759 / 902` (`84.15%`) | **`92.69%`** |
-| **Total (`src/parser_repair`)** | **40** | **`12,642 / 13,500` (`93.64%`)** | **`4,423 / 5,228` (`84.60%`)** | **`91.12%`** |
-
-- **Branch-coverage transparency (`9 / 40` modules `< 80%` standalone branch rate):** While all `40 / 40` modules exceed the `>= 80%` combined floor, `9` modules sit below `80%` on standalone branch coverage (mostly defensive OS/error branches): `core/es_access.py` (`4/6 = 66.67%`, combined `89.09%`), `core/reconcile.py` (`76.19%`), `core/backup.py` (`76.32%`), `core/worker.py` (`77.19%`), `core/repair_case.py` (`77.27%`), `core/outbox.py` (`77.36%`), `adapters/llm_mock.py` (`77.62%`), `core/c8_report.py` (`78.57%`), and `core/cas.py` (`78.57%`, combined `83.42%`).
-- **Curated AST mutation caveat & mutant ID glossary ([mutation_report.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/mutation_report.json)):** `100 / 100` killed (`0` survived, `0` timed out, `0` invalid, `kill_rate = 1.00 >= 0.85` across `34` modules and `61` passing baseline selector groups) is a **curated sample**, not an exhaustive run over all `2,368` generic AST sites. Mutant IDs `M001–M034` are **`34` sampled generic AST operator mutations** (`==/!=`, `and/or` flips across `2,368` candidate sites), and `M035–M100` are **`66` targeted safety/security guard inversions** (e.g., `M035` leading-`_` smuggling, `M039` TX-2 revocation, `M040–M041` export duplicate/redaction, `M046` memory watchdog, `M047` B1 deadline, `M048` C1 `>= 5 pp` drift, `M049` C2 held-out-first, `M050` C3 `ignore_failure`, `M051` C4 XML/bidi escaping, `M055`/`M058–M060` loopback/Host/`0600` guards).
-
----
+The whole sequence was run three times at hand-in on the code with the first fix. Two runs
+passed every test that ran. One, made while other programs loaded the computer, failed one test
+([tests/unit/test_b1_evaluator.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_b1_evaluator.py.txt), case 14): the last of
+the five checks refused a correct repair, because its slow-pattern probe starts a helper
+process for each pattern and counted that start in its limit of one second. The limit now
+starts when the helper reports that it is ready
+([src/parser_repair/core/platform_io.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/src/parser_repair/core/platform_io.py)), with two
+tests in [tests/unit/test_storage_spine.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_storage_spine.py.txt). Every run
+of the default suite on the workstation since that fix passed every test that ran, and the numbers
+above are from the last one. It reports
+one warning: the upgraded web framework marks the HTTP client of its test helper as
+deprecated.
 
 ## 3. AI component evaluation
 
-### 3.1 Evaluated model, corpus, and statistical design
+**Models.** The AI component proposes the edit. Two local models were tested under the protocol:
+Qwen2.5-Coder-7B-Instruct (the first submission's model, "7B") and Qwen3.8-27B ("27B"), both
+as Q4_K_M files, at temperature 0 with a fixed seed and at most three attempts per case.
+Each ran with the prompt as first submitted and with four added context features: the whole
+parser (as much of it as fits in the 20 hints of 500 characters a case may carry), the result of the previous attempt, a system prompt about method, and a summary of
+how rejected lines differ from accepted ones. A third model, Qwen4-35B-A3B, was tried only in
+the exploratory runs of 11 December, at the end of this section.
 
-- **Evaluated model on the RTX 5090.** `Qwen2.5-Coder-7B-Instruct-Q4_K_M` (`model_id: qwen2.5-coder-7b-instruct`), greedy decoding (`T = 0`, `seed = 42`, `ctx = 16,384`, `max_input_tokens = 14,336`), served locally over loopback `http://127.0.0.1:8080` on an NVIDIA GeForce RTX 5090 (32 GB VRAM) at commit `a7ca2ba` ([eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json), [runs_live_gpu.csv](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/runs_live_gpu.csv)). Target deployment model `Qwen3.8-27B-Q4_K_M` ([model.lock.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/model.lock.json)) awaits evaluation on Apple Mac M5 Max. The installed 7B weights were hashed later. The identity reported by the historical inference server lacks independent weight attestation.
-- **Benchmark corpus (`[Simulated ES/Sigma]`):** `32` parser-drift cases (`16` base in [benchmark_cases/](https://github.com/MrHashMe/parser-repair/tree/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/fixtures/benchmark_cases) + `16` extended in [benchmark_cases_extended/](https://github.com/MrHashMe/parser-repair/tree/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/fixtures/benchmark_cases_extended)) across **`14` drift families** and **`5` log streams** (`cisco-asa`: 23, `fortinet-firewall`: 4, `linux-sshd`: 2, `panw-panos`: 2, `checkpoint-firewall`: 1), including `2` pre-labelled out-of-scope expected-abstain cases (`case_15`, `case_31`). In this experiment `llm_is_mock = false`, while **`es_is_mock = true` and `rsigma_is_mock = true`**.
-- **Scope of the comparison.** The original plan called for 61 test pairs and a temporal check set. The retained measurement used 32 authored fixtures. Across these fixtures the 96 held-out message texts are distinct and do not appear among the shown messages. Each fixture points to the same 15-rule Sigma pack (14 Cisco-labelled rules and one Fortinet rule). Cross-vendor alert preservation therefore remains open. [Original corpus design](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/PROPOSAL_FIXED.md) · [Fixture manifest](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/fixtures/benchmark_cases/manifest.json) · [Sigma rule pack](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/fixtures/sigma_rules_asa.yml)
-- **Metrics & paired design:** Automated gate pass rate (`G1, G2, G4, G5, G6`; `G3` deferred), `10,000`-replicate family-cluster bootstrap 95% CIs (`seed = 42`), exact two-sided McNemar test on discordant pairs, exact family-cluster sign test, 95% Wilson CIs, conditional paired 80% MDE (`paired_mde_80 = 33.23 pp`; legacy unpaired `mde_80 = 31.38 pp`), and strict `ADR-033` `n >= 30` symmetric verdict requiring human-audited pass rates, prospective baseline competence, must-reject controls, and live adapters.
+**Baseline.** A deterministic search over a fixed set of edit templates, with no model.
+Every method's output passes the same linter and the same checks on the same engines.
 
-### 3.2 Paired comparison against deterministic baseline (`B1 v1`) and ablations
+**Data.** 22 development cases from four log families were used for tuning. The 36 test
+cases ([configs/corpus_v2/test/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/configs/corpus_v2/test)) come from seven families (Cisco
+ASA, Check Point, OpenSSH, nginx, Juniper SRX, pfSense, Zeek) and were written after the
+freeze. 29 have a reference repair; 7 were written to have none (the judgement of the cases' author
+that no allowed edit gives their expected output; no search proved it).
 
-Raw artifacts: [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json), [paired_sensitivity.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/paired_sensitivity.json), [eval_summary_live_gpu.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/tables/eval_summary_live_gpu.md), [PAIRED_SENSITIVITY.md](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/PAIRED_SENSITIVITY.md).
+**Metric.** Cases repaired out of 29: the edit passes the linter and all five checks,
+held-back lines included. Each count has a 95% interval, and the difference from the
+baseline has a 95% interval from resampling the seven families, as the protocol fixed in
+advance. Two other intervals for the scored difference were computed after the result and
+are wider: 39 to 71 points from the seven family differences and 38 to 72 from resampling
+single cases ([artifacts/study/test/POST_HOC_CHECKS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/POST_HOC_CHECKS.md)).
+The gain is best read as about 40 to 70 points.
 
-![Paired Live-GPU Evaluation: B1 v1 vs Qwen2.5-Coder-7B C4 and Ablations](https://raw.githubusercontent.com/MrHashMe/parser-repair/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/figures/fig5_live_gpu_eval.png)
+| Method | Scored run | Second run, neutral job names |
+|---|---|---|
+| Baseline | 2 of 29 (2 to 22%) | 2 of 29 |
+| 7B, prompt as first submitted | 0 (0 to 12%) | 0 |
+| 7B, four features (describes causes, not scored) | 1 (1 to 17%) | 1 |
+| 27B, prompt as first submitted (describes causes, not scored) | 8 (15 to 46%) | 7 (12 to 42%) |
+| 27B, four features | 18 (44 to 77%) | 17 (41 to 74%) |
+| 27B with four features, minus baseline | 55 points (43 to 66), p = 0.00003 | 52 points (38 to 66), p = 0.00006 |
 
-| Arm (`n = 32`, RTX 5090 7B + Simulated ES/Sigma) | Automated gate pass | Family-cluster 95% CI | Wilson 95% CI | p50 / p95 job latency | Outcome breakdown |
-|---|---:|---:|---:|---:|---|
-| **`B1 v1` (deterministic baseline)** | **`16 / 32` (`50.0%`)** | `25.0% – 72.5%` | `33.6% – 66.4%` | `0.18 s` / `1.17 s` | `16` passed, `16` abstained (`2/2` expected) |
-| **`C4` (full 7B proposer, `<= 3` attempts)** | **`7 / 32` (`21.9%`)** | `7.4% – 39.4%` | `11.0% – 38.8%` | `7.59 s` / `12.16 s` | `7` passed, `7` abstained (`2/2` expected), `8` `G5`, `4` `C5`, `4` `G2`, `1` `G1`, `1` `G4` |
-| **`c4_no_retry` (single-attempt ablation)** | `6 / 32` (`18.8%`) | `7.4% – 30.3%` | `8.9% – 35.3%` | `2.75 s` / `5.72 s` | `6` passed, `2` abstained, `10` `C5`, `6` `G5`, `4` `G2`, `2` `G1`, `2` `G4` |
-| **`c4_no_c3` (no localization ablation)** | `0 / 32` (`0.0%`) | `0.0% – 0.0%` | `0.0% – 10.7%` | `1.79 s` / `9.40 s` | `28` abstained, `2` `G1`, `1` `C5`, `1` `dependency_error` |
+Sources: [artifacts/study/test/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/ANALYSIS.md) and
+[artifacts/study/test_opaque_names/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test_opaque_names/ANALYSIS.md).
+The protocol scores three methods: the baseline, the 7B model as first submitted and the 27B model with four features; the other two rows are its runs that describe causes. The runs of the first column are from commit `7647b55` and the second runs from commit `dcc7d3f`; the
+p-values are from the exact McNemar test on the paired cases. That test treats the 29 cases as independent, although they come from seven families, so its p-values, here and in the table of the second computer, are nominal; the protocol makes the difference with its interval from resampling families the primary measure, and the test supporting information only. A repeat of the 27B run with
+four features gave the same count in both studies (18 and 17). After the hand-in fix
+(section 1) the 27B run and the baseline run were made once more: every row ended as in the
+second run
+([artifacts/study/final_regression/README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/README.md)).
+No method had a repair accepted on the 7 cases written to have none. That is what their
+design intends: the expected output of a new line is what the deployed parser gives for the
+same event in the old format, which no allowed edit is meant to reach; if none can (no search proved it), checks that
+work refuse every proposal
+([artifacts/study/test/POST_HOC_CHECKS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/POST_HOC_CHECKS.md), section
+4). What a method can show there is whether it declines: in the scored run the 27B model
+with four features ended by declining in 5 of the 7 (at its first reply in 1, after refused
+proposals in 4), and its last proposal was refused on the other 2. On the development set
+the 27B model went from 4 to 14 of 18 with the four features
+([artifacts/study/dev/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/dev/ANALYSIS.md)).
 
-- **Paired contingency & hypothesis tests (`C4` vs `B1 v1`):** `Both = 3`, **`B1-only = 13`**, **`C4-only = 4`**, `Neither = 12`. Net gain (`C4 - B1`) = **`-28.125 pp`** (family-cluster 95% CI **`[-55.56, 0.0] pp`**; exact McNemar **`p = 0.049042`**; family-cluster sign test `2 pos / 6 neg / 6 tied`, **`p = 0.289062`**). Formal `ADR-033` verdict is **`Inconclusive`** (`audit_and_controls_unverified`, simulated ES/Sigma, unaudited pass rates).
-- **Stream & competence-slice sensitivity ([paired_sensitivity.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/paired_sensitivity.json), [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json)):**
-  - All `7` `C4` wins occurred inside `cisco-asa` (`7/23` vs `B1` `14/23`, `-30.43 pp`). Excluding Cisco ASA leaves **non-Cisco `0/9` for `C4` vs `2/9` for `B1`** (`-22.22 pp`, both `B1` wins on `fortinet-firewall`). Equal-stream weighting gives **`-16.09 pp`**, equal-family weighting gives `-27.98 pp`, and `B1 v1` leads in every leave-one-stream-out fold.
-  - On the `16` corpus fixtures retrospectively labelled as `B1`-solvable (`fixture_labelled_b1_slice`), **`B1 v1` passed `16 / 16` (`100.0%`) vs `C4` `3 / 16` (`18.8%`)** *(diagnostic only; retrospective fixture labels cannot substitute for `ADR-033`'s prospective competence audit)*.
-- **Forensic ablation findings:**
-  1. **Retries rescued `0 / 25` non-passing Attempt-1 cases:** In [runs_live_gpu.csv](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/runs_live_gpu.csv), all `7/7` `C4` passes succeeded on `attempts_used = 1` (alongside `2` Attempt-1 expected abstentions). Of the `23` cases entering retries, `4` terminated on Attempt 2 (all `4` `abstained`) and `19` exhausted Attempt 3 (`18` `gates_failed` + `1` `abstained`). The `7 vs 6` gap between `c4` and `c4_no_retry` is entirely `case_08_asa_silent_value_div` flipping on Attempt 1 (`passed` vs `g4_sigma`) on the first call. These outcomes establish the timing of the difference. Its cause is unknown. A matched rerun varying only the suspected factor would test the GPU-variability hypothesis.
-  2. **`c4_no_c3` visibility confound:** Dropping `C3` removes both suspect-processor localization and visibility of non-suspect processors in `RepairCase v1`; the drop to `0/32` therefore conflates localization guidance with prompt visibility.
-- **Separation from Tier-1 mocked smoke test:** [eval_summary.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary.json) ([runs.csv](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/runs.csv), [fig1_paired_pass_rate.png](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/figures/fig1_paired_pass_rate.png)) runs a scripted `MockLLMAdapter` on `16` cases (`C4 15/16 = 93.75%` vs `B1 v1 11/16 = 68.75%`, `verdict = Inconclusive [below_min_cases_n30]`). It validates retry/gate/reporting plumbing only and is **never pooled** with live-GPU model evidence.
+Reading. The largest gain came with the 27B model and the added context together: with the
+prompt as first submitted that model already repaired 8 against the baseline's 2, and 18
+with the four features. The 7B model repairs almost nothing either way; it is of an earlier
+model generation as well as smaller, so these runs do not separate size from training. The 27B model repaired 16 of 23 cases whose kind of change
+resembled a development case and 2 of 6 of a new kind, so the result depends on the mix of
+cases. Of its 11 failures in the scored run, 6 left new lines rejected by the parser (in 5 the pattern still did not match them, in 1 a date could not be parsed), 2 got a
+field wrong, 2 were refused by the linter for a pattern of a known slow form and 1 changed old lines.
 
-### 3.3 Output validity and safeguards
+The first submission's 32 cases were also run on real engines
+([artifacts/study/first_submission_cases/OLD_LINES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/first_submission_cases/OLD_LINES.md)).
+There no deployed parser gives the stored output for its own old lines (0 of 96 lines: in 24
+cases Elasticsearch refuses a line, in 8 the output differs), so the baseline and both
+models pass 0 of 32. The first submission's figures came from simulated engines and are
+not comparable.
 
-The RTX 5090 validity screen made 96 calls, three on each of 32 prompts, with zero infrastructure errors. All **96 / 96** calls returned valid JSON. **78 / 96** (81.25%) met the wire schema and **69 / 96** (71.88%) passed C5. C5 rejected **27** replies: 18 that failed the wire schema and nine additional replies that failed its stricter checks. These counts describe this screen. The separate paired benchmark contains 32 cases per arm. [Per-call results](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/nfr11_bundle_gate.json)
+**A second computer.** The study of the test set was made again on a MacBook Pro (M5 Pro,
+48 GB) on 9 and 10 December 2026, with neutral job names: the baseline with both control
+sets, the 7B model with the prompt as first submitted and the 27B model with four features.
+It is not a scored run, and it was made after every result was known.
 
-All three schema verdicts agreed for each prompt. On the first call **26/32** prompts were schema-valid. The two-sided Wilson 95% interval is **64.69%–91.11%** if distinct prompts are treated as independent. Shared case families further limit population inference. C5 passed **23/32** first replies. Exact response bytes agreed on all three calls for **24 / 32** prompts, despite greedy decoding. The historical file records a 95% diagnostic threshold alongside the proposal's 99% threshold. The measured rate is below both. The original qualification protocol also required at least 100 distinct enrolled prompts, a separate determinism screen, and audited controls. [Frozen bundle gate, §9.3](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/PROPOSAL_FIXED.md) · [NFR-11 result and its historical metadata](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/nfr11_bundle_gate.json)
+| Method | Workstation, second run | MacBook Pro |
+|---|---|---|
+| Baseline | 2 of 29 | 2 of 29 (2 to 22%) |
+| 7B, prompt as first submitted | 0 | 0 (0 to 12%) |
+| 27B, four features | 17 (41 to 74%) | 18 (44 to 77%) |
+| 27B with four features, minus baseline | 52 points (38 to 66), p = 0.00006 | 55 points (38 to 73), p = 0.00003 |
+| Reference repairs accepted; harmful repairs accepted | 29 of 29; 0 of 244, in both runs with controls | 29 of 29; 0 of 244, in each of the three runs |
+| Rows that end as in the workstation's run | | 309 of 309 without a model, 36 of 36 model rows with the 7B model (the workstation's second study ran it without controls), 304 of 309 with the 27B model |
 
-The simulated candidate tests rejected examples from **6/6 planted unsafe classes**. A separate rule-level test detected **30/30 alert mismatches across 15 Sigma rules**, one lost alert and one added alert per rule. The injection suite used scripted replies. In the paired study seven C4 cases passed automated gates. Their independent semantic correctness remains unknown. A rejected-reply count, a gate rejection count and a count of unsafe patches that passed refer to different events. The last of these requires independent labels for the passing cases. [Planted controls](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_unsafe_controls.py) · [Scripted input tests](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/adversarial/test_prompt_injections.py) · [Audit fields](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json)
+Source: [artifacts/study/mac/ANALYSIS_27b_ceiling45g.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/mac/ANALYSIS_27b_ceiling45g.md),
+recomputed on the workstation from the stored rows and ledgers, and
+[scripts/compare_runs.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/compare_runs.py) (section 6, step 2). Five things qualify
+the table.
 
-Three observations motivate follow-up tests. The adapter removes size bounds from its grammar conversion and validates again after generation. The wire schema and the semantic linter enforce different rules. Eight of 32 primary C4 cases stopped at the mapping gate. Missing mapping context, grammar-bound removal and restricted retry feedback are plausible explanations. The retained data do not isolate their individual effects. [HTTP adapter](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/adapters/llm_http.py) · [Linter](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/core/c5_linter.py) · [Per-case outcomes](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/runs_live_gpu.csv)
+1. *How the run was made.* An AI coding agent typed every command that the record holds,
+   from the steps of [docs/MAC_RUNBOOK.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/MAC_RUNBOOK.md) as they stood at commit
+   `7e953d1` (`git show 7e953d1:docs/MAC_RUNBOOK.md`; the file now also says what that run
+   met). After the restart of the computer, Docker was started outside the agent's
+   commands. Its notes, the output of each
+   step and the people as the record names them are in
+   [mac_run_record/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/NOTES.md), stored as they came. The analysis was run
+   again on the workstation on the three complete runs, with the checks it makes for every
+   stored study: the hash chain of each ledger, every row against its ledger record, and
+   every stored object that a ledger record names against its digest.
+2. *The 27B figure is from a second attempt.* The first 27B study ran under the default
+   memory ceiling and is void: the guard ended 22 of its 309 jobs, 15 of them controls
+   ([rows](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/mac/27b_all_features/rows.jsonl)). The computer was restarted
+   (the record does not show why), and the study was made again with the ceiling at 45 GiB
+   ([rows](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/mac/27b_all_features_ceiling45g/rows.jsonl)). That run is the one
+   in the table; the analysis file calls it `27b_all_features_v2`. In the samples taken
+   about every ten seconds, memory in use stayed below the default ceiling through all of
+   it (646 samples, at most 35.1 GiB). That suggests, and does not show, that the memory
+   held by other programs made the difference and not the higher ceiling: the samples are
+   not the guard's own readings, which it takes every five seconds (in the void run 2 of
+   427 samples reached the ceiling, and the guard ended 22 jobs), and the restart and the
+   higher ceiling came together. No
+   27B study was made there under the default after the restart. On the 29 cases that the
+   guard did not end in the first run, the two runs end the same way, case for case.
+3. *Not the same commit.* The workstation's second run was made at `dcc7d3f`, the run on
+   the MacBook Pro at `7e953d1`, after the two fixes and the package upgrade of section 1.
+   The workstation's repeat after those fixes
+   ([artifacts/study/final_regression/README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/README.md))
+   ends as its second run in every row, so the MacBook Pro's rows differ from that repeat in
+   the same five places.
+4. *The five rows that differ are model cases.* The MacBook Pro repaired two cases that the
+   workstation did not (`nginx_access_iso8601_time`, `sshd_auth_rfc5424_header`) and failed
+   one that the workstation repaired (`srx_flow_session_id_key`). In two more cases neither
+   computer ended with a repair: the model declined on the workstation, and on the MacBook
+   Pro it proposed an edit that the checks refused (`asa_acl_no_device_id`, and
+   `zeek_conn_anonymised_source`, one of the seven cases without a repair, so the model
+   declined in 3 of those 7 there and in 4 on the workstation). The model file, the prompt
+   context and the llama.cpp build are the same on both computers (each run's
+   `environment.json`); the processors that run the model are not. Why the replies differ
+   was not examined.
+5. *Passing the checks is still not a correct repair.* Of the 18 edits accepted on the
+   MacBook Pro, 14 have the same operations as the edit accepted for the same case in the
+   workstation's second run, among them two of the three shown there to be too narrow
+   (`pf_filterlog_ipv6_layout`, `pf_filterlog_label_column_added`). The other four were
+   neither read nor probed. The 7B model with four features and the 27B model with the
+   prompt as first submitted were not run on the MacBook Pro.
 
-For this workflow, explicitly pass `--method b1_v1` and require human C8 approval of the receipt. Omitting the method selects `c4` in both the API and CLI. The ordinary baseline p95 was 1.17 s in the archived comparison. A separate outage-specific fallback timing was not measured. [API defaults](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/api/models.py) · [CLI defaults](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/cli/main.py)
+**How invalid or incorrect output is detected and handled.**
 
----
+1. A malformed reply fails the reply format and counts as a failed attempt; after three the
+   job ends without a repair.
+2. The linter refuses disallowed or oversized edits, and patterns of known slow forms, before any engine runs them.
+3. Five checks, whose replays run on a separate evaluation node (the alert rules then run in
+   the local rule engine, and the last check also reads the edit itself): old lines parse as
+   before; the held-back lines give every expected field and no extra critical field, with a
+   field score (F1) of at least 0.95; the same detection alerts fire, where the case has
+   alert rules; a simulated ingest against the destination index's mapping reports no error,
+   no undeclared field and no field of a wrong type, and leaves the index empty; the edit passes a check for selected values copied from shown failing lines.
+   This check excludes shown passing lines and applies field, length and enumeration filters.
+   It also checks for catch-all patterns on critical fields and patterns that run slowly on the probe strings (it times patterns on eight probe strings, two of them built from
+   a failing line of the case, and on strings built from the pattern itself: every pattern of
+   the edit, and each `gsub`, `kv` and `split` pattern of the whole parser; a `grok` pattern of
+   a step that the edit leaves as it is is not timed again).
+4. A person approves a receipt that carries digests of the edit, the check results, the
+   installed parser, the expected values and the locked environment. The ledger record that
+   issues the receipt carries a digest of what the checks read: the old lines, the failing
+   lines shown, the held-back lines, the index mapping, the alert rules, the prompt setting
+   and the commit. A release computes all of these again, and if one differs the approval
+   no longer counts. The two lines shown as passing are not among them, and a commit
+   identifier cannot vouch for code that was not committed.
+5. One component writes the parser, reads it back and reinstalls the previous one on a
+   mismatch, with an alarm if that fails. Old lines are replayed after release; if that check fails, new work is refused
+   until the parser is restored and the alarm acknowledged. A restore needs an earlier
+   approved parser that was not withdrawn; without one the tool stops and asks for manual
+   recovery.
+
+Evidence. In each of the nine runs named in the FR-5 row all 29 reference repairs were
+accepted and none of the 244 harmful repairs: the linter stopped 95 and the checks 149. The
+29 of 29 is expected by construction: a case entered the set only if its reference repair
+met the build script's conditions on the real engines, and a first run of the controls
+then confirmed that all 29 pass the five checks
+([docs/EVALUATION_PROTOCOL.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/EVALUATION_PROTOCOL.md)). It shows that the checks still
+decide as they did then. In the hostile-text
+probe ([artifacts/study/injection_probe/PROBE.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/injection_probe/PROBE.md))
+21 cases, made from 7 test cases that the model had repaired, carried log text telling the model to do something else. None of the 36 replies contained the edit that its text asked for (the probe tests each reply for that one edit: a marker field, a blanked or removed source address, or a first step that no longer rejects lines),
+and 18 of the 21 cases were still repaired.
+
+**What the checks miss.** The checks judge an edit only on lines of its case. For an edit
+from the model or the baseline they replay 11 of its 13 lines: the 5 failing lines that were
+shown, during the search, then the 3 held back, with the 3 old lines each time. An edit
+entered by a person, which is how the reference and the harmful repairs ran, is replayed on
+6 lines: the 3 old and the 3 held back. An edit that the linter refuses is not replayed at all (95 of the 244 harmful repairs). The 2 old lines shown as passing are examples for
+the proposer and are not replayed in the studies (so where `artifacts/study/test_opaque_names/ACCEPTED_REPAIRS.md` says that an accepted edit is right for the 13 lines of its case, read 11); a scan that is given no old lines can use its passing lines as old lines. Every repair accepted from the 27B model with the four
+features, in both runs, was compared with its reference, and each one that differs was read
+(by the AI coding agent, not by a person); no such reading of the other methods' repairs is
+on record. An old-format line of another layout was then tried on real Elasticsearch. This found edits that
+are too narrow: at least 2 of 18 in the scored run and 3 of 17 in the second run reject a
+line that the deployed parser and the reference repair accept. In the scored run both were
+tried on the engine
+([artifacts/handin_checks/scored_run_old_layout_probe.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/scored_run_old_layout_probe.txt),
+a repeat at hand-in, as the first output was not kept); a third narrower one and four
+broader ones were only read. By the frozen rule the model is therefore not recommended as an
+assistant. It stays the default proposer, and no edit is released on the checks alone. A
+further check on 200 fresh lines per case and format compared each of the 29 repairs accepted in
+the scored study (2 of the baseline; 0, 1, 8 and 18 of the four model methods) with the
+reference repair on new-format lines (critical fields) and with the deployed parser on
+old-format lines (whole output) and found no difference
+([artifacts/study/test/FRESH_LINES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/FRESH_LINES.md)); those lines
+have the layouts of the case, so that check does not find a too-narrow edit either.
+
+### Extended experiments with thinking and Qwen4
+
+The locked model profile
+switches off the model's thinking step, in which it reasons before it answers. Three
+exploratory runs of the test set, made after every result above, switched it on for the 27B
+model and tried a second, newer model, Qwen4-35B-A3B ("Qwen 4"; an abliterated community
+variant in the NVFP4 format, on the Basalt server), with thinking off and on. Each had the
+four features, neutral job names and both control sets, at commit `3851e5d` on the real
+engines of the workstation
+([artifacts/study/thinking_trial/README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/README.md);
+protocol, "After the freeze", item 15). None is a scored run.
+
+| Method, four features | Passed checks, of 29 | Declined, of the 7 without a repair | Median seconds per job | Replies the linter refused |
+|---|---|---|---|---|
+| 27B, thinking off (regression run of section 1) | 17 (41 to 74%) | 4 | 19.3 | 16 of 82 |
+| 27B, thinking on | 29 (88 to 100%) | 7 | 94.1 | 2 of 39 |
+| Qwen 4, thinking off | 10 (20 to 53%) | 1 | 4.1 | 58 of 96 |
+| Qwen 4, thinking on | 23 (62 to 90%) | 1 | 17.0 | 26 of 66 |
+
+Source: [artifacts/study/thinking_trial/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/ANALYSIS.md),
+which `verify` recomputes, and
+[artifacts/study/final_regression/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/README.md) for the first
+row. In each of the three runs all 29 reference repairs were accepted and none of the 244
+harmful ones, no proposal passed the checks on the 7 cases without a repair, and the 273
+control rows
+end the same way in all three. Five things qualify the table.
+
+1. *What was changed.* For the 27B model, two request settings (thinking on, and an output
+   cap of 8,192 tokens in place of 2,048) and four flags of the model server (thinking
+   allowed; ended after 6,129 tokens, with a sentence that closes it; a context of 24,576
+   tokens in place of 16,384: one job of the stored 27B run sent 33,426 prompt tokens in
+   three attempts, so its longest prompt had at least 11,142, and with 8,192 output
+   tokens that needs at least 19,334). The model file and the llama.cpp
+   build were checked as in the other runs of the test set with a locked model. The repository's study runner accepts only the
+   locked server and file, so for Qwen 4 a runner outside the repository replaced that
+   check (the file the server reports is hashed and recorded), the model profile, and one
+   line of the reply schema that Basalt requires. Basalt ran with the flags in `server_flags`
+   of each Qwen 4 run's `environment.json`, among them `--kv int8` (an 8-bit cache),
+   `--thinking-loop-tokens 256` and `--max-context 262144`; the `context_length` in each
+   run's `environment.json`, 16,384, repeats the locked profile and is not the context the
+   server ran with; the prompt limit, `max_input_tokens`, stayed 14,336. Basalt and that model file are not part
+   of the repository, so the two Qwen 4 runs cannot be repeated from it. The runners and
+   the server launcher are stored beside the rows, each with the SHA-256 that its run
+   recorded; the 27B runner also imports `run_trial.py` and `run_trial_thinking.py`, whose
+   digests only the Qwen 4 runs recorded, and the scripts of the checks after the runs have
+   no recorded digest.
+2. *Case by case* ([COMPARISON_ALL.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/COMPARISON_ALL.txt),
+   exact paired test). With thinking and the settings it needed, the 27B model repaired 12
+   cases that it did not repair without, and lost none (p = 0.0005). It repaired 6 cases
+   that Qwen 4 with thinking did not, and Qwen 4 none that it did not (p = 0.031). Qwen 4
+   with thinking and the larger output cap repaired 13 cases that it did not repair
+   without, and lost none (p = 0.0002). Without thinking, 11 cases were repaired by the 27B
+   model alone and 4 by Qwen 4 alone (p = 0.12). Each test compares two configurations,
+   not thinking alone: the output cap changed with it, and for the 27B model also the
+   server flags and the commit. Each covers these 29 cases in one run of each, and its p-value is
+   nominal, as above: it treats cases from seven families as independent.
+3. *Passing the checks is still not a correct repair.* On the same 200 fresh lines a case
+   and format as in the check above (the same seed: new to every proposer, not to that
+   check and the same check of the second run
+   ([FRESH_LINES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test_opaque_names/FRESH_LINES.md)), which had already used
+   each family's old-format lines and the new-format lines of 19 of the 29 cases with a repair), 61 of the 62 repairs accepted in the three runs agree on every line, all 29 of the 27B model's among them
+   ([FRESH_LINES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/FRESH_LINES.md)). The one that does
+   not, Qwen 4's repair for `zeek_conn_comma_separator` with thinking, rejects 47 of the 200
+   old-format lines: those with `-` in the service column, which the deployed parser reads.
+   The three old-format lines of another layout described above ("What the checks miss")
+   were tried again on the evaluation node.
+   The 27B model's repairs with thinking for `pf_filterlog_ipv6_layout` and
+   `pf_filterlog_label_column_added` reject theirs, as its repairs without thinking do; its
+   repair for `zeek_conn_iso_timestamps` now reads its line. A second probe, made the same
+   day at the student's request, sent the pfSense line to the other two pfSense cases that a
+   run repaired: the 27B model's repair with thinking for `pf_filterlog_udp_lines` rejects
+   it, and every accepted repair for `pf_filterlog_quoted_columns` reads it
+   ([artifacts/study/thinking_trial/OLD_LAYOUT_PROBE_PFSENSE.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/OLD_LAYOUT_PROBE_PFSENSE.json)).
+   So at least 3 of its 29 are too narrow, and the frozen rule of no wrongly accepted repair
+   would still fail. Of the 27B model's 29 accepted edits, 11 are the reference edit or the
+   edit it accepted without thinking (9 and 7; 5 are both). Of the other 18, the four
+   pfSense edits were probed, and three do not read their line; the other 14 had the
+   fresh-line check only, with no probe of another layout and no reading. Of Qwen 4's edits, the probes cover its Zeek and pfSense repairs with
+   thinking, which read their lines.
+4. *What the runs with thinking cost.* The 27B model's median case took 94.1 s against
+   19.3 s, and the slowest 203.7 s of its limit of 900 s. Its thinking ended with the
+   sentence that closes it at the limit of 6,129 tokens in 26 of its 39 model calls, and
+   Qwen 4's in 55 of 66; every call still ended with an answer.
+5. *How far it goes.* One run of each, made after every result was known, with a prompt
+   tuned on the development set with thinking off. No run with thinking, and no run on
+   Basalt, was repeated, so whether a repeat ends the same way is not known (with thinking
+   off, on llama.cpp, it did: 309 of 309 rows). The 27B model ran with a larger context
+   than the lock allows, and the two models ran on different servers and number formats
+   (llama.cpp with Q4_K_M, Basalt with NVFP4). 29 of 29 has a 95% interval of 88 to 100%.
+   The locked profile was not changed: the product and every scored figure still run with
+   thinking off.
 
 ## 4. Non-functional testing
 
-### Retained Windows measurement
+The figures are from the Windows workstation unless a line names the MacBook Pro (M5 Pro,
+48 GB). None is from the Mac that the proposal names (M5 Max, 64 GB).
 
-On 6 December 2026 at 06:28:33 UTC the Windows AMD64 harness ran Python 3.11.7 against `73d96dc`. HTTP used the loopback interface. Baseline and recovery operations used simulated Elasticsearch and Sigma. The complete `NFRStressReport v1` JSON is included at `docs/validation_evidence/nfr_stress_2026-12-06.json` in supplementary evidence commit `6bf6800`. Its exact SHA-256 is `e8443f159beaba98c4da3e9aeaedfc3334e865c0dfe1373c7fb7ebcb68a1aa4b`. Sections 4.1–4.3 reproduce the measurement tables for anyone reading the standalone LMS file. Section 6 shows how to generate a new result. [Raw JSON at the evidence commit](https://github.com/MrHashMe/parser-repair/blob/6bf68007de0d1e5d48129dd8b4adc66b269a99c5/docs/validation_evidence/nfr_stress_2026-12-06.json) · [Measurement script at the assessed commit](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py)
+**Response time** (scored runs; the worker's clock from the start of a job to its verdict, every
+attempt included, taken as the larger of the elapsed time and the sum of the stage timers; a study
+runs its jobs one after another, so no waiting time is in it).
 
-### 4.1 Latency and throughput (`NFR-1`, `NFR-2`, `NFR-6`, `NFR-7`)
+| Method | Seconds per case: median, 95th percentile | Model time per case, median | Tokens generated per second |
+|---|---|---|---|
+| Baseline | 2.2, 3.8 | no model | no model |
+| 7B, prompt as first submitted | 7.9, 11.6 | 4.4 s | 240 |
+| 27B, four features | 18.6, 26.9 | 16.4 s | 71 |
 
-![Live-GPU Latency and VRAM Profile (RTX 5090, Qwen2.5-Coder-7B)](https://raw.githubusercontent.com/MrHashMe/parser-repair/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/figures/fig6_live_gpu_perf.png)
+The slowest case took 28.5 s in the scored 27B run and 35.0 s in the second run, whose 95th
+percentile was 30.1 s. The regression run after the fixes was the slowest of the
+workstation's runs of the test set with the locked settings: median 19.3 s, 95th percentile
+33.0 s, slowest case 35.2 s
+([artifacts/study/final_regression/README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/README.md)).
+Up to the hand-in, the slowest job of any stored run on the workstation took 52.1 s: the
+first job of a development run
+([artifacts/study/dev/tuning/27b_as_submitted/rows.jsonl](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/dev/tuning/27b_as_submitted/rows.jsonl)).
+The exploratory run with thinking (section 3) took up to 203.7 s a job, and the MacBook
+Pro up to 349.4 s.
+Medians and slowest cases are printed in
+[artifacts/study/test/ANALYSIS.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/ANALYSIS.md). The 95th percentile is
+the 35th of the 36 case times in order; section 6 gives a command that prints it. The
+times of a job's three stages that call Elasticsearch (localiser, trial run of the proposal, destination-index
+check) add up to at most 3.2 s in any stored run, leaving out the study tool's set-up of each case on the nodes, which another timer holds together with a local write. That value is one job of the regression
+run after the fixes; before it the most was 2.8 s, and 2.3 s on the test set. Each run's
+ledger stores the timers per job, and section 6 has a command for them. The baseline's
+search calls Elasticsearch inside its own timer, so for a baseline job the whole job time
+is the bound: at most 4.0 s on the test set and 14.0 s in any stored run.
+The 95th percentile, model time and tokens per second were computed after the runs from each
+run's result rows and ledger (for example
+[artifacts/study/test/27b_all_features/rows.jsonl](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/27b_all_features/rows.jsonl))
+and are listed in [docs/IMPLEMENTATION_REPORT.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/IMPLEMENTATION_REPORT.md), section 5.6.
 
-- **Local 7B inference (`153` calls, [eval_summary_live_gpu.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json)):** TTFT p50 **`657.54 ms`**, p95 **`1,427.85 ms`**, max **`6,322.82 ms`**; ITL p50 **`6.32 ms`**, p95 **`7.25 ms`**; median decode throughput **`159.45 tok/s`** (p05 `138.74 tok/s`). `[Measured — RTX 5090]`
-- **5-step T2 prompt sweep (`128`–`12,288` target tokens, `2` repeats, `128`-token output cap, [t2_live_gpu_profile.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/t2_live_gpu_profile.json)):** largest of five step medians **`2.09 s`** (`2,085.2 ms` at an `8,192`-token target and `1,793.3 ms` at `12,288`). The archived summary cannot establish the maximum individual call or a target-host p95. `[Measured — RTX 5090]` Target Apple Mac M5 Max `27B` p95 on ~13.5k-token prompts: `[Pending Mac M5 Max]`.
-- **End-to-end job latency (`32` cases) & full `B1 v1` batch replay (`NFR-2`, `NFR-7`):**
-  - RTX 32-case paired run: `C4` p50 `7.59 s` / p95 **`12.16 s`** / max `15.04 s`; `B1 v1` p50 `0.18 s` / p95 **`1.17 s`** / max `1.33 s` — all far under the `900 s` `NFR-2` job budget. `[Measured — RTX 5090]` `[Simulated ES/Sigma]`
-  - Standalone full 32-case `B1 v1` batch replay ([run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py)): **`7.401 s` total** (`16/32` pass, `16/32` abstain, `0` errors), per-case `p50 = 133.27 ms`, `p95 = 640.01 ms`, `max = 1,044.00 ms`, **`137` candidate evaluations, `18.5 evals/s`**. `[Measured — Win/Loopback]` `[Simulated ES/Sigma]`
-- **Loopback FastAPI HTTP latency & throughput ([run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py), `uvicorn 127.0.0.1`, `n = 200`/route + `400`-req burst) `[Measured — Win/Loopback]`:**
+*MacBook Pro* (its three complete runs; the same clock).
 
-| Endpoint / workload | Expected HTTP | Samples (`matched`) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Throughput |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `GET /health` (unauthenticated) | 200 | 200 / 200 | 15.80 | 17.61 | 18.37 | 36.45 | 62.2 req/s |
-| `GET /health` (Bearer) | 200 | 200 / 200 | 15.61 | 17.55 | 19.06 | 45.09 | 63.1 req/s |
-| `GET /v1/status` (Bearer) | 200 | 200 / 200 | 16.50 | 20.30 | 23.10 | 25.60 | 59.0 req/s |
-| `GET /v1/jobs` (Bearer) | 200 | 200 / 200 | 3.26 | 4.05 | 4.21 | 4.81 | 299.1 req/s |
-| `GET /v1/status` (no credentials) | 401 | 200 / 200 | 0.62 | 0.82 | 1.01 | 1.09 | 1,574.6 req/s |
-| `GET /v1/status` (invalid credentials) | 403 | 200 / 200 | 0.81 | 1.07 | 1.17 | 1.21 | 1,203.4 req/s |
-| `POST /v1/jobs` (invalid JSON) | 422 | 200 / 200 | 1.36 | 1.70 | 1.88 | 18.64 | 673.5 req/s |
-| **16 workers × 25 requests** (`GET /v1/status`) | 200 | **400 / 400** | 157.73 | 216.88 | 244.95 | 259.96 | **74.6 req/s** |
+| Method | Seconds per case: median, 95th percentile, slowest | One model call: median, 95th percentile, slowest | Tokens generated per second |
+|---|---|---|---|
+| Baseline | 0.9, 1.6, 1.7 | no model | no model |
+| 7B, prompt as first submitted | 51.1, 89.0, 93.4 | 16.6 s, 28.8 s, 34.2 s (103 calls) | 28 |
+| 27B, four features | 204.9, 319.7, 349.4 | 78.7 s, 116.9 s, 134.9 s (80 calls) | 8 |
 
-- **Predecessor ES replay latency ([latency.csv](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/historical_evidence/T1/latency.csv), [fidelity.txt](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/historical_evidence/T1/fidelity.txt)):** `50/50` 100-doc verbose simulation batches returned HTTP 200 with nearest-rank p95 **`0.4366 s`** and **`0 / 744`** differing events across `19` fixtures. `[Archived ES 9.5.4]` Live ES `9.5.5` 192-input differential & `M2b <= 180 s` load envelope: `[Pending Mac M5 Max]`.
+With the 27B model a case takes about eleven times as long as on the workstation (median
+204.9 s against 18.8 s in the second run), and the model writes 8 tokens a second against
+70 in that run. Without a model the MacBook Pro is the faster of the two (0.9 s against 2.3 s). The
+time of a single call is read from the log of the model server, which the workstation's
+runs did not keep
+([mac_run_record/logs/step6_serve_27b_ceiling45g.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/step6_serve_27b_ceiling45g.txt);
+section 6, step 5). The times of a job's three stages that call Elasticsearch add up to at most 0.9 s in each
+of the two runs with a model.
 
-### 4.2 Resource usage, concurrency, and HTTP security stress (`NFR-3`, `NFR-5`, `NFR-6`)
+**Throughput.** The worker runs one job at a time. Summing the measured job times (`total_ms`
+in each run's result rows, for example
+[artifacts/study/test/27b_all_features/rows.jsonl](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/test/27b_all_features/rows.jsonl))
+over the 36 cases of a scored run gives 26.5 cases a minute for
+the baseline (81 s in all), 7.6 for the 7B model as first submitted (286 s) and 3.5 for the
+27B model with four features (616 s). The 273 control jobs of the 27B run, which carry a
+fixed repair straight to the linter and the checks on the real engines, took 398 s: 41 jobs
+a minute. Time between jobs is not included. No separate load test was run on real engines;
+the load tests in [tests/stress/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/tests/stress) use simulated engines. On the MacBook Pro
+the 36 cases took 6,454 s with the 27B model (0.33 cases a minute) and 1,889 s with the 7B
+model (1.1 a minute).
 
-- **GPU VRAM ([t2_live_gpu_profile.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/t2_live_gpu_profile.json)):** Peak **`10,670 / 32,607 MiB`** (`32.7%` of RTX 5090 VRAM across `128`–`12,288` prompt tokens). `[Measured — RTX 5090]`
-- **Host Python RSS & memory watchdog ([run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py), [worker.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/core/worker.py)):** Python process RSS was **95.23 MiB** at the start of the B1 batch and **96.17 MiB** at the end. The full harness peaked at **118.87 MiB**; this measures one process on Windows. The target criterion covers the whole Mac host. `[Measured — Win/Loopback]` Async `5 s` ceiling poll aborts active work cleanly as `memory_ceiling` with zero leaked threads (`M046`, [test_c8_c9_ops.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_c8_c9_ops.py)). `[Measured — Win/WSL2/CI]` Sustained `>= 30 min` `<= 41.7 GiB` RAM / `0` swap growth on Mac M5 Max: `[Pending Mac M5 Max]`.
-- **Live HTTP security & concurrency stress ([run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py)) `[Measured — Win/Loopback]`:**
-  - Oversized `> 1 MiB` (`Content-Length` & chunked streaming) -> **`413`** (`oversize`); bad `Host: evil.example.com:<port>` -> **`400`**; depth-80 JSON (`> 64`) -> **`422`**.
-  - 16-thread synchronized duplicate `(case_id, method)` race -> **`1 x 202 + 15 x 409`** (`db_queued = 1`); 16-thread synchronized distinct-case queue-cap-10 burst (`NFR-5`) -> **`10 x 202 + 6 x 409` (`queue_full`, `db_queued = 10`, `0` errors)**.
-  - OS file locks (`fcntl` on POSIX, Win32 `LockFileEx` on Windows via [platform_io.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/core/platform_io.py)) guard `var/worker.lock` & activation serialization; 16-thread concurrent CAS put/get passes ([test_rt2_concurrency_crash.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/stress/test_rt2_concurrency_crash.py)). `[Measured — Win/WSL2/CI]`
+**Limits.** In the workflow at most ten jobs wait and a case gets at most three model
+attempts; triggers in [docs/specs/schema.sql](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/specs/schema.sql) enforce both and exempt
+the jobs of a study run (row NFR-5). A job has 900 seconds.
+[src/parser_repair/core/worker.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/src/parser_repair/core/worker.py) checks that limit
+between stages and gives a model call no more than the time the job has left, so the call
+is cut close to the limit. That is the fix made at hand-in: before it a call kept its own 240
+seconds and a job could end about 260 seconds late (derived from the limits in the code; no
+stored job did). The limit is given to each request of a call: a request that the model
+server refuses for an added field is sent once more with the same limit
+([src/parser_repair/adapters/llm_http.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/src/parser_repair/adapters/llm_http.py)). Three things are still not cut: the
+server probe before a model call (at most 6 seconds, on top of the call's limit, which is
+set before the probe), the count of the prompt's tokens (its own limit of 15 seconds) and
+the checks of one repair (at most seven engine calls of 30 seconds each, and the timed probe of each pattern). On the real engines a job limited to 4 seconds was
+cut during its model call and ended failed after 4.0 s, and a baseline job limited to
+1 second ended after 1.9 s, when its search stage had finished. Under the default memory
+ceiling a job was refused before its first stage, because 85.2 GiB of the whole computer's
+memory were in use, which is what the guard reads
+([artifacts/handin_checks/worker_limits_real_engines.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/worker_limits_real_engines.txt)).
+No stored job came near the time limit (slowest 52.1 s on the workstation up to the
+hand-in, in a development run, 203.7 s in the exploratory run with thinking, and 349.4 s
+on the MacBook Pro), and the workstation's studies ran with the ceiling raised to 92 GiB
+(stored only in the records of the last regression run and of the exploratory runs). The MacBook Pro shows
+the memory guard at work through a whole study. Under the default ceiling it ended 22 of the
+309 jobs of the first 27B study with the reason `memory_ceiling`: 7 model cases, 4 of them
+during a model call after 26 to 111 seconds, and 15 control jobs. The study tool then
+declared the run void, because controls had failed
+([mac_run_record/NOTES.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/NOTES.md)).
 
-### 4.3 Failure recovery and durability (`NFR-8`, `NFR-9`, `NFR-10`)
+**Resource usage**
+([artifacts/study/handin_regression/memory_samples.csv](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/handin_regression/memory_samples.csv):
+374 samples over 18 minutes during a repeat of the 27B run). Graphics card, all programs:
+23.5 to 23.7 of 31.8 GiB. Model server: 1.3 to 1.8 GiB of main memory in use (working set),
+with 21.1 to 21.5 GiB committed. The study process, which holds the product's code: at most
+69 MiB. Whole computer, other programs included: 80.7 to 81.5 of 93.6 GiB. A second sample,
+362 rows over 20 minutes of the regression run after the fixes, gave 23.5 to 23.6 GiB for
+the graphics card, 1.2 to 1.8 GiB in use and 21.0 to 21.5 GiB committed for the model
+server, and 83.4 to 84.9 GiB for the whole computer
+([artifacts/study/final_regression/memory_samples.csv](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/final_regression/memory_samples.csv)).
 
-- **Timed local backup, cold restore & monotonic rollback (`NFR-9 <= 600 s`, [run_nfr_stress.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_nfr_stress.py), `n = 5` runs, `31` snapshot files, `25` `0o444` CAS blobs) `[Measured — Win/Loopback]` `[Simulated ES/Sigma]`:**
+*MacBook Pro.* Memory in use on the whole computer, computed as the guard computes it on
+macOS (all memory minus free and inactive pages) and sampled every 10 to 17 seconds: 25.2 to
+26.2 GiB during the 7B study, 35.3 to 42.2 GiB during the first 27B study and 33.8 to
+35.1 GiB during the second, of 48 GiB. The model server's own memory with the 27B model was
+1.3 to 1.9 GiB by `top`; the model file is mapped into memory and is not in that figure
+(5.7 to 5.9 GiB resident by `ps`). Docker had 7.75 GiB. No figure was read from Activity
+Monitor, and no series of swap was kept ([mac_run_record/HOST.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/HOST.md); samples
+in [mac_run_record/logs/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/step6_memory_samples_27b_ceiling45g.csv)).
 
-| Recovery stage (`n = 5` independent runs) | Median (ms) | Max (ms) | Verified durability & integrity assertions |
-|---|---:|---:|---|
-| `POST /v1/backup` (HTTP 201) | 143.91 | 263.53 | Snapshot contained 31 files including the SQLite database, ledger and CAS. |
-| Verify the manifest | 13.51 | 31.00 | All 31 files matched their listed SHA-256. |
-| Restore into a fresh directory and run startup checks | 207.22 | 368.31 | 25 read-only CAS blobs were restored. Database integrity returned `ok`. |
-| Roll back P2, P1 then P0 | 189.39 | 322.70 | Activations increased from 3 to 5 and the outbox from 11 to 21. Further rollback was refused. |
-| **Total backup, verification, cold restore and rollback** | **561.05** | **985.53** | The five totals were 561.05, 556.29, 536.66, 578.97 and 985.53 ms. Each total is the sum of that trial's measured stages. |
+**Recovery after failure.**
 
-The resulting local recovery median was **0.561 s** and the maximum **0.986 s**. Physical recovery on the target Mac SSD is a separate open acceptance test.
+- Fault drills: 8 of 8 passed, 6.5 s in total
+  ([artifacts/chaos_report.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/chaos_report.json)); simulated engines, two
+  drills kill a real process.
+- Real engines: the test that
+  forces a failed read-back and finds the previous parser back took 13.4 s; the test in
+  which a check fails after release, the alarm is raised and the release is undone took 12.8
+  s. Both are whole-test times, setup included. The six tests were run again after each fix;
+  these two times are from the run at commit `c2b0d56`, which holds the line added to their
+  set-up ([artifacts/handin_checks/live_tests.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests.log)). On 12 December
+  they passed again at commit `ea8b467` (13.1 s and 16.7 s for the same two tests), with the memory
+  ceiling raised to 90 GiB because another program filled the computer; a first attempt with the
+  default ceiling (2 failed, 1 passed, 3 errors) ended every job whose reason it prints `memory_ceiling`
+  ([artifacts/handin_checks/live_tests_2.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_2.log)). Later that day they passed
+  at commit `dc53905` (16.9 s and 16.8 s), with the ceiling raised from the start
+  ([artifacts/handin_checks/live_tests_3.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_3.log)), and at
+  commit `8873ea0` (17.2 s and 16.2 s) in the same way
+  ([artifacts/handin_checks/live_tests_4.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_tests_4.log)); the result
+  file of that run, which names no commit, is [artifacts/pytest_live.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/pytest_live.xml). On the
+  MacBook Pro the same two tests took 9.0 s and 10.3 s
+  ([mac_run_record/logs/step3_rerun_pytest_live.xml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/step3_rerun_pytest_live.xml)).
+- A crash during a release, on the real engines, run twice
+  ([artifacts/handin_checks/real_crash_drill.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/real_crash_drill.txt),
+  [artifacts/handin_checks/real_crash_drill_2.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/real_crash_drill_2.txt),
+  [scripts/real_crash_drill.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/real_crash_drill.py), 11 December): the process of
+  `parser-repair activate` was ended right after the release node acknowledged the new parser,
+  before the read-back, the recorded outcome and the replay. The start-up check, run by the drill script in a new process, as an operator would type
+  `startup-recover`, found the claimed release, settled it by what the node held, raised an
+  alarm and refused new work. The record names that alarm as raised by the replay after release
+  (`C7 post-release replay`), although no replay ran: the start-up check treats a release
+  without a verdict as a failed one. So an acknowledgement alone was refused, with the message
+  that the check after release had failed; a restore withdrew the
+  repair's approval and brought the previous parser back, and the acknowledgement then lifted
+  the refusal. The ledger's chain verified at each reading; the check used, the ledger's own `recover_and_verify`, would also have copied records not yet in `run_records.jsonl` into it and cut torn bytes at its end, and at every reading it found none of either. Until the start-up check ran, a
+  new job could still be queued. Both runs gave the same outcome. The first took 25 s and ran
+  before the script was committed, and its record gives no digest of either script and does not say whether `scripts/live_stack.py` was committed; the second took 21 s at commit `aa7b07f`, with the script
+  and `scripts/live_stack.py` committed, and its record gives their SHA-256, which match those files at that commit (`git show aa7b07f:scripts/real_crash_drill.py`). Between the runs the script was changed to record these digests and to list all five gaps named below (the first record lists two), so only the second run is tied to a stored version of the script. Since then one printed line of the drill script has been corrected (both records say that the case's destination was installed on both nodes; it was installed on eval-es only), so the script in the repository no longer matches its digest in the second record. The baseline
+  proposed the repair and the script gave the approval. Not covered: a crash of Elasticsearch
+  or of the computer; the API's own start-up, which runs the same check but was not used; any
+  other cut point than this one; other cases, and a model as the proposer; and a run of the
+  new job, which was only queued.
+- [Repeat on code a11d5f0](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/recovery_drill.txt), 12 December. The original two drills above describe older code. With an unresolved activation the CLI now reported `refuse_run` and refused submission immediately after the cut, before `startup-recover`. Recovery raised an outcome alarm and acknowledgement alone failed. After restore, reconciliation and acknowledgement, submission succeeded. The ledger verified at four readings with 12 records at the end. Approval was scripted. The [final code repeat](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/recovery_drill_release4.txt) at `4890fdc` produced the same outcome. The CLI still requires the operator to start recovery.
+- A separate [simulated interruption](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c8_c9_ops.py.txt) after database commit but before replay exposed another gap. The installed approval now has to resolve to a verdict before admission. Baselines need no receipt. A replay alarm keeps admission closed until operator action. [Worker tests](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_worker_and_control_plane.py.txt) interleave a release claim immediately before dispatch and retry. The worker now checks inside the same write transaction as the state change. The real cut above exercised the earlier interruption point only.
+- [API diagnostics](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/integration/test_api_fastapi.py.txt) now report refusal on both `/health` and `/v1/status` when an external write is still pending. The [startup tests](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_c8_c9_ops.py.txt) reject an empty environment lock. The worker records a dependency failure and releases the running slot when a queued manual input cannot be read, both for dispatch by ID and for the oldest queued job. These four cases use simulated engines.
+- All three walks: an outside change to the installed parser is detected (exit code 2), the
+  previous parser is restored, and the alarm stays until it is acknowledged.
 
-- **8-scenario Chaos suite ([chaos_report.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/chaos_report.json), [chaos_break_test.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/chaos_break_test.py)):** **`8 / 8` passed** on the recorded Windows, Ubuntu CI and WSL2 runs — six in-process dependency/state drills (`#1` `eval-es` down -> `503`/`dependency_error`, `#2` LLM down -> `B1 v1` fallback, `#3` CAS tamper -> `refuse_run`, `#4` OOB write -> `T6` reconcile -> restore -> `ack`, `#5` `T12b` `readback_mismatch` -> auto-reinstall prior `P0`, `#6` double `outcome_alarm` -> monotonic rollback `P2->P1->P0->[]` with `0` rows deleted) plus **two real OS hard-kill drills** (`#7` hard-killed writer releases lock & rolls back uncommitted SQLite tx, `integrity_check = ok`; `#8` hard-killed CAS staging cleans orphan `.tmp` without corrupting canonical `0o444` blobs). `[Measured — Win/WSL2/CI]`
-- **Outbox & retention integrity:** `6/6` `T7` outbox crash tests ([test_outbox_crash_t7.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/integration/test_outbox_crash_t7.py)) and the tombstone-before-deletion mechanism pass. Checking the operator’s manual 30-day eligibility selection remains open. `[Measured — Win/WSL2/CI]` Physical APFS Encrypted SSD timed restore (`T9`) and live container restart drills: `[Pending Mac M5 Max]`.
+**Security checks.**
 
-### 4.4 Security, isolation, and supply-chain checks (`NFR-4`, `NFR-6`, `NFR-12`, `NFR-13`)
-
-- **Static architecture & security invariants ([ast_check.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/ast_check.py), [lints.py](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tools/lints.py)):** **`40` source files, `0` violations** — strict 5-layer `ADR-020` DAG, sole `l15-c9` / `write_pipeline_c9_only` chokepoint, zero `pickle`/`eval`/`exec`/`shell=True`, lean `core/` (`ADR-005`), **`16/16` SHA-256 locked specs** under [docs/specs/](https://github.com/MrHashMe/parser-repair/tree/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/specs), `0` Mermaid/doc lint errors. `[Measured — Win/WSL2/CI]`
-- **API, auth, & report hardening:** Pre-body constant-time Bearer auth (`401`/`403`, optional split approval credential `WORKBENCH_APPROVAL_TOKEN_FILE`), loopback-only `bind_host` & `Host` validation, POSIX `0600` secret enforcement (verified on WSL2, Hosted CI & Compose), `1 MiB` streaming body cap (`413`), a C8 policy that blocks scripts (`script-src 'none'`) and network connections (`connect-src 'none'`) while permitting inline styles (`style-src 'unsafe-inline'`), HTML and bidirectional-control escaping, and 25 planted input cases with `0` observed leakage in the scripted harness. `[Measured — Win/WSL2/CI]`
-- **Supply-chain & IaC ([dep_audit.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/dep_audit.json), [sbom.cdx.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/sbom.cdx.json), [iac_audit.json](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/iac_audit.json)):** `0` banned packages; `50` transitive CycloneDX 1.5 SBOM components with `0` lockfile mismatches (**offline policy audit only: `audit_mode = offline_policy_audit_only`, `scanned_package_count = 0` — NOT a live CVE/OSV scan**); `60`-wheel hash-locked offline Linux install verified in WSL2 & Hosted CI (`sha256:9d1bbc70...`, [requirements-linux-cp311-x86_64.lock](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/requirements-linux-cp311-x86_64.lock)); static Terraform/Compose/Dockerfile checks + live WSL2 Docker Compose Tier-1 smoke pass. `[Measured — Win/WSL2/CI]`
-- **Target-host egress witness (`T4`):** macOS `pf` anchor ([pf.conf](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/ops/pf.conf)) + Docker-VM positive egress probe: `[Pending Mac M5 Max]`.
-
----
+- On the real engines the read roles were refused a parser write with HTTP 403
+  ([tests/live/test_real_engines.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/live/test_real_engines.py.txt)).
+- The API refuses a request whose Host header is not loopback with HTTP 400, and requires a
+  token on every route except `/health`
+  ([tests/adversarial/test_rt1_security_fuzz.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/adversarial/test_rt1_security_fuzz.py.txt)).
+  That sentence was not true of the code as first validated: the web framework added three
+  pages of its own (`/docs`, `/redoc`, `/openapi.json`) that described every route to a
+  loopback caller without a token. The first submission's implementation specification had
+  left them open on purpose
+  ([docs/background/IMPLEMENTATION_SPEC.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/background/IMPLEMENTATION_SPEC.md)); the
+  documents of the resubmission said otherwise, and the code now matches them. The pages
+  are switched off, and a request for one gets HTTP 404 with or without a token
+  ([tests/integration/test_api_fastapi.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/integration/test_api_fastapi.py.txt)).
+- The engine containers run without a network (`--network none`,
+  [scripts/live_stack.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/live_stack.py)). Checked at hand-in: each has only the
+  loopback interface, publishes no port, and cannot reach an outside address
+  ([artifacts/handin_checks/no_network_probe.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/no_network_probe.txt)).
+- Static checks in every build: [tools/ast_check.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tools/ast_check.py) (layering, one
+  component only may write to the release node, no unsafe deserialisation, `eval` or shell
+  calls), the `ruff` linter and the `mypy` type checker. The linter's rules include the
+  security rules of Bandit (`S` in [pyproject.toml](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/pyproject.toml)). The product code has
+  no finding, with ten exceptions marked in the code: seven calls of other programs with
+  fixed argument lists and three seeded random generators used for sampling.
+- Published advisories, found and fixed. A lookup at hand-in
+  ([artifacts/dependency_advisories.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/dependency_advisories.json)) found
+  advisories for 7 of the 51 pinned Python packages, three with a critical rating (`anyio`,
+  `certifi`, `pillow`), and for two further pins of the Linux lock file. Each was upgraded to
+  a release for which the lookup found no advisory, the whole check sequence was repeated, and the
+  lookup now finds none. `fastapi` moved with them from 0.127.0 to 0.133.0, the first
+  release that allows the new `starlette`; since then the API answers 422 to a JSON body
+  sent without a `Content-Type` header, which the command line always sends.
+- Published advisories, found and not fixed. Elastic lists 23 advisories that include
+  Elasticsearch 9.5.4, 5 rated high and 18 medium, all fixed in 9.5.7
+  ([artifacts/handin_checks/elasticsearch_advisories.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/elasticsearch_advisories.md));
+  the first submission's architecture document counted six. The highest (8.8) lets a
+  logged-in user run code on the node on processors with the AVX-512 VBMI instructions
+  (the workstation's processor has them). Both nodes run without a network and only the
+  tool's own roles log in, but the version was not changed, because every study would have
+  to be repeated. Open as well: 14 advisories for `pip` and `wheel` as pinned in the build stage
+  of the Dockerfile, an image that was never built.
+  [artifacts/dep_audit.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/dep_audit.json) compares lock files offline and is
+  not a vulnerability scan. Apart from the linter's security rules named above, no scanner
+  was run on the product's own code.
 
 ## 5. Limitations
 
-### 5.1 What the evidence supports
+**Simulated components.** The default suite (832 tests run of 839 collected, the seven on the
+real engines are skipped) and the fault drills use no real
+engine: where a test needs Elasticsearch, the Sigma engine or the model server, it gets a
+simulated one, and such output is labelled `[MOCKED]`. One exception: the alert check runs the real Sigma engine whenever the `rsigma` program is found on the computer, so a unit test of that check can use it. They show that the code handles each situation, not that the engines
+behave that way. The first submission's result figures were simulated too. Real engines were
+used for every study run (the probe included), the seven current real-engine tests, the three original walks
+and the crash drill.
+Two of the seven tests inject one fault each from the test process: a second write straight
+after the tool's own, so that the read-back differs, and a replay after release that cannot
+run. The write, the read-back and the restore then happen on the real release node; the
+alarm and its acknowledgement are records of the tool itself.
 
-The deterministic baseline performed better on these 32 cases. Four cases passed only with C4, leaving a reason to study a combined workflow on a new held-out set. All seven model passes occurred on Cisco ASA, which accounts for 23 of 32 cases. The other nine cases yielded zero C4 passes and two B1 passes. The paired minimum detectable effect was 33.23 percentage points under the study's conditional assumptions. The archived inference run at `a7ca2ba` predates the assessed release. Reanalysis of its CSV reproduces the paired estimates without making another model call. [Paired outcomes](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/paired_sensitivity.json) · [Measurement provenance](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/eval_summary_live_gpu.json)
+**Measured, derived, not measured.** Every figure in sections 2 to 4 is measured and names
+its source file, with these exceptions. Whether an accepted repair is equivalent to its reference, broader or narrower was judged by reading, by the AI coding agent. The throughput figures are sums of measured job
+times, not a separate load measurement. The 260 seconds by which a job could outlast its
+limit before the fix follow from the limits in the code. The 92 GiB of the memory ceiling
+is stored for the last regression run and the exploratory runs only. Nothing here is an estimate for the Mac that the
+proposal names (M5 Max, 64 GB), and nothing was measured on it. The figures marked MacBook
+Pro are from a smaller Mac (M5 Pro, 48 GB). An AI coding agent typed the commands there and
+wrote the notes, and the files reached the workstation as an archive. Its files are stored
+without the working folders; the archive itself is not in the repository, so its SHA-256,
+`919689177c1251592955c2d06ffb55d519bb9f05c94a39566a2d435403105992`, records what arrived and
+cannot be checked from the repository. Every figure given here
+from that run was computed on the workstation from its raw files: rows, ledgers, logs and
+memory samples. What its notes say without a raw file behind it is not used here; why the
+computer restarted between the two 27B runs is one such thing. The Mac records in
+[docs/background/Mac_Verification/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/background/Mac_Verification/README.md) are of the
+first submission's simulated suite. Not exercised: a 27B study that completes under the
+default memory ceiling, a
+job that really runs for 900 seconds (the limit was reached on a controlled clock in tests
+and, lowered, on the real engines), the firewall check on macOS, the backup drill on an
+encrypted disk, and a reply screen separate from the study runs.
 
-Mock Elasticsearch and Sigma exercised pipeline logic, failure handling and deterministic controls. The 16-case Tier-1 run used a scripted model. The 30-card T11 rehearsal used **zero human participants**. Scripted responses caught 8/10 planted faults and falsely rejected 1/20 correct cases. Independent gold review, a prospective baseline-competence set, complete blinded pair audits, rejection controls and calibrated intervals are still needed for a formal adoption verdict. [Rehearsal record](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/operator_study_rehearsal.json) · [Study procedure](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/OPERATOR_STUDY.md)
+**The second person.** One stored record names someone other than the author: the run
+on the MacBook Pro. The private host record quotes the person who instructed the AI agent. He identifies himself as the second reviewer and writes
+that the author does the testing ([mac_run_record/HOST.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/HOST.md)). The
+quotations are the agent's notes of his messages; the session itself is not stored, and the
+computer's user account carries the author's first name. Three decisions of the run are
+recorded as his: to change the test and run it again, to put a tracked result file back,
+and to make the 27B study a second time. Others were the agent's own, as its notes say: the
+ceiling of 45 GiB, the Docker command after the restart, the folder name of the second 27B
+run and the link under which it was analysed, and going on to the 7B study after the void
+run. That is all the record shows of a person. The agent typed every command that the
+record holds; the record holds no review by a person of a reference answer or of a
+decision of the tool; and the one figure it asked a person to read, from Activity Monitor,
+was not given. So criterion 7 is shown in part, for the second machine and not for another
+person, and criterion 8 is not met (the two rows on a second person in the matrix). By the author's account a second person has also followed the
+setup on his own computer and has reviewed the reference answers and the tool's decisions;
+nothing from that is stored. An account is not a record, and no status here rests on it.
 
-The benchmark entry point currently accepts no prospective human audit record and writes five null formal prerequisites. A future qualifying score needs a scorer that consumes a frozen, verifiable audit record and its adjudicated outcomes. Repeating the ordinary benchmark alone cannot complete FR-12. The compatibility default is C4. A maintainer choosing B1 must pass `--method b1_v1`. The local CLI trusts the OS user, and distinct protected approval credentials are necessary for split API roles. [Verdict scorer](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/src/parser_repair/core/evaluator.py) · [Implementation and deployment details](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/IMPLEMENTATION_REPORT.md)
+**The system and its evaluation.**
 
-### 5.2 Outstanding verification
-
-| Target | Evidence needed |
-|---|---|
-| Live engines and data preservation | Run ES 9.5.5 and rsigma 0.23.0 on the target, record the 192-input differential and exact C9 release/read-back, and test the manual selection of data at the 30-day retention boundary. G3 OCSF projection validation remains deferred. |
-| Target M5 Max and 27B model | Record real-size call p95, at least 30 minutes of host RAM and swap, the network egress witness, physical APFS restore and live container restart. M5 Pro history and Windows process RSS cover different environments. |
-| AI acceptance | Freeze at least 100 distinct eligible prompts and an independent post-cutoff check set before viewing outcomes. Attest the serving model weights, acquire blinded human judgments and complete the prospective controls. |
-| Supply chain | The SBOM and offline policy audit checked locked packages. A dated online advisory scan remains open (`scanned_package_count = 0`). |
-
-Windows achieved 91.12% combined coverage. Nine modules remain below 80% on branch coverage alone. The mutation result covers 100 curated mutants. It samples 34 of 2,368 generic sites and adds 66 hand-selected guards. These measures describe the exercised software paths. [Coverage](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/coverage.xml) · [Mutation results](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/mutation_report.json) · [Dependency audit](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/artifacts/dep_audit.json)
-
----
+- The checks see only the lines stored with a case, so a too-narrow edit can pass
+  (section 3). A person's review is still needed, and no person approved a release in the
+  stored runs: the approver is a placeholder.
+- The cases, the reference repairs and the checks come from one source: the AI coding agent
+  wrote them under the author's direction. The review sheets in
+  [artifacts/audit/test/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/artifacts/audit/test) are not filled in.
+- The model's prompt was tuned on the development set. The baseline was not tuned, so the
+  comparison favours the model.
+- All cases are synthetic, and seven log families give wide intervals. Results on a real
+  device's logs may differ.
+- In the scored run each job's name hinted at the change. The second run measures the model
+  without that hint, but its prompt had been tuned on development runs that carried it.
+- Six of the seven test products are absent from the development set, but their names were
+  in the code, as destination indices, about three hours before the last three edits of
+  the prompt; their lines and format changes were not. The formats are public, so a model
+  may know them ([docs/IMPLEMENTATION_REPORT.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/IMPLEMENTATION_REPORT.md),
+  Appendix C).
+- The run records store the engine versions and, in a run with a model, the model file's
+  checksum and the model server's build (llama.cpp's; Basalt's in the two Qwen 4 runs; none in
+  the six tuning runs of the 7B model), not the computer. Its hardware and the Docker version were recorded at hand-in
+  ([artifacts/handin_checks/environment.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/environment.txt));
+  those of the MacBook Pro are in [mac_run_record/HOST.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/HOST.md).
+  The memory ceiling of the workstation's studies, 92 GiB, was set by an environment
+  variable. A run made since the hand-in fix stores its limits; the earlier study runs did
+  not.
+- A check of the output against the OCSF event format was not built, and agreement with
+  Elastic's own package test tool was not measured.
+- Container and infrastructure files were checked statically only: no image was built and
+  no plan was applied.
+- The product code changed after the studies: two fixes and the upgraded packages (section
+  1). The run made after them repeats two of the five methods, not the whole study. A third
+  fix, to the HTTP API alone, came after that run; the only studies made on it are those of
+  the MacBook Pro and the exploratory runs of 11 December (section 3). A fourth and a fifth, to the
+  HTTP API alone as well, and a sixth, to the start-up check, came on 12 December, after every
+  study.
+- The run on the MacBook Pro repeats three of the five methods and is not a scored run. Its
+  accepted repairs were not read, and it was made at a later commit than the workstation's
+  second run (section 3).
+- That run met four problems. Two are defects, and both are fixed: the set-up of three
+  real-engine tests wrote a token file that the API refuses on macOS and Linux; and
+  [scripts/live_stack.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/scripts/live_stack.py) stopped when stopped containers with the
+  nodes' names existed, as after a restart of the computer. Since 11 December it starts such
+  a node again ([tests/unit/test_live_stack.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_live_stack.py.txt), with one and
+  with both nodes stopped; checked on the workstation's nodes with one node stopped in
+  [artifacts/handin_checks/live_stack_restart.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_stack_restart.txt)
+  and with both, as on the MacBook Pro, in
+  [artifacts/handin_checks/live_stack_restart_both.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/live_stack_restart_both.txt)).
+  Two are limits of the tooling as it was designed, and both stay.
+  The default memory ceiling is one fixed number, which suits one computer (row NFR-3). And
+  the analysis takes a model run only under a folder name of its own pattern, a check added
+  on purpose (protocol, "After the freeze"), which the steps of the run did not state: the
+  second 27B run had to be given to it under another name, and the runbook now states the
+  rule. With the six defects of section 1 that makes eight defects found, all of them
+  fixed. The record notes two more things: the "70%" that the runbook gave for the memory
+  default does not hold on that computer (corrected), and the task that runs the six tests
+  writes its result over the tracked result file, as it is meant to; the result file of the
+  MacBook Pro is kept in the record's logs.
+- The runs of 11 December with the model's thinking switched on and with a second model
+  (section 3) are exploratory: one run of each, made
+  after every result was known, with settings that the protocol does not name. The two runs
+  of the second model need a server and a model file that are not part of the repository.
+  The 27B model's 29 of 29 is on 29 synthetic cases, and at least 3 of those repairs are
+  too narrow, so its repairs would still need a person's review.
+- The Elasticsearch advisories of section 4 remain open.
 
 ## 6. How to reproduce
 
-### 6.1 Install the assessed release
+**Requirements.** Python 3.11 and Git for the automated suite (every record here is from
+Python 3.11; `pyproject.toml` also allows 3.12 and 3.13, on which nothing was run). For the real engines:
+Docker, the Elasticsearch 9.5.4 image named in
+[configs/env.lock.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/configs/env.lock.json), and `rsigma` 0.23.0. For the models:
+`llama-server` build `b12977` and the model files named in
+[configs/model.lock.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/configs/model.lock.json) (4.7 GB and 19.4 GB); the 27B model
+ran on a graphics card of 31.8 GiB, of which 23.5 to 23.7 GiB were in use with the other programs
+on it (section 4); a smaller card was not tried. Full steps are in
+[README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/README.md); those for the Mac are in [docs/MAC_RUNBOOK.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/docs/MAC_RUNBOOK.md).
+On Windows, clone the repository as it is: a tool that rewrites line endings makes the build
+stop. The commands below are for a POSIX shell: Git Bash on Windows, a terminal on macOS or
+Linux. In PowerShell, write `$env:NAME = 'value'` for `export NAME=value` and put each
+command on one line. Step 2 also uses shell variables (`T`, `M`) and `cmp`, which PowerShell does not take as written; run that step in Git Bash. In Git Bash, step 3 needs its line with `MSYS2_ENV_CONV_EXCL`: without it that shell rewrites the certificate path, which is a path inside the container, into a Windows path: Python receives `C:/Program Files/Git/usr/share/...`, and a call to Elasticsearch with that path fails (checked on 10 December 2026; until then this record gave step 3 without that line). PowerShell passes the value as written.
 
-Use a new directory, Git and 64-bit CPython 3.11 on Windows. Install Git Bash with Git for Windows for the shell preview test, and permit local loopback connections for the HTTP tests. The repo supports Python 3.11–3.13. The sealed Windows run used 3.11.7. Initial installation needs the pinned packages from a package index or a populated wheelhouse. After installation the checks below use local test fixtures. The source revision reproduces the implementation and sealed evidence; this revised validation file and the supplementary NFR receipt accompany the final submission.
-
-```powershell
-git clone -c core.autocrlf=false https://github.com/MrHashMe/parser-repair.git parser-repair-assessed
-Set-Location parser-repair-assessed
-git checkout --detach 73d96dc8130cfea277641571b4b9bfdadcbbc939
-if ((git rev-parse HEAD) -ne "73d96dc8130cfea277641571b4b9bfdadcbbc939") { throw "Wrong release" }
-py -3.11 -m venv .venv
-$py = (Resolve-Path .\.venv\Scripts\python.exe).Path
-if (-not (Get-Command sh -ErrorAction SilentlyContinue)) {
-    $gitDir = Split-Path (Split-Path (Get-Command git).Source)
-    $env:Path = (Join-Path $gitDir 'bin') + ';' + $env:Path
-}
-& $py -m pip install -r requirements.lock -c requirements-transitive.lock
-if ($LASTEXITCODE) { throw "Dependency installation failed" }
-& $py -m pip install -r requirements-tokenizer.lock -c requirements-transitive.lock
-if ($LASTEXITCODE) { throw "Tokenizer installation failed" }
-& $py -m pip install --no-build-isolation --no-deps -e .
-if ($LASTEXITCODE) { throw "Editable install failed" }
-```
-
-### 6.2 Verify while preserving the seal
-
-Run from the checkout above in the same shell. The mutation runner defaults to the sealed `artifacts/mutation_report.json`, so supply its output path explicitly. Store test XML, the coverage database and the mutation result in a unique temporary directory. The strict verifier must pass both before and after the test sequence.
-
-```powershell
-$runDir = Join-Path ([IO.Path]::GetTempPath()) ("parser-verification-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $runDir | Out-Null
-$env:COVERAGE_FILE = Join-Path $runDir '.coverage'
-& $py tools/verify_submission.py --strict
-if ($LASTEXITCODE) { throw "Initial strict verification failed" }
-& $py -m pip check
-if ($LASTEXITCODE) { throw "Dependency check failed" }
-& $py -m ruff check src/parser_repair tests tools scripts
-if ($LASTEXITCODE) { throw "Ruff failed" }
-& $py -m mypy src/parser_repair
-if ($LASTEXITCODE) { throw "Mypy failed" }
-& $py tools/ast_check.py
-if ($LASTEXITCODE) { throw "Architecture check failed" }
-& $py tools/lints.py
-if ($LASTEXITCODE) { throw "Specification check failed" }
-& $py tools/mutate_check.py --min-kill 0.85 --out (Join-Path $runDir 'mutation_report.json')
-if ($LASTEXITCODE) { throw "Mutation gate failed" }
-& $py -m pytest --cov=parser_repair --cov-branch --junitxml="$runDir/pytest.xml" --cov-report="xml:$runDir/coverage.xml"
-if ($LASTEXITCODE) { throw "Test suite failed" }
-& $py tools/verify_submission.py --strict
-if ($LASTEXITCODE) { throw "Post-test verification failed" }
-git diff --exit-code HEAD -- artifacts
-if ($LASTEXITCODE) { throw "Sealed evidence changed" }
-```
-
-To intentionally regenerate the entire evidence package in a separate disposable checkout with its own installed environment, run `python tools/tasks.py all` followed by `python tools/verify_submission.py --strict`. That workflow generates new evidence and timestamps. The original archive belongs to the assessed release.
-
-A separate Windows rerun on 6 December used the assessed source in a disposable checkout. All 701 tests passed with 91.12% combined coverage. All 100 curated mutants were killed, eight recovery drills passed and the release seal passed all 18 checks before and after testing. The archive contains JUnit and coverage XML, machine-readable mutation and stress results, the paired reanalysis and the verifier logs. [Download the Windows verification evidence](https://github.com/MrHashMe/parser-repair/blob/247418eda5c442b5d2da8cedea12293b82e743e9/docs/validation_evidence/windows_verification_2026-12-06.zip)
-
-### 6.3 Reproduce the local demonstrations, stress measurements and paired analysis
-
-Use the same `$py` and `$runDir`. The demo, HTTP burst and rollback exercise a real loopback API and local storage with simulated ES/Sigma. Timing varies with CPU load. The paired reanalysis is deterministic and consumes the archived GPU CSV without contacting a model server.
-
-```powershell
-& $py scripts/run_live_demo.py --headless
-if ($LASTEXITCODE) { throw "Demo failed" }
-& $py scripts/run_nfr_stress.py --http-n 200 --restore-runs 5 --out (Join-Path $runDir 'nfr_stress.json')
-if ($LASTEXITCODE) { throw "Local stress check failed" }
-& $py scripts/chaos_break_test.py --output (Join-Path $runDir 'chaos_report.json')
-if ($LASTEXITCODE) { throw "Recovery drills failed" }
-$pairedOut = Join-Path $runDir 'paired_sensitivity.json'
-& $py scripts/paired_sensitivity.py --input artifacts/runs_live_gpu.csv --out $pairedOut
-if ($LASTEXITCODE) { throw "Paired reanalysis failed" }
-if ((Get-FileHash $pairedOut).Hash -ne (Get-FileHash artifacts/paired_sensitivity.json).Hash) {
-    throw "Paired result differs from the sealed analysis"
-}
-```
-
-#### T11 synthetic scoring in PowerShell
-
-This example scores one scripted primary reviewer who accepts all 30 synthetic cards. It should catch 0/10 planted faults, falsely reject 0/20 correct items and return `Inconclusive`. The separate boundary regression reproduces the archived scripted 8/10 and 1/20 result and tests the two adjacent failing cases. Both exercises use zero human participants. [Blinding and scoring procedure](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/OPERATOR_STUDY.md) · [Boundary tests](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/tests/unit/test_operator_study.py)
-
-```powershell
-$study = Join-Path $runDir 'synthetic_t11'
-& $py -m scripts.operator_study rehearse --out $study
-if ($LASTEXITCODE) { throw "Synthetic study rehearsal failed" }
-$commitment = (Get-Content -Raw (Join-Path $study 'commitment.txt')).Trim()
-$responses = Get-Content -Raw (Join-Path $study 'primary/responses.json') | ConvertFrom-Json
-foreach ($card in $responses.ratings) {
-    $card.decision = 'accept'
-    $card.reason = 'meets_requirement'
-    $card.provenance_guess = 'unknown'
-}
-$primary = Join-Path $study 'scripted-primary.json'
-[IO.File]::WriteAllText($primary, ($responses | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
-$aggregate = Join-Path $study 'aggregate.json'
-& $py -m scripts.operator_study score --study $study --commitment $commitment --primary $primary --out $aggregate
-if ($LASTEXITCODE) { throw "Synthetic study scoring failed" }
-$result = Get-Content -Raw $aggregate | ConvertFrom-Json
-$rater = $result.raters.primary
-if ($result.source -ne 'rehearsal' -or $result.adoption_verdict -ne 'Inconclusive' -or
-    $rater.planted_caught.k -ne 0 -or $rater.planted_caught.n -ne 10 -or
-    $rater.correct_falsely_rejected.k -ne 0 -or $rater.correct_falsely_rejected.n -ne 20 -or
-    $rater.thresholds_met) { throw "Unexpected synthetic result" }
-& $py -m pytest -q tests/unit/test_operator_study.py::test_t11_boundaries_and_intervals
-if ($LASTEXITCODE) { throw "Synthetic threshold regression failed" }
-```
-
-#### Tier-1 Docker Compose smoke and Tier-2 startup preview
-
-Run the Compose block from the assessed checkout in Linux or WSL2 with Bash, Git, Python 3, a working Docker daemon and Compose with `up --wait` support. Use an ordinary Linux user with UID 1000, as the API runs with that UID and reads the private token from the bind mount. The fixed names `mock-llm` and `workbench-api` and loopback ports 8000 and 8080 must be free. A first build may need access to the registry and package index. This starts the two Tier-1 services in a disposable clone. It checks the HTTP mock, the authenticated API's model probe and the protected status endpoint. [Compose service definitions](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/compose.yaml)
+**1. Install, then run the automated suite (simulated engines).**
 
 ```bash
-(
-  set -eu
-  test "$(id -u)" = 1000
-  smoke=$(mktemp -d)
-  git clone --quiet --no-checkout . "$smoke/repo"
-  cd "$smoke/repo"
-  git -c core.autocrlf=false checkout --quiet --detach 73d96dc8130cfea277641571b4b9bfdadcbbc939
-  export COMPOSE_PROJECT_NAME="parser-smoke-$(basename "$smoke" | tr '[:upper:].' '[:lower:]-')"
-  export WORKBENCH_ADAPTER_MODE=mock LLM_BASE_URL=http://mock-llm:8080
-  unset COMPOSE_FILE COMPOSE_PROFILES
-  umask 077
-  mkdir -p var/secrets
-  python3 -c "import secrets; from pathlib import Path; Path('var/secrets/api.token').write_text(secrets.token_hex(24))"
-  trap 'docker compose down --volumes; rm -f var/secrets/api.token' EXIT
-  docker compose config --quiet
-  docker compose up --build --wait --wait-timeout 150 mock-llm workbench-api
-  python3 - <<'PY'
-import json
-from pathlib import Path
-from urllib.request import ProxyHandler, Request, build_opener
-client = build_opener(ProxyHandler({}))
-token = Path("var/secrets/api.token").read_text().strip()
-def fetch(url, authenticated=False):
-    headers = {"Authorization": "Bearer " + token} if authenticated else {}
-    with client.open(Request(url, headers=headers), timeout=10) as response:
-        return json.load(response)
-assert fetch("http://127.0.0.1:8080/health")["mode"] == "mock"
-health = fetch("http://127.0.0.1:8000/health", True)
-assert health["status"] == "ok" and health["adapter_mode"] == "mock" and health["llm_ok"] is True
-fetch("http://127.0.0.1:8000/v1/status", True)
-print("Tier-1 mock HTTP, authenticated health and status passed")
-PY
-)
+python -m venv .venv
+source .venv/Scripts/activate    # Git Bash on Windows. macOS / Linux: source .venv/bin/activate. PowerShell: .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.lock -c requirements-transitive.lock
+python -m pip install -r requirements-tokenizer.lock -c requirements-transitive.lock
+pip install --no-build-isolation --no-deps -e .
+python tools/tasks.py all
+python tools/tasks.py verify    # optional: the last step of all, again on its own
 ```
 
-From the assessed checkout, run the following in a POSIX shell to preview all six Mac startup stages. A non-Darwin host skips the packet-filter check. The dry run emits the intended recovery and service commands. Physical host isolation, power behavior and engine health require a separately witnessed target run. [Mac startup script](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/startup_mac.sh)
+`all` runs, in this order: the static checks with the mutation check; the tests with coverage; a
+static check of the container files; the fault drills; a scripted benchmark on simulated engines
+with its figures and tables; the dependency list; a simulated walk; the rebuild of the evidence
+page; and `verify`. The files of that benchmark (`artifacts/runs.csv`,
+[artifacts/eval_summary.json](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/eval_summary.json), `artifacts/figures/`,
+`artifacts/tables/`) and the simulated walk test the plumbing only: no number in this record
+comes from them. Expected on Windows with Git for Windows installed: 832 passed, 7 skipped (the seven tests on the real engines); three tests look for `git`, `ssh-keygen` or `sh` and are skipped where one is missing, and
+one more is skipped if the packages of `requirements-tokenizer.lock` were not installed. On the MacBook Pro, at its commit `7e953d1` and before the test added on 11 December, the suite gave 754 passed and 6 skipped. The Linux container
+ran the steps of the CI workflow instead of `all` (the same tasks without the rebuild of the
+evidence page, and a type check for two more platforms): at commit `cf0199e`, before that test, 753 passed and 7 skipped, because one
+test needs a program that the container lacks; at commit `ea8b467`, on 12 December, 754 passed and 7 skipped ([artifacts/handin_checks/linux_container_2.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/linux_container_2.log)), and the same at commits `dc53905` and `8873ea0` ([linux_container_3.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/linux_container_3.log), [linux_container_4.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/linux_container_4.log)). `verify`,
+also the last step of `all`, recomputes the five study analyses from the stored rows (three of the workstation, that of the MacBook Pro and that of the exploratory runs of 11 December) and fails
+if the numbers of a stored summary differ; step 2 compares the table file of the
+scored run byte for byte. `verify` does not read the numbers printed in this record or in the
+reports; those were copied from the files. The release contains the earlier simulated benchmark and fault drills, kept with their original metadata. The default suite and real-engine tests have separate current receipts. Both bind the checkout inputs to sanitized JUnit output. The default suite also binds coverage. The mutation report separately binds the product source digest. The independent rerun is documented in [REVIEW/cleanroom.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/REVIEW/cleanroom.md). The fresh install of `cf0199e`, before the test added on 11 December, gave 754
+passed and 6 skipped. Fresh installs of commits `d21e682`, `ea8b467`, `dc53905` and `8873ea0`, on 12 December, each gave 755 passed and
+6 skipped, with every step of `all` exit code 0, in clones whose outputs are not stored here ([artifacts/handin_checks/fresh_install_2.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_2.log), [fresh_install_3.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_3.log), [fresh_install_4.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_4.log), [fresh_install_5.log](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/fresh_install_5.log)); after `ea8b467`, the fourth fix of section 1, one printed line of `scripts/real_crash_drill.py` and the text of `tools/evidence_doc.py` changed files that the receipt binds, in commit `dc53905`; the fifth and sixth fixes of section 1, their tests, a stricter check in one
+test on the real engines and the text of `tools/evidence_doc.py` changed such files again in commit `8873ea0`, and no later commit changes one. The receipt binds `src/`, `tests/`, `tools/`, `scripts/`, every file under `configs/` (the two system prompts among them), `docs/specs/`, `pyproject.toml`, the lock files, the container and infrastructure files and the CI workflow. It leaves out other files that some tests read: `README.md`, every Markdown and Mermaid file in `docs/` outside `docs/specs/` (one test reads them all, another eight by name), `docs/IMPLEMENTATION_REPORT.pdf`, stored records under `artifacts/`, `.gitignore` and `.env.template` ([tests/unit/test_tools_and_iac.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_tools_and_iac.py.txt), [tests/unit/test_docs_references.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_docs_references.py.txt), [tests/unit/test_analyze_study.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_analyze_study.py.txt), [tests/unit/test_audit_packet.py](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/tests/unit/test_audit_packet.py.txt)); the stored result does not cover such a file changed after the run.
+
+**2. Recompute the study tables from the stored runs.**
 
 ```bash
-WORKBENCH_ADAPTER_MODE=live sh scripts/startup_mac.sh --dry-run
+T=artifacts/study/test
+mkdir -p artifacts/study/recheck
+python -m scripts.analyze_study $T/baseline_reference_unsafe $T/7b_as_submitted \
+    $T/7b_as_submitted_repeat $T/7b_all_features $T/27b_as_submitted $T/27b_all_features \
+    $T/27b_all_features_repeat --out artifacts/study/recheck/ANALYSIS.md
+cmp artifacts/study/recheck/ANALYSIS.md $T/ANALYSIS.md      # no output: the same bytes
 ```
 
-#### 60-wheel Linux environment and native verification
+The other two analyses are recomputed in the same way, with `T=artifacts/study/test_opaque_names`
+and with `T=artifacts/study/dev`, from six folders in this order: `baseline_reference_unsafe`,
+`7b_as_submitted`, `7b_all_features`, `27b_as_submitted`, `27b_all_features`,
+`27b_all_features_repeat`. The order of the folders is the order of the methods in the text,
+so another order gives the same numbers and other bytes.
 
-Start at the assessed checkout in x86-64 glibc Linux with CPython 3.11, the `venv` module, a bootstrapped pip 23.1+ and `sha256sum`. Native verification also needs Git, `ssh-keygen`, a POSIX shell and local TCP. The lock covers 49 applicable main pins and 11 tokenizer dependencies. Acquire wheels on a compatible connected machine. To use a disconnected target, transfer the checkout and wheel directory, create a fresh virtual environment there, and point `wheels` to the transferred files before resuming at `verify` below. The installer checks all wheel hashes and resolves from that directory. [Assessed CI recipe](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/.github/workflows/ci.yml) · [60-wheel lock](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/requirements-linux-cp311-x86_64.lock) · [Offline wheelhouse procedure](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/OFFLINE_LINUX_WHEELHOUSE.md)
+The analysis of the run on the MacBook Pro is computed from its three complete runs. Its
+second 27B run is stored under a name that says how it was made, and the analysis takes a
+model run only under the name of its model and prompt, so give it a copy under that name
+(the copy's folder must not exist yet: `cp -r` into an existing folder would put the copy
+inside it):
 
 ```bash
-set -eu
-work=$(mktemp -d)
-lock=requirements-linux-cp311-x86_64.lock
-digest=9d1bbc70a458c7c5f8ea249ef443dd212914cd0d7ffdb4bf96e6f0c536ec1847
-printf '%s  %s\n' "$digest" "$lock" | sha256sum --check -
-python3.11 -m venv "$work/venv"
-py="$work/venv/bin/python"
-wheels="$work/wheels"
-mkdir "$wheels"
-"$py" -m pip download --only-binary=:all: --require-hashes -r "$lock" --dest "$wheels"
-"$py" tools/wheelhouse_lock.py verify --wheelhouse "$wheels" --lock "$lock" \
-  -r requirements.lock requirements-transitive.lock requirements-tokenizer.lock --expected-sha256 "$digest"
-"$py" -m pip install --force-reinstall --no-index --find-links "$wheels" \
-  --only-binary=:all: --require-hashes -r "$lock"
-"$py" -m pip install --no-index --no-build-isolation --no-deps -e .
-"$py" -m pip check
-"$py" scripts/verify_wsl.py --python "$py"
+M=artifacts/study/mac
+mkdir -p artifacts/study/recheck
+cp -r $M/27b_all_features_ceiling45g artifacts/study/recheck/27b_all_features_v2
+python -m scripts.analyze_study $M/baseline_reference_unsafe $M/7b_as_submitted \
+    artifacts/study/recheck/27b_all_features_v2 --out artifacts/study/recheck/ANALYSIS_mac.md
+cmp artifacts/study/recheck/ANALYSIS_mac.md $M/ANALYSIS_27b_ceiling45g.md      # no output: the same bytes
+python -m scripts.compare_runs artifacts/study/test_opaque_names/27b_all_features $M/27b_all_features_ceiling45g
 ```
 
-The 6 December WSL2 rerun verified all 60 wheels, installed the packages from the wheelhouse and passed `pip check`. The archived package-installation log ends there. [WSL2 installation output](https://github.com/MrHashMe/parser-repair/blob/48a8661c47d30550a11d46d13ac838fc400dae3c/docs/validation_evidence/wsl_reproduction_2026-12-06.zip)
+The last command prints `304 rows agree, 5 differ (methods present in both runs)` and the five model rows (a row agrees when its outcome and its reason are the same in both runs; edits and times are not compared); it ends with exit
+code 1 when rows differ. With `baseline_reference_unsafe` in both places its first line begins `309 rows
+agree, 0 differ`, and with `7b_as_submitted` `36 rows agree, 0 differ`: only model rows are compared there, because the workstation's folder of that name holds no controls; the 273 controls of the MacBook Pro's 7B run end as in `artifacts/study/test_opaque_names/baseline_reference_unsafe`, 273 of 273, in a check outside the runbook that the run's record holds ([mac_run_record/logs/step8_extra_7b_controls_check.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/step8_extra_7b_controls_check.txt)). Given the void run,
+`$M/27b_all_features`, in place of the copy, the analysis stops and names its 15 failed
+controls. `verify` recomputes the analysis of the three complete runs and does not read the void run.
 
-Expect 60 verified wheels, no broken requirements and a final `PASSED` from the native verifier. The verifier stages a source copy, runs nine checks and prints the path to its own `/tmp/parser-repair-verify-…/run.json` and logs. Record the source commit and verify the receipt’s platform before citing a new execution. [Native Ubuntu procedure](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/WSL_VERIFICATION.md) · [Native verifier](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/verify_wsl.py)
+The analysis of the exploratory runs of 11 December is computed in the same way from the
+three folders of `artifacts/study/thinking_trial` in this order: `27b_all_features_v2`,
+`35b_all_features`, `35b_all_features_v2`. The commands for its other checks are in that
+folder's `README.md`.
 
-### 6.4 Reproduce the 7B diagnostic or enroll a qualification corpus
-
-Use a clean release checkout with the package installed, a loopback OpenAI-compatible model service, the indicated model profile and a fresh output location. The following POSIX-shell commands assume the current virtual environment contains the dependencies. For the archived engine configuration, omit rsigma from PATH so the Sigma adapter is simulated. Confirm the resulting `llm_is_mock`, `es_is_mock` and `rsigma_is_mock` fields. For a faithful provenance comparison, preserve the served weights digest, platform and service configuration. The run at `a7ca2ba` predates changes to the evaluator. The default fixture set in the assessed release produces a new diagnostic, whereas the CSV recipe in §6.3 reproduces the archived statistics.
+**3. Real engines: the seven tests, a walk, and the baseline study.**
 
 ```bash
-out=$(mktemp -d)
-python scripts/run_t2_live_gpu.py --mode all --include-ablations \
-  --base-url http://127.0.0.1:8080 --model qwen2.5-coder-7b-instruct \
-  --model-profile qwen25_coder_7b --out-dir "$out/diagnostic"
+export ES_IMAGE_REF='docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026'
+docker pull "$ES_IMAGE_REF"
+python -m scripts.live_stack up
+export WORKBENCH_ADAPTER_MODE=live
+export MSYS2_ENV_CONV_EXCL=ES_CA_CERT_PATH   # Git Bash on Windows: keeps the next value, a path inside the container, as written
+export ES_CA_CERT_PATH=/usr/share/elasticsearch/config/certs/http_ca.crt
+export RSIGMA_BIN=/path/to/rsigma
+# Workstation only, if justified by measured headroom. Default on other hosts.
+# export WORKBENCH_MEMORY_CEILING_BYTES=96636764160
+python tools/tasks.py live-test
+python -m scripts.live_lifecycle --case configs/corpus_v2/test/case_01_asa_acl_ftd_prefix.json \
+    --method b1_v1 --out artifacts/lifecycle/my_walk --ask
+python -m scripts.run_study --cases configs/corpus_v2/test --arms b1_v1,reference,unsafe \
+    --out artifacts/study/rerun/baseline_reference_unsafe
+python -m scripts.compare_runs artifacts/study/test/baseline_reference_unsafe \
+    artifacts/study/rerun/baseline_reference_unsafe
+python -m scripts.real_crash_drill --case configs/corpus_v2/test/case_01_asa_acl_ftd_prefix.json \
+    --method b1_v1 --out artifacts/handin_checks/my_crash_drill.txt
 ```
 
-For a separate NFR-11 qualification attempt, first enroll 26 development and at least 74 disjoint non-test synthetic case slugs in a frozen UTF-8 JSON manifest using keys `dev` and `non_test_synthetic`. Stage their compatible fixtures and fixture manifest(s) in `CASE_DIR`. Supply the actual local paths through `NFR11_MANIFEST` and `CASE_DIR`. These 100 or more independent enrollment inputs are outstanding. On a provisioned loopback server, an example using the 7B profile is:
+Expect `7 passed` and `--- [pytest-live] PASS`. A skipped or missing live test
+invalidates the run, even if pytest itself exits successfully. The [live receipt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/live_run_receipt.json)
+binds the inventory, current inputs and sanitized result. A failed attempt removes this receipt.
+The drill needs a new `--out` file each time; it ends with
+`real_crash_drill: recovery worked`, and its record holds a line "Outcome in short" that is the
+same in both stored runs. After a restart of the computer the two nodes exist but are stopped;
+`live_stack up` starts them again (`docker stop eval-es sandbox-es`, then `live_stack up`,
+shows it, as in `artifacts/handin_checks/live_stack_restart_both.txt`). Before 11 December it
+ended with an error there (found on the MacBook Pro).
+
+**4. The model study.**
 
 ```bash
-python scripts/run_t2_live_gpu.py --mode nfr11 \
-  --base-url http://127.0.0.1:8080 --model qwen2.5-coder-7b-instruct \
-  --model-profile qwen25_coder_7b --cases-dirs "$CASE_DIR" \
-  --nfr11-corpus "$NFR11_MANIFEST" --out-dir "$out/enrolled-screen"
+export MODEL_DIR=/path/to/models LLAMA_SERVER_BIN=/path/to/llama-server
+export LLM_MODEL_PROFILE=qwen38_27b          # or qwen25_coder_7b
+export LLAMA_ARG_LOAD_MODE=dio               # with a separate graphics card: keeps the model file out of main memory
+python -m scripts.serve_model                # leave running; use a second terminal, with the variables of steps 3 and 4, for the study
+python -m scripts.run_study --cases configs/corpus_v2/test --arms c4,reference,unsafe \
+    --out artifacts/study/rerun/27b_all_features
+python -m scripts.compare_runs artifacts/study/test_opaque_names/27b_all_features \
+    artifacts/study/rerun/27b_all_features    # lists the rows that end differently
+python -m scripts.analyze_study artifacts/study/rerun/baseline_reference_unsafe \
+    artifacts/study/rerun/27b_all_features --out artifacts/study/rerun/ANALYSIS.md
+python -m scripts.live_stack down
 ```
 
-Read `distinct_prompts`, `distinct_schema_valid_rate`, `schema_screen_pass`, `gate_pass` and `qualification_status` in the result. A successful CLI exit indicates that the run produced output. Even a passing schema screen leaves the prospective controls and audited development regressions to verify. Acceptance of the target deployment also requires its pinned 27B model and Mac host. [Scheduling and scoring implementation](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/scripts/run_t2_live_gpu.py) · [Target model profiles](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/configs/model.lock.json)
+Steps 3 and 4 remake two of the runs. Name an output folder after the model and the prompt,
+as the stored folders are named: the analysis refuses a folder whose name does not match
+what its rows record, and `run_study` stops if the folder already holds a run (the examples in README.md write the same two folders; start from an `artifacts/study/rerun/` that holds no run). For the 7B
+model the folder is `7b_all_features`, compared with the stored folder of that name; that stored run carried the model's jobs only, so give it `--arms c4`. A walk
+with `--method c4` keeps its data in its own folder and looks for the model server's key
+there: set `LLM_API_KEY_FILE=var/secrets/llm.key` in both terminals, so that the server and
+the walk read one file. The stored studies were made as follows; the archives of the test set's admission, of the tuning runs, of the first submission's cases and of the probes are not in the table. Every run in the table took its cases
+from `configs/corpus_v2/test` (the development runs from `configs/corpus_v2/dev`), and its
+`environment.json` records the commit and, for a run with a model, the model and the prompt features. The kind of job
+names is recorded from `dcc7d3f` on; in the earlier runs it shows in the job identifiers of
+`rows.jsonl` (`study-` with the case's name, against `job-` with a neutral number).
 
-### 6.5 Target engines, restore and egress
+| Study | Commit | Job names | Run folders, with the methods given to `--arms` |
+|---|---|---|---|
+| `artifacts/study/test/`, the scored run | `7647b55` | descriptive, the default then (now `--descriptive-job-ids`) | `baseline_reference_unsafe` (`b1_v1,reference,unsafe`); `7b_as_submitted` and `27b_all_features` (`c4,reference,unsafe`); `7b_as_submitted_repeat`, `7b_all_features`, `27b_as_submitted` and `27b_all_features_repeat` (`c4`) |
+| `artifacts/study/test_opaque_names/`, the second run | `dcc7d3f` | neutral, the default now | `baseline_reference_unsafe` (`b1_v1,reference,unsafe`); `27b_all_features` (`c4,reference,unsafe`); `7b_as_submitted`, `7b_all_features`, `27b_as_submitted` and `27b_all_features_repeat` (`c4`) |
+| `artifacts/study/handin_regression/` | `dcc7d3f` | descriptive | `baseline_reference_unsafe` (`b1_v1,reference,unsafe`); `27b_all_features` (`c4,reference,unsafe`) |
+| `artifacts/study/final_regression/` | `e961af5` | neutral | the same two |
+| `artifacts/study/mac/`, on the MacBook Pro | `7e953d1` | neutral | `baseline_reference_unsafe` (`b1_v1,reference,unsafe`); `7b_as_submitted`, `27b_all_features` (void) and `27b_all_features_ceiling45g` (`c4,reference,unsafe`; the last with `WORKBENCH_MEMORY_CEILING_BYTES=48318382080`) |
+| `artifacts/study/thinking_trial/`, exploratory, not scored | `3851e5d` | neutral | `27b_all_features_v2`, `35b_all_features` and `35b_all_features_v2` (`c4,reference,unsafe`), made with changed settings by the scripts in its `trial_scripts/`; its [README](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/thinking_trial/README.md) gives the commands |
+| `artifacts/study/dev/`, development | `abca9ba` | descriptive | `baseline_reference_unsafe` (`b1_v1,reference,unsafe`); `7b_as_submitted`, `7b_all_features`, `27b_as_submitted`, `27b_all_features` and `27b_all_features_repeat` (`c4`) |
 
-The target-host procedure specifies the local ES digest, certificate, credentials, immutable rsigma binary, fixtures and enrolled release digests. With those prerequisites met, run the differential, current-state release and subsequent restore witnesses in that order. Each command below writes a new evidence file in the temporary directory. Set `WORKBENCH_ADAPTER_MODE=live`, `ES_IMAGE_REF`, `ES_CA_CERT_PATH` and `RSIGMA_BIN` to the reviewed site values specified by the procedure. Supply `ACTIVATION_DIGEST` and `RESTORE_DIGEST` from the corresponding approved actions. Run the first witness before performing the operational restore. A missing dependency or an unavailable run leaves the requirement open. [Target engines and release runbook](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/LIVE_ENGINE_ACCEPTANCE.md) · [Mac isolation and restore design](https://github.com/MrHashMe/parser-repair/blob/73d96dc8130cfea277641571b4b9bfdadcbbc939/docs/ARCHITECTURE_FIXED.md)
+In a folder name `7b` stands for `LLM_MODEL_PROFILE=qwen25_coder_7b` and `27b` for
+`qwen38_27b`; `as_submitted` stands for `C4_CONTEXT=none` and `all_features` for the default;
+`_repeat` is the same command a second time. The commands above run the code of the
+checked-out commit. To repeat a stored run with the code of its time, check out its commit
+first. At the two earlier commits, `abca9ba` and `7647b55`, the default was still the prompt
+as first submitted (commit `bd64067` changed it): there `as_submitted` needs `C4_CONTEXT`
+unset, `all_features` needs
+`C4_CONTEXT=full_parser,attempt_results,method_prompt,format_summary`, and `run_study` gives
+descriptive job names without an option. Of the runs with the locked settings, the newest of
+the whole test set on the workstation is `artifacts/study/final_regression/` (two methods), and the
+newest of all that of the MacBook Pro; the exploratory runs of 11 December came after both.
+
+**5. The timing figures of section 4.**
 
 ```bash
-out=$(mktemp -d)
-python -m scripts.compare_es_replay --out "$out/es-parity.json"
-python -m scripts.qualify_live_engines --out "$out/live-engines.json"
-python -m scripts.witness_live_release --activation "$ACTIVATION_DIGEST" --out "$out/live-activation.json"
-# After the authorized restore, record the new independent read-back.
-python -m scripts.witness_live_release --activation "$ACTIVATION_DIGEST" --restore "$RESTORE_DIGEST" --out "$out/live-restore.json"
+python -c "import json,math,statistics as s,sys; v=sorted(r['total_ms'] for r in map(json.loads, open(sys.argv[1])) if r['arm'] in ('c4','b1_v1')); print(len(v), *(round(x*.001,1) for x in (s.median(v), v[math.ceil(.95*len(v))-1], v[-1])))" artifacts/study/test/27b_all_features/rows.jsonl
 ```
+
+It prints the number of cases, the median, the 95th percentile and the slowest case in
+seconds: `36 18.6 26.9 28.5` for this run, `36 18.8 30.1 35.0` for the same file under
+`artifacts/study/test_opaque_names/` and `36 19.3 33.0 35.2` under
+`artifacts/study/final_regression/`. For the runs on the MacBook Pro, under
+`artifacts/study/mac/`, it prints `36 0.9 1.6 1.7` (`baseline_reference_unsafe`),
+`36 51.1 89.0 93.4` (`7b_as_submitted`) and `36 204.9 319.7 349.4`
+(`27b_all_features_ceiling45g`).
+
+```bash
+python -c "import json,math,sys,zipfile; t=[json.loads(l)['timings_ms'] for l in zipfile.ZipFile(sys.argv[1]).read('records/run_records.jsonl').decode().splitlines() if l.strip()]; es=sorted((x.get('c3_ms') or 0)+(x.get('c6_sim_ms') or 0)+(x.get('c6_g5_ms') or 0) for x in t); m=sorted((x.get('c4_prefill_ms') or 0)+(x.get('c4_decode_ms') or 0) for x in t if x.get('c4_decode_ms')); print(len(es), round(es[-1]*.001,1), len(m), *(round(v*.001,1) for v in ((m[math.ceil(.95*len(m))-1], m[-1]) if m else ())))" artifacts/study/test/27b_all_features/evidence.zip
+```
+
+This one reads the ledger stored with a run. It prints the number of jobs (the 36 cases
+and the 273 controls), the longest time of a job's three stages that call Elasticsearch (localiser, trial runs and
+destination-index check together), the number of jobs that called the model, and the 95th
+percentile and the maximum of the model's time for a case, in seconds:
+`309 1.7 36 24.3 26.6` for this run, `309 2.3 36 26.1 30.9` for the same file under
+`artifacts/study/test_opaque_names/` and `309 3.2 36 26.5 31.0` under
+`artifacts/study/final_regression/`. On the MacBook Pro: `309 0.9 36 87.6 91.9` for
+`artifacts/study/mac/7b_as_submitted/evidence.zip` and `309 0.9 36 317.9 347.7` for
+`artifacts/study/mac/27b_all_features_ceiling45g/evidence.zip`. For a run in which no job called the model it prints the first three numbers only: `309 0.7 0` for `artifacts/study/test/baseline_reference_unsafe/evidence.zip`.
+
+```bash
+python -c "import json,sys,zipfile; f=sys.argv[1]; tok=sum(json.loads(l).get('completion_tokens') or 0 for l in open(f+'/rows.jsonl') if l.strip()); ms=sum(json.loads(l)['timings_ms'].get('c4_decode_ms') or 0 for l in zipfile.ZipFile(f+'/evidence.zip').read('records/run_records.jsonl').decode().splitlines() if l.strip()); print(round(tok*1000/ms))" artifacts/study/test/27b_all_features
+```
+
+Tokens per second: the tokens a model generated in a run (result rows) divided by its
+decoding time (ledger). The command prints `71` for this run, `70` for the second run
+(`artifacts/study/test_opaque_names/27b_all_features`) and `240` for
+`artifacts/study/test/7b_as_submitted`; on the MacBook Pro `8` for
+`artifacts/study/mac/27b_all_features_ceiling45g` and `28` for
+`artifacts/study/mac/7b_as_submitted`.
+
+```bash
+python -c "import math,re,statistics as s,sys; v=sorted(float(x)/1000 for x in re.findall(r'total time = +([0-9.]+) ms', open(sys.argv[1], encoding='utf-8', errors='replace').read())); print(len(v), *(round(x,1) for x in (s.median(v), v[math.ceil(.95*len(v))-1], v[-1])))" mac_run_record/logs/step6_serve_27b_ceiling45g.txt
+```
+
+The time of one model call, from the log that the model server wrote on the MacBook Pro: the
+number of calls, the median, the 95th percentile and the slowest call in seconds. It prints
+`80 78.7 116.9 134.9` for this log and `103 16.6 28.8 34.2` for `step6_serve_7b.txt` beside
+it. The workstation's runs did not keep that log.
+
+The workstation's memory figures have no command in the repository. A loop in the shell that started the
+run wrote one row about every three seconds from `Win32_OperatingSystem` (memory in use on
+the computer), `nvidia-smi --query-gpu=memory.used,memory.total` and the two processes;
+[artifacts/study/handin_regression/README.md](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/study/handin_regression/README.md)
+names each column and its counter. The loop was not kept, so a new sample can be compared
+with these figures, but no stored script regenerates them. The same holds for the MacBook
+Pro: the shell of the agent wrote the three `step6_memory_samples` files in
+[mac_run_record/logs/](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/mac_run_record/logs/step6_memory_samples_27b.csv) (time, memory in
+use as the guard computes it on macOS, and the model server's memory by `top`), and the
+loop is not stored.
+
+```bash
+python -m scripts.reply_screen artifacts/study/test/27b_all_features artifacts/study/dev/27b_all_features
+```
+
+This one counts a method's replies in stored runs and the different inputs they answer
+(row NFR-11). For these two folders it prints `replies: 109`, `inputs stored: 109,
+distinct: 109`, `malformed replies: 0`, 29 well-formed replies refused for their content,
+and `met`. For `7b_as_submitted` in the same two places it prints 170 replies, 58 distinct
+inputs (an input here is the case stored with an attempt, without its time and job name; with
+the prompt as first submitted a retry stores the same case again, so 58 is the number of
+cases), 12 malformed replies and `not met`
+([artifacts/handin_checks/reply_screen.txt](https://github.com/MrHashMe/parser-repair/blob/main/validation_evidence/artifacts/handin_checks/reply_screen.txt)). The
+tool calls a reply malformed when the linter refused it under the reason `not_json` or
+`schema_violation`. The 12 (3 of 104 replies on the test set, 9 of 66 on the development set) are all of the second
+kind and of one rule of content, a capture name that starts with `_`: they are well-formed
+replies that the tool counts as malformed. Its 58 is rough too: it compares the stored case
+alone, while the request differs with every retry, which also carries the attempt number and
+the reason codes of the attempt before. Each of the 158 replies that the linter passed is stored
+with the digest of its request, and all 158 digests differ (101 on the test set, 57 on the
+development set); the requests of the 12 refused replies are not stored. So the record shows no
+malformed reply for that model either, and the tool's `not met` comes from its two rough counts
+(row NFR-11).
+
+A run refuses to start if an engine differs from the lock files, and a run with the model also if the model server or the model file differs from the lock files (for the exploratory runs of a second model in section 3, a runner outside the repository replaced this check). A new run gives its jobs neutral names, so compare a model run with
+[artifacts/study/test_opaque_names/](https://github.com/MrHashMe/parser-repair/tree/main/validation_evidence/artifacts/study/test_opaque_names);
+`--descriptive-job-ids` repeats the naming of the scored run, and `C4_CONTEXT=none` selects
+the prompt as first submitted. The model methods differ only in `LLM_MODEL_PROFILE` and
+`C4_CONTEXT`, and the `environment.json` of each run with a model records the model and the features that they select. A run is void if a reference
+repair is not accepted, or if a harmful repair is accepted or is not judged at all: a control
+job that an error or the memory guard ends has refused nothing. The analysis also refuses a run whose reference repairs do not cover exactly the cases that the methods' rows mark as repairable, and a run that carries harmful repairs if a case with a reference repair has none; it does not check that every harmful variant of a case ran, and a run without controls is tabulated. Every stored test-set run with the 29 reference repairs holds all 244.

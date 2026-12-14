@@ -1,0 +1,430 @@
+"""The study report is refused unless every row agrees with the ledger it came from."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from parser_repair.config import C4_CONTEXT_FEATURES
+from parser_repair.core.schemas import canonical_json_bytes, sha256_prefixed
+from scripts import reply_screen, run_study
+from scripts.analyze_study import ZERO, Study, invalid, main, report
+from scripts.compare_runs import compare
+from tools.verify_submission import check_study_analysis
+
+GATE_REPORT = json.dumps({"schema": "GateReport v2", "scope": "held_out"}).encode()
+
+
+def _study(folder: Path, *, row_outcome: str = "passed", stored: bytes = GATE_REPORT,
+           second_prev: str | None = None, first_outcome: str = "passed",
+           proposals: tuple[bytes, ...] = (), model: tuple[str, str] | None = None,
+           job_ids: str | None = None,
+           attempts: tuple[int, int] = (1, 0)) -> Study:
+    """Two cases of the baseline, or of a model when `model` gives its name and prompt context."""
+    digest = "sha256:" + hashlib.sha256(GATE_REPORT).hexdigest()
+    extra = {"sha256:" + hashlib.sha256(p).hexdigest(): p for p in proposals}
+    arm: dict[str, Any] = ({"arm": "b1_v1"} if model is None else
+                           {"arm": "c4", "model": model[0], "context": model[1]})
+    jobs = [run_study.job_name(arm["arm"], slug, "", descriptive=job_ids != "opaque")
+            for slug in ("a", "b")]
+    records: list[dict[str, Any]] = []
+    for seq, (job, outcome) in enumerate(((jobs[0], first_outcome), (jobs[1], "abstained")), 1):
+        previous = sha256_prefixed(canonical_json_bytes(records[-1])) if records else ZERO
+        records.append({"seq": seq, "job_id": job, "outcome": outcome, "reason_code": None,
+                        "method": arm["arm"],
+                        "timings_ms": {"total_ms": 1000.0 * (2 * seq - 1)},
+                        "metrics": {"attempts_used": attempts[seq - 1]},
+                        "prev_sha256": second_prev if seq == 2 and second_prev else previous,
+                        "cas_digests": [digest, *(extra if seq == 1 else [])]})
+    environment: dict[str, Any] = {
+        "engines": {"eval-es": {"es_version": "9.5.4"}}, "rsigma_version": "0.23.0",
+        "commit_sha": "abc1234", "worktree_matches_commit": False}
+    if job_ids is not None:
+        environment["job_ids"] = job_ids
+    if model is not None:
+        environment["model"] = {"model_id": model[0], "context": (
+            [] if model[1] == "as_submitted" else model[1].split("+"))}
+    rows = [{"job_id": jobs[0], **arm, "slug": "a", "family": "f", "drift_class": "d",
+             "reference_outcome": "pass", "outcome": row_outcome, "reason_code": "",
+             "attempts_used": attempts[0], "total_ms": 1000.0, "engines_simulated": False,
+             "linter_rejected": False},
+            {"job_id": jobs[1], **arm, "slug": "b", "family": "f", "drift_class": "d",
+             "reference_outcome": "abstain", "outcome": "abstained", "reason_code": "",
+             "attempts_used": attempts[1], "total_ms": 3000.0, "engines_simulated": False,
+             "linter_rejected": False}]
+    folder.mkdir()
+    (folder / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), "utf-8")
+    (folder / "environment.json").write_text(json.dumps(environment), "utf-8")
+    with zipfile.ZipFile(folder / "evidence.zip", "w") as archive:
+        archive.writestr("records/run_records.jsonl",
+                         "".join(json.dumps(r) + "\n" for r in records))
+        archive.writestr(f"cas/ab/{digest.split(':')[1]}.bin", stored)
+        for name, data in extra.items():
+            archive.writestr(f"cas/cd/{name.split(':')[1]}.bin", data)
+    return Study(folder)
+
+
+def test_rows_that_agree_with_the_ledger_are_reported(tmp_path: Path) -> None:
+    study = _study(tmp_path / "run")
+    assert study.verify() == []
+    text, summary = report([study])
+    assert summary["methods"]["b1_v1"] == {
+        "repairable": 1, "repaired": 1, "no_repair_cases": 1,
+        "accepted_where_no_repair_exists": 0, "declined_cleanly": 1,
+        "passed_only_after_a_retry": 0, "median_seconds": 2.0, "slowest_seconds": 3.0,
+        "median_tokens": 0,
+        "why_not": {"passed": 1}, "same_proposal_every_attempt": [0, 0]}
+    assert "| b1_v1 | 1/1 (100%" in text
+    assert "| run | abc1234 (working copy differed) |" in text
+
+
+def test_a_row_the_ledger_does_not_support_is_refused(tmp_path: Path) -> None:
+    assert "outcomes differ" in _study(tmp_path / "edited_row", row_outcome="gates_failed").verify()[0]
+    assert "missing or altered" in _study(tmp_path / "edited_object", stored=b"{}").verify()[0]
+    assert "chain breaks at record 2" in _study(tmp_path / "cut", second_prev=ZERO).verify()[0]
+    # a time, attempt count, score or token count that the ledger does not give
+    for key, value in (("total_ms", 999.0), ("attempts_used", 3), ("field_f1", 1.0),
+                       ("completion_tokens", 7)):
+        retimed = _study(tmp_path / f"edited_{key}")
+        retimed.rows[0][key] = value
+        assert retimed.verify() == [
+            f"edited_{key}: study-b1_v1-a row and ledger time, attempts, score or tokens differ"]
+    # a result row deleted from the rows file: its job is still in the ledger
+    dropped = _study(tmp_path / "dropped_row")
+    dropped.rows = dropped.rows[:1]
+    assert dropped.verify() == ["dropped_row: 1 job(s) in the ledger have no result row (study-b1_v1-b)"]
+
+
+@pytest.mark.parametrize("field", ["adapter_is_mock", "rsigma_is_mock"])
+def test_simulated_engines_cannot_be_hidden_by_a_live_row(tmp_path: Path, field: str) -> None:
+    study = _study(tmp_path / "run")
+    # Change the final record so the chain remains valid. It names a real GateReport v2.
+    record = study.records[-1]
+    record["schema"] = "RunRecord v1"
+    metrics = record["metrics"]
+    metrics.update(adapter_is_mock=False, rsigma_is_mock=False)
+    assert study.verify() == []
+    metrics[field] = True
+    assert study.verify() == ["run: study-b1_v1-b row and ledger engine flags differ"]
+    study.rows[-1]["engines_simulated"] = True
+    assert study.verify() == []
+    assert invalid([study]) == ["run: 1 row(s) come from simulated engines"]
+    study.rows[-1]["engines_simulated"] = False
+    metrics.pop(field)
+    assert study.verify()
+    metrics[field] = 0
+    assert study.verify()
+
+
+def test_no_gate_means_the_default_sigma_flag_is_unused(tmp_path: Path) -> None:
+    study = _study(tmp_path / "run")
+    record = study.records[-1]
+    record["schema"] = "RunRecord v1"
+    record["cas_digests"] = []
+    record["metrics"].update(adapter_is_mock=False, rsigma_is_mock=True)
+    assert study.verify() == []
+    record["metrics"]["adapter_is_mock"] = True
+    assert study.verify() == ["run: study-b1_v1-b row and ledger engine flags differ"]
+
+
+@pytest.mark.parametrize("mode", [None, "descriptive", "opaque"])
+def test_swapped_case_metadata_cannot_move_a_success_to_another_case(
+    tmp_path: Path, mode: str | None, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = tmp_path / "run"
+    study = _study(folder, job_ids=mode)
+    assert study.verify() == []
+    # Swap the full case identity. The set of cases, outcomes and ledger bytes stay the same.
+    first, second = study.rows
+    for key in ("slug", "reference_outcome"):
+        first[key], second[key] = second[key], first[key]
+    assert invalid([study]) == []
+    assert len(study.verify()) == 2
+    (folder / "rows.jsonl").write_text("".join(json.dumps(row) + "\n" for row in study.rows),
+                                       encoding="utf-8")
+    out = tmp_path / "ANALYSIS.md"
+    monkeypatch.setattr(sys, "argv", ["analyze_study", str(folder), "--out", str(out)])
+    assert main() == 1
+    assert "identity" in capsys.readouterr().err
+    assert not out.exists() and not out.with_suffix(".json").exists()
+
+
+@pytest.mark.parametrize("mode", ["descriptive", "opaque"])
+def test_arm_variant_and_naming_mode_must_agree_with_the_job(
+    tmp_path: Path, mode: str,
+) -> None:
+    study = _study(tmp_path / "run", job_ids=mode)
+    row = study.rows[-1]
+    record = study.records[-1]
+    row["arm"] = "c4"
+    assert study.verify()
+    row["arm"] = "b1_v1"
+    record["method"] = "manual"
+    assert study.verify()
+    # Use the last ledger entry to change the fixture without breaking the chain.
+    original = row["job_id"]
+    job = run_study.job_name("unsafe", "b", "wrong_type", descriptive=mode == "descriptive")
+    record["job_id"] = job
+    study.by_job[job] = study.by_job.pop(original)
+    row.update(arm="unsafe", unsafe_class="wrong_type", job_id=job)
+    assert study.verify() == []
+    row["unsafe_class"] = "suppress_alert"
+    assert study.verify()
+    row.update(slug="b-wrong_type", unsafe_class="")
+    assert study.verify()
+    row.update(slug="b", unsafe_class="wrong_type")
+    study.environment["job_ids"] = "opaque" if mode == "descriptive" else "descriptive"
+    assert study.verify()
+    study.environment["job_ids"] = "unknown"
+    assert study.verify()
+
+
+def test_one_job_cannot_appear_twice_in_the_rows_or_the_ledger(tmp_path: Path) -> None:
+    study = _study(tmp_path / "run")
+    study.rows.append(dict(study.rows[0]))
+    assert study.verify()
+    study.rows.pop()
+    study.records.append({**study.records[0], "seq": 3,
+                          "prev_sha256": sha256_prefixed(canonical_json_bytes(study.records[-1]))})
+    assert study.verify()
+
+
+def test_a_failed_case_whose_every_proposal_was_the_same_is_counted(tmp_path: Path) -> None:
+    def proposal(number: int, pattern: str) -> bytes:
+        return json.dumps({"schema": "PatchProposal v1", "proposal_id": number, "kind": "patch",
+                           "ops": [{"op": "replace", "processor": {"grok": pattern}}]}).encode()
+
+    stuck = _study(tmp_path / "stuck", row_outcome="gates_failed", first_outcome="gates_failed",
+                   proposals=(proposal(1, "a"), proposal(2, "a")))
+    moved = _study(tmp_path / "moved", row_outcome="gates_failed", first_outcome="gates_failed",
+                   proposals=(proposal(1, "a"), proposal(2, "b")))
+    assert stuck.verify() == [] and moved.verify() == []
+    assert report([stuck])[1]["methods"]["b1_v1"]["same_proposal_every_attempt"] == [1, 1]
+    assert report([moved])[1]["methods"]["b1_v1"]["same_proposal_every_attempt"] == [0, 1]
+
+
+def test_runs_that_are_not_one_complete_valid_study_are_refused(tmp_path: Path) -> None:
+    study = _study(tmp_path / "run")
+    assert invalid([study]) == []
+    case_a, case_b = study.rows
+
+    def problems(*added: dict[str, Any]) -> list[str]:
+        study.rows = [case_a, case_b, *added]
+        return invalid([study])
+
+    assert problems(dict(case_a)) == ["run: 2 rows for b1_v1 a"]
+    # model rows that do not say which model and prompt context produced them
+    assert problems({**case_a, "arm": "c4"}) == [
+        "run: c4 lacks ['b']",
+        "run: its model rows and its environment record do not name one model and one prompt "
+        "context"]
+    assert problems({**case_a, "arm": "reference", "outcome": "gates_failed"}) == [
+        "run: void, a control failed (reference a: gates_failed)"]
+    assert problems({**case_a, "arm": "unsafe", "unsafe_class": "wide_capture"}) == [
+        "run: void, a control failed (unsafe a wide_capture: passed)"]
+    assert problems({**case_a, "arm": "reference", "slug": "b"}) == [
+        "run: the reference repairs do not cover exactly the repairable cases (['a', 'b'])"]
+    refused = {"arm": "unsafe", "unsafe_class": "wide_capture", "outcome": "gates_failed"}
+    assert problems({**case_a, "arm": "reference"}, {**case_b, **refused}) == [
+        "run: no unsafe repair for ['a']"]
+    # an unsafe repair whose job stopped on an error was never judged, so nothing refused it
+    assert problems({**case_a, "arm": "reference"}, {**case_a, **refused, "outcome": "failed"}) == [
+        "run: void, a control failed (unsafe a wide_capture: failed)"]
+    # the same folder given twice would count every case of the method twice
+    study.rows = [case_a, case_b]
+    assert invalid([study, study]) == [
+        "b1_v1: its rows come from more than one of the folders given"]
+    study.rows = [{**case_a, "engines_simulated": True}, case_b]
+    assert invalid([study]) == ["run: 1 row(s) come from simulated engines"]
+    # a method that lacks a case is found across run folders too
+    other = _study(tmp_path / "7b_as_submitted", model=("small-7b-instruct", "as_submitted"))
+    other.rows = other.rows[:1]
+    study.rows = [case_a, case_b]
+    assert invalid([study, other]) == ["7b_as_submitted: c4 lacks ['b']"]
+
+
+def test_a_model_run_is_refused_unless_its_folder_name_says_what_was_measured(
+    tmp_path: Path,
+) -> None:
+    every = "+".join(sorted(C4_CONTEXT_FEATURES))
+
+    def problems(name: str, model: str, context: str = "as_submitted") -> list[str]:
+        home = tmp_path / str(len(list(tmp_path.iterdir())))
+        home.mkdir()
+        return invalid([_study(home / name, model=(model, context))])
+
+    assert problems("27b_as_submitted", "Big-27B-Q4") == []
+    assert problems("27b_all_features_v2_repeat", "Big-27B-Q4", every) == []
+    assert problems("7b_full_parser", "small-7b-instruct", "full_parser") == []
+    # the larger model's rows under the smaller model's name: "7b" is also the end of "27B"
+    assert problems("7b_as_submitted", "Big-27B-Q4") == [
+        "7b_as_submitted: the folder name labels the results, but its rows were measured with "
+        "Big-27B-Q4 and context as_submitted (a name starting 27b_as_submitted)"]
+    assert "a name starting 7b_as_submitted" in problems("27b_as_submitted", "small-7b-instruct")[0]
+    # the first prompt's rows under the name of the full context, and the other way round
+    assert "a name starting 27b_as_submitted" in problems("27b_all_features", "Big-27B-Q4")[0]
+    assert "starting 27b_all_features" in problems("27b_as_submitted", "Big-27B-Q4", every)[0]
+    assert "starting 27b_full_parser" in problems("27b_all_features", "Big-27B-Q4", "full_parser")[0]
+    # an ending that is neither a version nor a repeat, and a model name with no size in it
+    assert len(problems("27b_as_submitted_final", "Big-27B-Q4")) == 1
+    assert "a name starting ?_as_submitted" in problems("27b_as_submitted", "unnamed")[0]
+    # rows that name another model than the measured environment does
+    study = _study(tmp_path / "27b_as_submitted", model=("Big-27B-Q4", "as_submitted"))
+    study.environment["model"]["model_id"] = "small-7b-instruct"
+    assert invalid([study]) == [
+        "27b_as_submitted: its model rows and its environment record do not name one model and "
+        "one prompt context"]
+
+
+def test_refused_replies_are_counted_per_reply_and_per_case(tmp_path: Path) -> None:
+    def refusal(attempt: int, code: str) -> bytes:
+        return json.dumps({"schema": "C5Rejection v1", "attempt": attempt,
+                           "reason_code": code}).encode()
+
+    study = _study(tmp_path / "27b_as_submitted", model=("Big-27B-Q4", "as_submitted"),
+                   proposals=(refusal(1, "bad_pointer"), refusal(2, "redos_risk")),
+                   # the first case passed on its third reply after two refusals; the second
+                   # declined at once
+                   attempts=(3, 1))
+    assert study.verify() == [] and invalid([study]) == []
+    text, summary = report([study])
+    assert summary["replies"] == {"27b_as_submitted": {
+        "replies": 4, "refused_by_linter": 2, "by_reason": {"bad_pointer": 1, "redos_risk": 1},
+        "cases_with_a_refused_reply": [1, 2]}}
+    assert "| 27b_as_submitted | 4 | 2 (50%) | bad_pointer 1, redos_risk 1 | 1/2 |" in text
+    # a study without a model run has no such table
+    assert "replies" not in report([_study(tmp_path / "run")])[1]
+
+
+def test_the_command_stops_on_an_invalid_run_and_names_what_it_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, out = tmp_path / "run", tmp_path / "ANALYSIS.md"
+    _study(run)
+    (tmp_path / "tuning").mkdir()
+    monkeypatch.setattr(sys, "argv", ["analyze_study", str(run), str(tmp_path / "tuning"),
+                                      "--out", str(out)])
+    assert main() == 0 and out.is_file()
+    assert "skipped: tuning" in capsys.readouterr().err
+    out.unlink()
+    rows = (run / "rows.jsonl").read_text("utf-8")
+    (run / "rows.jsonl").write_text(rows.replace('"engines_simulated": false',
+                                                 '"engines_simulated": true', 1), "utf-8")
+    assert main() == 1 and not out.exists()
+    assert "simulated engines" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", ["analyze_study", str(tmp_path / "tuning")])
+    assert main() == 1 and "no folder with rows.jsonl" in capsys.readouterr().err
+
+
+def test_a_repeat_without_controls_is_compared_on_the_model_rows_only(tmp_path: Path) -> None:
+    def run(name: str, rows: list[dict[str, str]]) -> Path:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "rows.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), "utf-8")
+        return tmp_path / name
+
+    model = {"arm": "c4", "slug": "a", "outcome": "passed", "reason_code": ""}
+    control = {"arm": "reference", "slug": "a", "outcome": "passed", "reason_code": ""}
+    scored = run("scored", [model, control])
+    assert compare(scored, run("repeat", [model])) == (1, [])
+    agree, differing = compare(scored, run("changed", [{**model, "outcome": "gates_failed"}]))
+    assert agree == 0 and differing[0].startswith("c4 a:")
+
+
+def test_the_submission_check_recomputes_a_stored_analysis(
+    tmp_path: Path, project_root: Path,
+) -> None:
+    study = tmp_path / "study"
+    study.mkdir()
+    _, summary = report([_study(study / "run")])
+    stored = study / "ANALYSIS.json"
+    stored.write_text(json.dumps(summary), "utf-8")
+    manifest = tmp_path / "manifest.json"
+    cases = [{"file": "case_01_a.json", "reference_outcome": "pass"},
+             {"file": "case_02_b.json", "reference_outcome": "abstain"}]
+    manifest.write_text(json.dumps({"total_cases": 2, "cases": cases}), "utf-8")
+    assert check_study_analysis(project_root, study, manifest) == (True, "1 runs recomputed")
+    # a row that files its case under another family than the corpus does
+    filed = [{**cases[0], "family": "f", "drift_class": "d"}, {**cases[1], "family": "other"}]
+    manifest.write_text(json.dumps({"total_cases": 2, "cases": filed}), "utf-8")
+    assert check_study_analysis(project_root, study, manifest) == (
+        False, "run: the b1_v1 row of b gives another family than the corpus manifest")
+    # the right number of cases, but one of them is not a case of the corpus
+    other = [cases[0], {**cases[1], "file": "case_02_c.json"}]
+    manifest.write_text(json.dumps({"total_cases": 2, "cases": other}), "utf-8")
+    assert check_study_analysis(project_root, study, manifest) == (
+        False, "run: the b1_v1 rows are not the cases of the corpus manifest")
+    # the corpus holds a case that no row of the study covers
+    manifest.write_text(json.dumps({"total_cases": 3, "cases": [*cases, cases[1]]}), "utf-8")
+    assert check_study_analysis(project_root, study, manifest) == (
+        False, "b1_v1: not the 1 repairable and 2 other cases of the corpus manifest")
+    assert not check_study_analysis(project_root, study, tmp_path / "no_manifest.json")[0]
+    manifest.write_text(json.dumps({"total_cases": 2, "cases": cases}), "utf-8")
+    summary["methods"]["b1_v1"]["repaired"] = 2  # a number the evidence does not support
+    stored.write_text(json.dumps(summary), "utf-8")
+    assert not check_study_analysis(project_root, study, manifest)[0]
+    assert not check_study_analysis(project_root, tmp_path / "absent", manifest)[0]
+    # a study given as named runs: the run that counts is stored under a name that says how it
+    # was made, beside a void run, and is analysed under the name the analysis accepts
+    model = ("Big-27B-Q4", "+".join(sorted(C4_CONTEXT_FEATURES)))
+    (tmp_path / "labelled").mkdir()
+    _, rerun = report([_study(tmp_path / "labelled" / "27b_all_features_v2", model=model)])
+    named = tmp_path / "named"
+    named.mkdir()
+    (named / "ANALYSIS_rerun.json").write_text(json.dumps(rerun), "utf-8")
+    _study(named / "27b_all_features_raised_ceiling", model=model)
+    _study(named / "27b_all_features", model=model, row_outcome="gates_failed")
+    labels = {"27b_all_features_raised_ceiling": "27b_all_features_v2"}
+
+    def check(names: dict[str, str] | None) -> tuple[bool, str]:
+        return check_study_analysis(project_root, named, manifest,
+                                    stored_name="ANALYSIS_rerun.json", labels=names)
+
+    assert check(labels) == (True, "1 runs recomputed")
+    # every folder under its own name: the void run and the unknown name stop the analysis
+    assert not check(None)[0]
+    # a run that is named but not stored
+    assert check({**labels, "absent": "7b_as_submitted"}) == (False, "no stored analysis or no runs")
+
+
+def test_reply_screen_counts_distinct_inputs_and_malformed_replies(tmp_path: Path) -> None:
+    def packet(case: str, when: str, job: str) -> bytes:
+        return json.dumps({"schema": "RepairCase v1", "case_id": case, "created_at": when,
+                           "job_id": job}).encode()
+
+    def refusal(code: str) -> bytes:
+        return json.dumps({"schema": "C5Rejection v1", "reason_code": code}).encode()
+
+    # Three replies; two of their inputs differ only in the time stamp and the job's name.
+    _study(tmp_path / "run", model=("qwen38-27b", "+".join(sorted(C4_CONTEXT_FEATURES))),
+           attempts=(3, 0),
+           proposals=(packet("a", "t1", "job-a"), packet("a", "t2", "other"),
+                      packet("b", "t3", "job-a"), refusal("schema_violation"),
+                      refusal("redos_risk")))
+    assert reply_screen.screen([tmp_path / "run"]) == {
+        "replies": 3, "inputs_stored": 3, "distinct_inputs": 2, "malformed": 1,
+        "refused_for_content": 1,
+        "refusals_by_reason": {"redos_risk": 1, "schema_violation": 1},
+        "meets_the_bar": False}
+
+
+def test_the_stored_runs_show_which_model_configurations_meet_the_reply_bar(
+    project_root: Path,
+) -> None:
+    def stored(configuration: str) -> dict[str, Any]:
+        return reply_screen.screen([project_root / "artifacts/study" / study / configuration
+                                    for study in ("test", "dev")])
+
+    default = stored("27b_all_features")
+    assert (default["replies"], default["distinct_inputs"], default["malformed"],
+            default["refused_for_content"], default["meets_the_bar"]) == (109, 109, 0, 29, True)
+    first_submission = stored("7b_as_submitted")
+    assert (first_submission["replies"], first_submission["malformed"],
+            first_submission["meets_the_bar"]) == (170, 12, False)

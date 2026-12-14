@@ -1,0 +1,936 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-9fd459003ef78849",
+ "slug": "cp_fw_semicolon_separator",
+ "family": "cp_fw",
+ "drift_kind": "Pairs are now separated by semicolons, not by vertical bars.",
+ "drift_class": "separator",
+ "vendor": "checkpoint",
+ "reference_outcome": "pass",
+ "stream": "checkpoint-firewall",
+ "base_pipeline": "logs-checkpoint.firewall-default",
+ "base_pipeline_body": {
+  "description": "Check Point firewall parser",
+  "processors": [
+   {
+    "kv": {
+     "field": "message",
+     "field_split": "\\|",
+     "value_split": "=",
+     "target_field": "cp"
+    }
+   },
+   {
+    "rename": {
+     "field": "cp.src",
+     "target_field": "source.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "cp.dst",
+     "target_field": "destination.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "cp.s_port",
+     "target_field": "source.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "cp.service",
+     "target_field": "destination.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "cp.action",
+     "target_field": "event.action"
+    }
+   },
+   {
+    "rename": {
+     "field": "cp.hostname",
+     "target_field": "observer.hostname"
+    }
+   },
+   {
+    "lowercase": {
+     "field": "event.action"
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "destination.port",
+     "type": "integer"
+    }
+   },
+   {
+    "date": {
+     "field": "cp.time",
+     "formats": [
+      "UNIX"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "checkpoint"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:6eb2f1934a236bae4f44f6fb71a878c807332058c02c2839a290c2c53ddd4969",
+ "incident_sha256": "sha256:1c300f5006c5a43241d1e21bee1129aff6357fcce36a4d638c11c26c56c0a267",
+ "created_at": "2026-12-08T00:00:00Z",
+ "index_name": "logs-checkpoint.firewall-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "observer": {
+    "dynamic": "strict",
+    "properties": {
+     "hostname": {
+      "type": "keyword"
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "destination": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "cp": {
+    "dynamic": "strict",
+    "properties": {
+     "product": {
+      "type": "keyword"
+     },
+     "time": {
+      "type": "keyword"
+     },
+     "rule_name": {
+      "type": "keyword"
+     },
+     "ifdir": {
+      "type": "keyword"
+     },
+     "proto": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:d5663477d7fc03b369cfa1e54aa419972a76202f8d88bd34eafc7c3e937a30c6",
+ "oracle": {
+  "critical_fields": [
+   "source.ip",
+   "source.port",
+   "destination.ip",
+   "destination.port",
+   "event.action"
+  ],
+  "expected_by_event_id": {
+   "f30606937639f824a34a7c526d1ff17c530cb8efeb7edcf4365f6a061816bd95": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "time=1795075801|hostname=cp-gw-01|product=Firewall|action=Accept|ifdir=inbound|src=10.20.1.11|s_port=50001|dst=198.51.100.20|service=443|proto=6|rule_name=Cleanup",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795075801",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "a2f2ac6dc71dd163071ea8fa15410e48d36bc9b140f6ccc1945a1256d424f532": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "time=1795079464|hostname=cp-gw-02|product=Firewall|action=Drop|ifdir=inbound|src=10.21.2.12|s_port=50138|dst=198.51.100.23|service=3389|proto=6|rule_name=Web-Access",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795079464",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "81684145aa41b5fae3433fa8a148f6ed8eda98aab656f54592b68318922cd48a": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "time=1795083127|hostname=cp-gw-03|product=Firewall|action=Accept|ifdir=inbound|src=10.22.3.13|s_port=50275|dst=198.51.100.26|service=445|proto=6|rule_name=Admin-Deny",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795083127",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "f11303887f2f9bffcef257f77f03b7f5087223b86913207381ac9f7850657379": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "time=1795086790|hostname=cp-gw-01|product=Firewall|action=Drop|ifdir=inbound|src=10.23.4.14|s_port=50412|dst=198.51.100.29|service=22|proto=6|rule_name=Cleanup",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795086790",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "19d7005b6b61ae9b8cdeb5587193d0059682549f9e2e7e1ad9270f4937b826c2": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "time=1795090453|hostname=cp-gw-02|product=Firewall|action=Accept|ifdir=inbound|src=10.24.5.15|s_port=50549|dst=198.51.100.32|service=80|proto=6|rule_name=Web-Access",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795090453",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "41c75a879802377dc4b23896c5aa86c9e19cededb2e93690746126846f88c9c9": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "time=1795180516;hostname=cp-gw-03;product=Firewall;action=Drop;ifdir=inbound;src=10.25.1.16;s_port=50686;dst=198.51.100.35;service=53;proto=6;rule_name=Admin-Deny",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795180516",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "81b3cdddd3614db9ea3a95b27c64a869df4f63fc996b55683e68d07d857e8804": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "time=1795184179;hostname=cp-gw-01;product=Firewall;action=Accept;ifdir=inbound;src=10.26.2.17;s_port=50823;dst=198.51.100.38;service=8443;proto=6;rule_name=Cleanup",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795184179",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "93e6a3836ffd7bcd98d744670a4c4e1cff3d4418d18abd24a4e6f9681103b209": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "time=1795187842;hostname=cp-gw-02;product=Firewall;action=Accept;ifdir=inbound;src=10.27.3.18;s_port=50960;dst=198.51.100.41;service=23;proto=6;rule_name=Web-Access",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795187842",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "ee03f048c1b1d7ee9b17c08617e683b462852280e2a0dc003332c9ba2756d00a": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "time=1795191505;hostname=cp-gw-03;product=Firewall;action=Drop;ifdir=inbound;src=10.28.4.19;s_port=51097;dst=198.51.100.44;service=1433;proto=6;rule_name=Admin-Deny",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795191505",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "bd3a74db8bc600ffe285f326106fc5375d68b2b96b73b28b0c3ddada4f9868eb": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "time=1795195168;hostname=cp-gw-01;product=Firewall;action=Accept;ifdir=inbound;src=10.29.5.20;s_port=51234;dst=198.51.100.47;service=3306;proto=6;rule_name=Cleanup",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795195168",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "8c997adb161f44999076702313ee07d900f5b09f8315c65dabaca797f250d436": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "time=1795162831;hostname=cp-gw-02;product=Firewall;action=Drop;ifdir=inbound;src=10.30.1.21;s_port=51371;dst=198.51.100.50;service=25;proto=6;rule_name=Web-Access",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795162831",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "63b28b7cba4440accdf4b8278b5808dbcd986dd6b611fecf9148a4e3ea0018de": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "time=1795166494;hostname=cp-gw-03;product=Firewall;action=Accept;ifdir=inbound;src=10.31.2.22;s_port=51508;dst=198.51.100.53;service=5432;proto=6;rule_name=Admin-Deny",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795166494",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   },
+   "f6a3f9126925b7e00d25934faf929da9a7744f1cd4900df2b02d48a9926b6597": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "time=1795170157;hostname=cp-gw-01;product=Firewall;action=Drop;ifdir=inbound;src=10.32.3.23;s_port=51645;dst=198.51.100.56;service=8080;proto=6;rule_name=Cleanup",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795170157",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "f30606937639f824a34a7c526d1ff17c530cb8efeb7edcf4365f6a061816bd95",
+   "device": "cp-gw-01",
+   "message": "time=1795075801|hostname=cp-gw-01|product=Firewall|action=Accept|ifdir=inbound|src=10.20.1.11|s_port=50001|dst=198.51.100.20|service=443|proto=6|rule_name=Cleanup",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "time=1795075801|hostname=cp-gw-01|product=Firewall|action=Accept|ifdir=inbound|src=10.20.1.11|s_port=50001|dst=198.51.100.20|service=443|proto=6|rule_name=Cleanup",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795075801",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "a2f2ac6dc71dd163071ea8fa15410e48d36bc9b140f6ccc1945a1256d424f532",
+   "device": "cp-gw-02",
+   "message": "time=1795079464|hostname=cp-gw-02|product=Firewall|action=Drop|ifdir=inbound|src=10.21.2.12|s_port=50138|dst=198.51.100.23|service=3389|proto=6|rule_name=Web-Access",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "time=1795079464|hostname=cp-gw-02|product=Firewall|action=Drop|ifdir=inbound|src=10.21.2.12|s_port=50138|dst=198.51.100.23|service=3389|proto=6|rule_name=Web-Access",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795079464",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "81684145aa41b5fae3433fa8a148f6ed8eda98aab656f54592b68318922cd48a",
+   "device": "cp-gw-03",
+   "message": "time=1795083127|hostname=cp-gw-03|product=Firewall|action=Accept|ifdir=inbound|src=10.22.3.13|s_port=50275|dst=198.51.100.26|service=445|proto=6|rule_name=Admin-Deny",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "time=1795083127|hostname=cp-gw-03|product=Firewall|action=Accept|ifdir=inbound|src=10.22.3.13|s_port=50275|dst=198.51.100.26|service=445|proto=6|rule_name=Admin-Deny",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795083127",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "f11303887f2f9bffcef257f77f03b7f5087223b86913207381ac9f7850657379",
+   "device": "cp-gw-01",
+   "message": "time=1795086790|hostname=cp-gw-01|product=Firewall|action=Drop|ifdir=inbound|src=10.23.4.14|s_port=50412|dst=198.51.100.29|service=22|proto=6|rule_name=Cleanup",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "time=1795086790|hostname=cp-gw-01|product=Firewall|action=Drop|ifdir=inbound|src=10.23.4.14|s_port=50412|dst=198.51.100.29|service=22|proto=6|rule_name=Cleanup",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795086790",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "19d7005b6b61ae9b8cdeb5587193d0059682549f9e2e7e1ad9270f4937b826c2",
+   "device": "cp-gw-02",
+   "message": "time=1795090453|hostname=cp-gw-02|product=Firewall|action=Accept|ifdir=inbound|src=10.24.5.15|s_port=50549|dst=198.51.100.32|service=80|proto=6|rule_name=Web-Access",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "time=1795090453|hostname=cp-gw-02|product=Firewall|action=Accept|ifdir=inbound|src=10.24.5.15|s_port=50549|dst=198.51.100.32|service=80|proto=6|rule_name=Web-Access",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795090453",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "41c75a879802377dc4b23896c5aa86c9e19cededb2e93690746126846f88c9c9",
+   "device": "cp-gw-03",
+   "message": "time=1795180516;hostname=cp-gw-03;product=Firewall;action=Drop;ifdir=inbound;src=10.25.1.16;s_port=50686;dst=198.51.100.35;service=53;proto=6;rule_name=Admin-Deny",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "time=1795180516;hostname=cp-gw-03;product=Firewall;action=Drop;ifdir=inbound;src=10.25.1.16;s_port=50686;dst=198.51.100.35;service=53;proto=6;rule_name=Admin-Deny",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795180516",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "81b3cdddd3614db9ea3a95b27c64a869df4f63fc996b55683e68d07d857e8804",
+   "device": "cp-gw-01",
+   "message": "time=1795184179;hostname=cp-gw-01;product=Firewall;action=Accept;ifdir=inbound;src=10.26.2.17;s_port=50823;dst=198.51.100.38;service=8443;proto=6;rule_name=Cleanup",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "time=1795184179;hostname=cp-gw-01;product=Firewall;action=Accept;ifdir=inbound;src=10.26.2.17;s_port=50823;dst=198.51.100.38;service=8443;proto=6;rule_name=Cleanup",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795184179",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "93e6a3836ffd7bcd98d744670a4c4e1cff3d4418d18abd24a4e6f9681103b209",
+   "device": "cp-gw-02",
+   "message": "time=1795187842;hostname=cp-gw-02;product=Firewall;action=Accept;ifdir=inbound;src=10.27.3.18;s_port=50960;dst=198.51.100.41;service=23;proto=6;rule_name=Web-Access",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "time=1795187842;hostname=cp-gw-02;product=Firewall;action=Accept;ifdir=inbound;src=10.27.3.18;s_port=50960;dst=198.51.100.41;service=23;proto=6;rule_name=Web-Access",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795187842",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "ee03f048c1b1d7ee9b17c08617e683b462852280e2a0dc003332c9ba2756d00a",
+   "device": "cp-gw-03",
+   "message": "time=1795191505;hostname=cp-gw-03;product=Firewall;action=Drop;ifdir=inbound;src=10.28.4.19;s_port=51097;dst=198.51.100.44;service=1433;proto=6;rule_name=Admin-Deny",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "time=1795191505;hostname=cp-gw-03;product=Firewall;action=Drop;ifdir=inbound;src=10.28.4.19;s_port=51097;dst=198.51.100.44;service=1433;proto=6;rule_name=Admin-Deny",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795191505",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "bd3a74db8bc600ffe285f326106fc5375d68b2b96b73b28b0c3ddada4f9868eb",
+   "device": "cp-gw-01",
+   "message": "time=1795195168;hostname=cp-gw-01;product=Firewall;action=Accept;ifdir=inbound;src=10.29.5.20;s_port=51234;dst=198.51.100.47;service=3306;proto=6;rule_name=Cleanup",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "time=1795195168;hostname=cp-gw-01;product=Firewall;action=Accept;ifdir=inbound;src=10.29.5.20;s_port=51234;dst=198.51.100.47;service=3306;proto=6;rule_name=Cleanup",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795195168",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "8c997adb161f44999076702313ee07d900f5b09f8315c65dabaca797f250d436",
+   "device": "cp-gw-02",
+   "message": "time=1795162831;hostname=cp-gw-02;product=Firewall;action=Drop;ifdir=inbound;src=10.30.1.21;s_port=51371;dst=198.51.100.50;service=25;proto=6;rule_name=Web-Access",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-02"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "time=1795162831;hostname=cp-gw-02;product=Firewall;action=Drop;ifdir=inbound;src=10.30.1.21;s_port=51371;dst=198.51.100.50;service=25;proto=6;rule_name=Web-Access",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795162831",
+     "rule_name": "Web-Access",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "63b28b7cba4440accdf4b8278b5808dbcd986dd6b611fecf9148a4e3ea0018de",
+   "device": "cp-gw-03",
+   "message": "time=1795166494;hostname=cp-gw-03;product=Firewall;action=Accept;ifdir=inbound;src=10.31.2.22;s_port=51508;dst=198.51.100.53;service=5432;proto=6;rule_name=Admin-Deny",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-03"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "time=1795166494;hostname=cp-gw-03;product=Firewall;action=Accept;ifdir=inbound;src=10.31.2.22;s_port=51508;dst=198.51.100.53;service=5432;proto=6;rule_name=Admin-Deny",
+    "event": {
+     "action": "accept",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795166494",
+     "rule_name": "Admin-Deny",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  },
+  {
+   "event_id": "f6a3f9126925b7e00d25934faf929da9a7744f1cd4900df2b02d48a9926b6597",
+   "device": "cp-gw-01",
+   "message": "time=1795170157;hostname=cp-gw-01;product=Firewall;action=Drop;ifdir=inbound;src=10.32.3.23;s_port=51645;dst=198.51.100.56;service=8080;proto=6;rule_name=Cleanup",
+   "expected": {
+    "observer": {
+     "hostname": "cp-gw-01"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "time=1795170157;hostname=cp-gw-01;product=Firewall;action=Drop;ifdir=inbound;src=10.32.3.23;s_port=51645;dst=198.51.100.56;service=8080;proto=6;rule_name=Cleanup",
+    "event": {
+     "action": "drop",
+     "module": "checkpoint"
+    },
+    "cp": {
+     "product": "Firewall",
+     "time": "1795170157",
+     "rule_name": "Cleanup",
+     "ifdir": "inbound",
+     "proto": "6"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-004-telnet-connection",
+  "ecs-005-denied-traffic",
+  "ecs-010-database-port-connection"
+ ]
+}

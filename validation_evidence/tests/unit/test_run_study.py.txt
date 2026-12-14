@@ -1,0 +1,277 @@
+"""The study runner names jobs opaquely and refuses an engine or model file that is not the locked one."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from parser_repair.config import WorkbenchConfig
+from scripts import live_stack, run_study
+
+
+def test_a_job_name_does_not_describe_its_case_unless_that_is_asked_for() -> None:
+    jobs = [(arm, slug, klass) for arm in ("b1_v1", "c4", "unsafe")
+            for slug in ("cp_fw_port_keys_renamed", "asa_acl_ftd_prefix")
+            for klass in ("", "wrong_type")]
+    names = [run_study.job_name(*job, descriptive=False) for job in jobs]
+    # the shape of a job of the product, which the model learns nothing from
+    assert all(re.fullmatch(r"job-[0-9a-f]{12}", name) for name in names)
+    assert len(set(names)) == len(jobs)
+    # the same case gives the same request on every run
+    assert names == [run_study.job_name(*job, descriptive=False) for job in jobs]
+    # the names of the scored runs, kept only so that those runs can be repeated
+    assert run_study.job_name("c4", "asa_acl_ftd_prefix", "", descriptive=True) == (
+        "study-c4-asa_acl_ftd_prefix")
+    assert run_study.job_name("unsafe", "a", "wrong_type", descriptive=True) == (
+        "study-unsafe-a-wrong_type")
+
+
+def test_a_run_is_refused_unless_the_file_the_server_loaded_is_the_locked_one(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / "var")
+    gguf = tmp_path / "weights.gguf"
+    gguf.write_bytes(b"weights")
+    profile: dict[str, Any] = {
+        "model_id": "Model-Q4", "filename": gguf.name, "size_bytes": 7,
+        "model_sha256": "sha256:" + hashlib.sha256(b"weights").hexdigest()}
+    served = {"models": [gguf.name],
+              "build": json.loads(config.env_lock_path.read_bytes())["llama_cpp_build"]}
+
+    class Server:
+        def __init__(self, *_args: Any) -> None:
+            pass
+
+        def list_models(self) -> list[str]:
+            return list(served["models"])
+
+        def server_build(self) -> str:
+            return str(served["build"])
+
+        def server_property(self, name: str) -> str:
+            assert name == "model_path"
+            return str(gguf)
+
+    monkeypatch.setattr(run_study, "HttpLLMAdapter", Server)
+    monkeypatch.setattr(run_study, "_load_model_profile", lambda _config: profile)
+    assert run_study._served_model(config) == {
+        "model_id": "Model-Q4", "model_sha256": profile["model_sha256"],
+        "filename": gguf.name, "llama_cpp_build": served["build"],
+        "context": sorted(config.c4_context)}
+    # another file under the locked name and of the locked size
+    gguf.write_bytes(b"weightz")
+    with pytest.raises(RuntimeError, match="did not load the locked file: .* hashes to"):
+        run_study._served_model(config)
+    gguf.write_bytes(b"weights")
+    served["models"] = ["other.gguf"]
+    with pytest.raises(RuntimeError, match="serves"):
+        run_study._served_model(config)
+    served["models"], served["build"] = [gguf.name], "b1-other"
+    with pytest.raises(RuntimeError, match="environment lock"):
+        run_study._served_model(config)
+
+
+def test_a_study_is_refused_when_an_engine_is_not_the_locked_version(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock_path = WorkbenchConfig(project_root=project_root, var_dir=tmp_path / "var").env_lock_path
+    lock = json.loads(lock_path.read_bytes())
+    locked = {"es_version": lock["es_version"], "image_ref": lock["es_image_ref"],
+              "network_mode": "none"}
+    measured: dict[str, Any] = {"engines": {node: dict(locked) for node in live_stack.NODES},
+                                "rsigma": lock["rsigma_version"]}
+
+    def rsigma_version(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], 0, stdout=f"rsigma {measured['rsigma']}")
+
+    monkeypatch.setattr(live_stack, "status", lambda: measured["engines"])
+    monkeypatch.setattr(live_stack, "subprocess", SimpleNamespace(run=rsigma_version))
+    # what the lock names is accepted, and what was measured is handed back for the run's record
+    assert live_stack.measured_environment(lock_path, "rsigma") == {
+        "engines": measured["engines"], "rsigma_version": lock["rsigma_version"]}
+    # one node runs another Elasticsearch version, or the locked version from another image
+    for node in live_stack.NODES:
+        for key, other in (("es_version", "9.5.5"), ("image_ref", "elasticsearch:other")):
+            measured["engines"][node][key] = other
+            with pytest.raises(RuntimeError, match=f"{node} runs .*{other}; the environment lock names"):
+                live_stack.measured_environment(lock_path, "rsigma")
+            measured["engines"][node][key] = locked[key]
+    # another version of the rule engine
+    measured["rsigma"] = "0.24.0"
+    with pytest.raises(RuntimeError, match="rsigma is 0.24.0; the environment lock names"):
+        live_stack.measured_environment(lock_path, "rsigma")
+
+
+def test_a_study_stops_before_its_first_job_when_the_environment_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = SimpleNamespace(adapter_mode="live", rsigma_bin=sys.executable,
+                             env_lock_path=tmp_path / "env.lock.json")
+
+    def refuse(*_args: Any) -> dict[str, Any]:
+        raise RuntimeError("eval-es runs 9.5.5; the environment lock names 9.5.4")
+
+    monkeypatch.setattr(run_study.WorkbenchConfig, "from_env",
+                        classmethod(lambda _cls, **_kwargs: config))
+    monkeypatch.setattr(run_study.live_stack, "measured_environment", refuse)
+    monkeypatch.setattr(sys, "argv", ["run_study", "--cases", str(tmp_path / "cases"),
+                                      "--arms", "b1_v1,c4", "--out", str(tmp_path / "out")])
+    assert run_study.main() == 2
+    assert "run_study stopped: eval-es runs 9.5.5; the environment lock names 9.5.4" in (
+        capsys.readouterr().err)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.fixture
+def study_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> SimpleNamespace:
+    revision = SimpleNamespace(commit="abc1234def00", root=tmp_path, status="", rc=0)
+    config = SimpleNamespace(adapter_mode="live", rsigma_bin=sys.executable,
+                             env_lock_path=tmp_path / "env.lock.json", job_budget_s=900,
+                             c4_timeout_s=240.0, memory_ceiling_bytes=98784247808,
+                             resolve_commit_sha=lambda: revision.commit)
+
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases" / "case_01_a.json").write_bytes(b'{"slug":"a"}')
+    monkeypatch.setattr(run_study, "ROOT", tmp_path)
+    monkeypatch.setattr(run_study.WorkbenchConfig, "from_env",
+                        classmethod(lambda _cls, **_kwargs: config))
+    monkeypatch.setattr(run_study.live_stack, "measured_environment",
+                        lambda *_args: {"engines": {}})
+    monkeypatch.setattr(run_study, "resolve_environment_sha256", lambda _config: "sha256:0")
+    monkeypatch.setattr(run_study, "run", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(run_study, "_archive_evidence", lambda _out: None)
+    monkeypatch.setattr(sys, "argv", ["run_study", "--cases", str(tmp_path / "cases"),
+                                      "--arms", "b1_v1", "--out", str(tmp_path / "out")])
+    return revision
+
+
+@pytest.fixture
+def study_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, study_cli: SimpleNamespace,
+) -> SimpleNamespace:
+    revision = study_cli
+
+    def git(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["cwd"] == tmp_path
+        if "rev-parse" in cmd:
+            assert "--verify" in cmd and "HEAD^{commit}" in cmd
+            return subprocess.CompletedProcess(cmd, 0, f"{revision.root}\n{'abc1234def00'.ljust(40, '1')}\n")
+        if "ls-files" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "H 100644 abc 0\tcases/case_01_a.json\0")
+        assert "status" in cmd
+        assert "--untracked-files=all" in cmd
+        if ":(literal)cases" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "")
+        assert set(cmd[cmd.index("--") + 1:]) == {
+            "src", "scripts", "configs", "docs/specs", "pyproject.toml", "requirements*.lock"}
+        if isinstance(revision.status, Exception):
+            raise revision.status
+        return subprocess.CompletedProcess(cmd, revision.rc, revision.status, "git status error")
+
+    monkeypatch.setattr(run_study.subprocess, "run", git)
+    return revision
+
+
+def test_study_records_the_actual_case_and_reference_inputs(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory,
+    study_cli: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git = shutil.which("git")
+    if not git:
+        pytest.skip("Git required for study provenance")
+
+    def query(*args: str) -> str:
+        return subprocess.run(  # noqa: S603
+            [git, *args], cwd=tmp_path, check=True, capture_output=True, text=True,
+            timeout=15).stdout.strip()
+
+    cases = tmp_path / "cases"
+    case = cases / "case_01_a.json"
+    case.write_bytes(b'{"slug":"a","reference_outcome":"pass","sigma_rules_path":"rules.yml"}')
+    rules = tmp_path / "rules.yml"
+    rules.write_bytes(b"rules")
+    reference = cases / "reference_repairs" / case.name
+    reference.parent.mkdir()
+    reference.write_bytes(b'{"ops":[]}')
+    (tmp_path / ".gitignore").write_bytes(b"case_02*\nmanifest.json\n")
+    query("init", "-q")
+    query("add", "cases", "rules.yml", ".gitignore")
+    query("-c", "user.email=test@example.org", "-c", "user.name=test", "commit",
+          "--no-gpg-sign", "-qm", "sample corpus")
+    study_cli.commit = query("rev-parse", "HEAD")[:12]
+
+    def measure(folder: Path = cases) -> dict[str, Any]:
+        out = tmp_path / "out"
+        monkeypatch.setattr(sys, "argv", ["run_study", "--cases", str(folder),
+                                          "--arms", "b1_v1,reference", "--out", str(out)])
+        assert run_study.main() == 0
+        return json.loads((out / "environment.json").read_bytes())
+
+    clean = measure()
+    assert clean["worktree_matches_commit"] is True
+    # Even a tracked file whose modifications Git has been told to ignore is unverified.
+    query("update-index", "--assume-unchanged", "cases/reference_repairs/" + case.name)
+    assert measure()["worktree_matches_commit"] is False
+    query("update-index", "--no-assume-unchanged", "cases/reference_repairs/" + case.name)
+    for path in (case, reference, rules):
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        changed = measure()
+        assert changed["worktree_matches_commit"] is False
+        assert changed["case_inputs_sha256"] != clean["case_inputs_sha256"]
+        path.write_bytes(original)
+    for name in ("case_02_ignored.json", "case_03_untracked.json", "manifest.json"):
+        added = cases / name
+        added.write_bytes(b'{"cases":[{"file":"case_01_a.json"}]}' if name == "manifest.json"
+                          else b'{"slug":"b"}')
+        changed = measure()
+        assert changed["worktree_matches_commit"] is False
+        assert changed["case_inputs_sha256"] != clean["case_inputs_sha256"]
+        added.unlink()
+    assert measure() == clean
+    # A separately generated probe can run, but its inputs do not belong to the commit.
+    external = tmp_path_factory.mktemp("external") / "cases"
+    shutil.copytree(cases, external)
+    copied = measure(external)
+    assert copied["worktree_matches_commit"] is False
+    assert copied["case_inputs_sha256"] == clean["case_inputs_sha256"]
+
+
+def test_a_run_records_the_limits_it_ran_under(
+    tmp_path: Path, study_command: SimpleNamespace,
+) -> None:
+    assert run_study.main() == 0
+    recorded = json.loads((tmp_path / "out" / "environment.json").read_text(encoding="utf-8"))
+    assert recorded["commit_sha"] == study_command.commit
+    assert recorded["worktree_matches_commit"] is True
+    assert recorded["limits"] == {"job_budget_s": 900, "model_call_timeout_s": 240.0,
+                                  "memory_ceiling_bytes": 98784247808}
+
+
+@pytest.mark.parametrize(("attribute", "value"), [
+    ("commit", "0000000"), ("commit", "not-a-commit"), ("commit", "abc1234dead0"),
+    ("root", "parent-repository"), ("status", " M src/module.py\n"),
+    ("status", "M  scripts/run_study.py\n"), ("status", "?? configs/case.json\n"),
+    ("rc", 128), ("status", FileNotFoundError("git unavailable")),
+    ("status", subprocess.TimeoutExpired("git status", 10)),
+], ids=["unknown", "malformed", "stale-sha", "wrong-checkout", "unstaged", "staged",
+        "untracked", "git-nonzero", "git-unavailable", "git-timeout"])
+def test_refuse_unverified_or_changed_checkout_before_writing_any_study_output(
+    tmp_path: Path, study_command: SimpleNamespace, capsys: pytest.CaptureFixture[str],
+    attribute: str, value: Any,
+) -> None:
+    setattr(study_command, attribute, value)
+    assert run_study.main() == 2
+    assert "run_study stopped" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()

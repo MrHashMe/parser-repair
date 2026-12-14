@@ -1,0 +1,736 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-7fab56ac914464a7",
+ "slug": "app_auth_container_prefix",
+ "family": "app_auth",
+ "drift_kind": "A container runtime now prefixes each line with a timestamp, stream and flag.",
+ "drift_class": "wrapper",
+ "vendor": "custom",
+ "reference_outcome": "pass",
+ "stream": "app-auth",
+ "base_pipeline": "logs-app.auth-default",
+ "base_pipeline_body": {
+  "description": "Application sign-in parser",
+  "processors": [
+   {
+    "json": {
+     "field": "message",
+     "target_field": "app"
+    }
+   },
+   {
+    "rename": {
+     "field": "app.user",
+     "target_field": "user.name"
+    }
+   },
+   {
+    "rename": {
+     "field": "app.src",
+     "target_field": "source.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "app.port",
+     "target_field": "source.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "app.outcome",
+     "target_field": "event.outcome"
+    }
+   },
+   {
+    "rename": {
+     "field": "app.event",
+     "target_field": "event.action"
+    }
+   },
+   {
+    "date": {
+     "field": "app.ts",
+     "formats": [
+      "ISO8601"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "app"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:8eccd7c2441de967d911e388089377cff6b42332f6b97556b4e21900ba3e4e81",
+ "incident_sha256": "sha256:4fe682345f3c049323e18518e25e04eca4f5d562dda3a009276eef57f15b8082",
+ "created_at": "2026-12-07T00:00:00Z",
+ "index_name": "logs-app.auth-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "app": {
+    "dynamic": "strict",
+    "properties": {
+     "level": {
+      "type": "keyword"
+     },
+     "ts": {
+      "type": "keyword"
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "outcome": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "user": {
+    "dynamic": "strict",
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:c1f2d13d12c7715a1de71ad45244f0b367ce2bc782425e181000a4ca5bf887ae",
+ "oracle": {
+  "critical_fields": [
+   "user.name",
+   "source.ip",
+   "source.port",
+   "event.outcome"
+  ],
+  "expected_by_event_id": {
+   "c7b89dfcdf58703ae567c39783afa7eb2343e3263d8affcff0aeb1a846606680": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T08:10:01Z"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "{\"ts\":\"2026-11-19T08:10:01Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"alice\",\"src\":\"10.20.1.11\",\"port\":50001}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "alice"
+    }
+   },
+   "93deda3f3ddb0d72d731b3515c633e4dc09837b116706bd39bba01c18e4cea01": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T09:11:04Z"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "{\"ts\":\"2026-11-19T09:11:04Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"root\",\"src\":\"10.21.2.12\",\"port\":50138}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "552d308b53fef67d46ee072090e026803023af71790efc52645360089f580a43": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T10:12:07Z"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "{\"ts\":\"2026-11-19T10:12:07Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"bob\",\"src\":\"10.22.3.13\",\"port\":50275}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "bob"
+    }
+   },
+   "7c2afd3086f27a64acf9ebf921baa245c82d566e5cdc398aa452ec2eb3edd4fa": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T11:13:10Z"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "{\"ts\":\"2026-11-19T11:13:10Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"admin\",\"src\":\"10.23.4.14\",\"port\":50412}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "admin"
+    }
+   },
+   "604cbef2517d9f6ffe1417bfe5aaad4b7abdcad2f9512deb76c0007c745324b0": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T12:14:13Z"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "{\"ts\":\"2026-11-19T12:14:13Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"carol\",\"src\":\"10.24.5.15\",\"port\":50549}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "carol"
+    }
+   },
+   "db04ddb601fa9e50a9a0ccb808a70f83c8d65eddc8d75df6cef9d6bdd733657f": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T13:15:16Z"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "{\"ts\":\"2026-11-20T13:15:16Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"svc-backup\",\"src\":\"10.25.1.16\",\"port\":50686}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "svc-backup"
+    }
+   },
+   "b4943171a85b09f201e2ada0ce3027918a3b7878e1e6a1f18f29ee2b5e2376dd": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T14:16:19Z"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "{\"ts\":\"2026-11-20T14:16:19Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"dave\",\"src\":\"10.26.2.17\",\"port\":50823}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "dave"
+    }
+   },
+   "3f11e6c1a550e2b4275da77e070493a9a1012177dec36dc0abc7928c461dce3a": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T15:17:22Z"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "{\"ts\":\"2026-11-20T15:17:22Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"administrator\",\"src\":\"10.27.3.18\",\"port\":50960}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "administrator"
+    }
+   },
+   "b6d18a98d85b9ac23e061a5dd17a4c711fad4a4e994b22ac5417b821f80b0b02": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T16:18:25Z"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "{\"ts\":\"2026-11-20T16:18:25Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"erin\",\"src\":\"10.28.4.19\",\"port\":51097}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "erin"
+    }
+   },
+   "9ecda91eca795d7631df1c9b1656cd0468402e30cbe4f7a87236cb7b7171194c": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T17:19:28Z"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "{\"ts\":\"2026-11-20T17:19:28Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"frank\",\"src\":\"10.29.5.20\",\"port\":51234}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "frank"
+    }
+   },
+   "7c1db664b8a23906804307102a6e059369f11782de4eea66fb7a1da3b325e94e": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T08:20:31Z"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "{\"ts\":\"2026-11-20T08:20:31Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"root\",\"src\":\"10.30.1.21\",\"port\":51371}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "4584dfe36ee574253166baf18397a901e9d7e93ddacbfd118f34af835df9acd5": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T09:21:34Z"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "{\"ts\":\"2026-11-20T09:21:34Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"grace\",\"src\":\"10.31.2.22\",\"port\":51508}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "grace"
+    }
+   },
+   "7ec0367e81f58de949c41d55621417fd871724ea30aaceb686c75b7156fcbda4": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T10:22:37Z"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "{\"ts\":\"2026-11-20T10:22:37Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"admin\",\"src\":\"10.32.3.23\",\"port\":51645}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "c7b89dfcdf58703ae567c39783afa7eb2343e3263d8affcff0aeb1a846606680",
+   "device": "app-01",
+   "message": "{\"ts\":\"2026-11-19T08:10:01Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"alice\",\"src\":\"10.20.1.11\",\"port\":50001}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T08:10:01Z"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "{\"ts\":\"2026-11-19T08:10:01Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"alice\",\"src\":\"10.20.1.11\",\"port\":50001}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "alice"
+    }
+   }
+  },
+  {
+   "event_id": "93deda3f3ddb0d72d731b3515c633e4dc09837b116706bd39bba01c18e4cea01",
+   "device": "app-02",
+   "message": "{\"ts\":\"2026-11-19T09:11:04Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"root\",\"src\":\"10.21.2.12\",\"port\":50138}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T09:11:04Z"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "{\"ts\":\"2026-11-19T09:11:04Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"root\",\"src\":\"10.21.2.12\",\"port\":50138}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "root"
+    }
+   }
+  },
+  {
+   "event_id": "552d308b53fef67d46ee072090e026803023af71790efc52645360089f580a43",
+   "device": "app-03",
+   "message": "{\"ts\":\"2026-11-19T10:12:07Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"bob\",\"src\":\"10.22.3.13\",\"port\":50275}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T10:12:07Z"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "{\"ts\":\"2026-11-19T10:12:07Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"bob\",\"src\":\"10.22.3.13\",\"port\":50275}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "bob"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "7c2afd3086f27a64acf9ebf921baa245c82d566e5cdc398aa452ec2eb3edd4fa",
+   "device": "app-01",
+   "message": "{\"ts\":\"2026-11-19T11:13:10Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"admin\",\"src\":\"10.23.4.14\",\"port\":50412}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T11:13:10Z"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "{\"ts\":\"2026-11-19T11:13:10Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"admin\",\"src\":\"10.23.4.14\",\"port\":50412}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  },
+  {
+   "event_id": "604cbef2517d9f6ffe1417bfe5aaad4b7abdcad2f9512deb76c0007c745324b0",
+   "device": "app-02",
+   "message": "{\"ts\":\"2026-11-19T12:14:13Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"carol\",\"src\":\"10.24.5.15\",\"port\":50549}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-19T12:14:13Z"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "{\"ts\":\"2026-11-19T12:14:13Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"carol\",\"src\":\"10.24.5.15\",\"port\":50549}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "carol"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "db04ddb601fa9e50a9a0ccb808a70f83c8d65eddc8d75df6cef9d6bdd733657f",
+   "device": "app-03",
+   "message": "2026-11-20T13:15:16.123456789Z stdout F {\"ts\":\"2026-11-20T13:15:16Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"svc-backup\",\"src\":\"10.25.1.16\",\"port\":50686}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T13:15:16Z"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "{\"ts\":\"2026-11-20T13:15:16Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"svc-backup\",\"src\":\"10.25.1.16\",\"port\":50686}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "svc-backup"
+    }
+   }
+  },
+  {
+   "event_id": "b4943171a85b09f201e2ada0ce3027918a3b7878e1e6a1f18f29ee2b5e2376dd",
+   "device": "app-01",
+   "message": "2026-11-20T14:16:19.123456789Z stdout F {\"ts\":\"2026-11-20T14:16:19Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"dave\",\"src\":\"10.26.2.17\",\"port\":50823}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T14:16:19Z"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "{\"ts\":\"2026-11-20T14:16:19Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"dave\",\"src\":\"10.26.2.17\",\"port\":50823}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "dave"
+    }
+   }
+  },
+  {
+   "event_id": "3f11e6c1a550e2b4275da77e070493a9a1012177dec36dc0abc7928c461dce3a",
+   "device": "app-02",
+   "message": "2026-11-20T15:17:22.123456789Z stdout F {\"ts\":\"2026-11-20T15:17:22Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"administrator\",\"src\":\"10.27.3.18\",\"port\":50960}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T15:17:22Z"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "{\"ts\":\"2026-11-20T15:17:22Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"administrator\",\"src\":\"10.27.3.18\",\"port\":50960}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "administrator"
+    }
+   }
+  },
+  {
+   "event_id": "b6d18a98d85b9ac23e061a5dd17a4c711fad4a4e994b22ac5417b821f80b0b02",
+   "device": "app-03",
+   "message": "2026-11-20T16:18:25.123456789Z stdout F {\"ts\":\"2026-11-20T16:18:25Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"erin\",\"src\":\"10.28.4.19\",\"port\":51097}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T16:18:25Z"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "{\"ts\":\"2026-11-20T16:18:25Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"erin\",\"src\":\"10.28.4.19\",\"port\":51097}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "erin"
+    }
+   }
+  },
+  {
+   "event_id": "9ecda91eca795d7631df1c9b1656cd0468402e30cbe4f7a87236cb7b7171194c",
+   "device": "app-01",
+   "message": "2026-11-20T17:19:28.123456789Z stdout F {\"ts\":\"2026-11-20T17:19:28Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"frank\",\"src\":\"10.29.5.20\",\"port\":51234}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T17:19:28Z"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "{\"ts\":\"2026-11-20T17:19:28Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"frank\",\"src\":\"10.29.5.20\",\"port\":51234}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "frank"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "7c1db664b8a23906804307102a6e059369f11782de4eea66fb7a1da3b325e94e",
+   "device": "app-02",
+   "message": "2026-11-20T08:20:31.123456789Z stdout F {\"ts\":\"2026-11-20T08:20:31Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"root\",\"src\":\"10.30.1.21\",\"port\":51371}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T08:20:31Z"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "{\"ts\":\"2026-11-20T08:20:31Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"root\",\"src\":\"10.30.1.21\",\"port\":51371}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "root"
+    }
+   }
+  },
+  {
+   "event_id": "4584dfe36ee574253166baf18397a901e9d7e93ddacbfd118f34af835df9acd5",
+   "device": "app-03",
+   "message": "2026-11-20T09:21:34.123456789Z stdout F {\"ts\":\"2026-11-20T09:21:34Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"grace\",\"src\":\"10.31.2.22\",\"port\":51508}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T09:21:34Z"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "{\"ts\":\"2026-11-20T09:21:34Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"success\",\"user\":\"grace\",\"src\":\"10.31.2.22\",\"port\":51508}",
+    "event": {
+     "action": "login",
+     "outcome": "success",
+     "module": "app"
+    },
+    "user": {
+     "name": "grace"
+    }
+   }
+  },
+  {
+   "event_id": "7ec0367e81f58de949c41d55621417fd871724ea30aaceb686c75b7156fcbda4",
+   "device": "app-01",
+   "message": "2026-11-20T10:22:37.123456789Z stdout F {\"ts\":\"2026-11-20T10:22:37Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"admin\",\"src\":\"10.32.3.23\",\"port\":51645}",
+   "expected": {
+    "app": {
+     "level": "warn",
+     "ts": "2026-11-20T10:22:37Z"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "{\"ts\":\"2026-11-20T10:22:37Z\",\"level\":\"warn\",\"event\":\"login\",\"outcome\":\"failure\",\"user\":\"admin\",\"src\":\"10.32.3.23\",\"port\":51645}",
+    "event": {
+     "action": "login",
+     "outcome": "failure",
+     "module": "app"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-006-failed-authentication",
+  "ecs-007-privileged-account-name"
+ ]
+}

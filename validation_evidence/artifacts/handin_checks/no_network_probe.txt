@@ -1,0 +1,30 @@
+The two Elasticsearch containers of the real-engine runs, inspected on 9 December 2026
+(2026-12-08T23:27:34Z, Docker 29.7.2).
+Each command is shown with its output. The request to an outside address must fail.
+
+== eval-es
+$ docker inspect --format '{{.HostConfig.NetworkMode}} {{.Config.Image}}' eval-es
+none docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026
+$ docker ps --filter name=^eval-es$ --format 'ports=[{{.Ports}}]'
+ports=[]
+$ docker exec eval-es sh -c 'ls /sys/class/net'
+lo
+$ docker exec eval-es sh -c 'curl -sS -m 5 -o /dev/null http://1.1.1.1/; echo exit code $?'
+curl: (7) Couldn't connect to server
+exit code 7
+
+== sandbox-es
+$ docker inspect --format '{{.HostConfig.NetworkMode}} {{.Config.Image}}' sandbox-es
+none docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026
+$ docker ps --filter name=^sandbox-es$ --format 'ports=[{{.Ports}}]'
+ports=[]
+$ docker exec sandbox-es sh -c 'ls /sys/class/net'
+lo
+$ docker exec sandbox-es sh -c 'curl -sS -m 5 -o /dev/null http://1.1.1.1/; echo exit code $?'
+curl: (7) Couldn't connect to server
+exit code 7
+
+Reading: network mode none, no published port, only the loopback interface (lo), and curl
+exit code 7 (could not connect). This shows that the containers have no network. It is not
+the count of outbound packets that the first design asks for (NFR-4); that needs the
+firewall check on macOS, which was not run.

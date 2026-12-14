@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "The destination port is now written as a service name, which needs a lookup table that the allowlist does not permit."
+}

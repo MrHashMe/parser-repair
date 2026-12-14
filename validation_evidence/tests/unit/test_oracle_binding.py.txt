@@ -1,0 +1,42 @@
+"""A case file is only trusted when its oracle is the one its recorded digest names."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from parser_repair.core.c2_store import load_case_bundle
+from parser_repair.core.evaluator import _load_benchmark_cases
+from parser_repair.errors import ReasonCode, WorkbenchError
+
+CASE = "case_08_asa_silent_value_div.json"
+
+
+def _tampered_copy(project_root: Path, tmp_path: Path) -> dict[str, object]:
+    """Copy one benchmark case and loosen its oracle without touching the recorded digest."""
+    src = project_root / "configs/fixtures/benchmark_cases" / CASE
+    case = json.loads(src.read_text(encoding="utf-8"))
+    shutil.copy(src, tmp_path / CASE)
+    assert load_case_bundle(case["case_id"], tmp_path).oracle_sha256 == case["oracle_sha256"]
+    case["oracle"]["critical_fields"] = []  # the edit a careless or dishonest hand would make
+    (tmp_path / CASE).write_text(json.dumps(case), encoding="utf-8")
+    return case
+
+
+def test_store_refuses_a_case_whose_oracle_was_edited_after_it_was_recorded(
+    project_root: Path, tmp_path: Path,
+) -> None:
+    case = _tampered_copy(project_root, tmp_path)
+    with pytest.raises(WorkbenchError) as caught:
+        load_case_bundle(str(case["case_id"]), tmp_path)
+    assert caught.value.reason_code is ReasonCode.REFUSE_RUN
+    assert "oracle_sha256" in caught.value.detail
+
+
+def test_benchmark_loader_refuses_the_same_edit(project_root: Path, tmp_path: Path) -> None:
+    _tampered_copy(project_root, tmp_path)
+    with pytest.raises(WorkbenchError, match="oracle"):
+        _load_benchmark_cases(tmp_path, seed=42)

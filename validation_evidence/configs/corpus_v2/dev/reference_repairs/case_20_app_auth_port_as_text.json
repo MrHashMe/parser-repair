@@ -1,0 +1,18 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/4",
+   "processor": {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   }
+  }
+ ],
+ "explanation": "The port is now a quoted string, not a number."
+}

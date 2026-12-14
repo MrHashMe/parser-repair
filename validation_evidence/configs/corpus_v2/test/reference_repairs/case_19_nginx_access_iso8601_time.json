@@ -1,0 +1,34 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-nginx.access-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{IP:source.ip} - %{USERNAME:user.name} \\[(?:%{HTTPDATE:nginx.access.time}|%{TIMESTAMP_ISO8601:nginx.access.time})\\] \"%{WORD:http.request.method} %{NOTSPACE:url.path} HTTP/%{NUMBER:http.version}\" %{INT:http.response.status_code} %{INT:http.response.body.bytes} \"%{DATA:http.request.referrer}\" \"%{DATA:user_agent.original}\"$"
+     ]
+    }
+   }
+  },
+  {
+   "op": "replace",
+   "pipeline": "logs-nginx.access-default",
+   "pointer": "/processors/3",
+   "processor": {
+    "date": {
+     "field": "nginx.access.time",
+     "formats": [
+      "dd/MMM/yyyy:HH:mm:ss Z",
+      "ISO8601"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The time is now ISO 8601 instead of 20/Nov/2026:08:15:16 +0000."
+}

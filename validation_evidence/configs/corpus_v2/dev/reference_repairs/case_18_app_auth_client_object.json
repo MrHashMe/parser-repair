@@ -1,0 +1,31 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/2",
+   "processor": {
+    "rename": {
+     "field": "app.client.ip",
+     "target_field": "app.src",
+     "ignore_missing": true
+    }
+   }
+  },
+  {
+   "op": "insert",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "rename": {
+     "field": "app.client.port",
+     "target_field": "app.port",
+     "ignore_missing": true
+    }
+   }
+  }
+ ],
+ "explanation": "The address and port moved into a nested client object."
+}

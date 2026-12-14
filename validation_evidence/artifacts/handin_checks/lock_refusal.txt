@@ -1,0 +1,21 @@
+The start-up check of a study (scripts/live_stack.py, measured_environment), called on the
+real engines on 9 December 2026: once with the repository's lock file and twice with a copy
+of it that names another version. scripts/run_study.py calls this check before the first job
+and stops with exit code 2 when it raises.
+
+Python lines that were run (rsigma is the path of the rsigma program, tmp a temporary folder):
+
+    from scripts import live_stack
+    lock = json.loads(Path("configs/env.lock.json").read_bytes())
+    live_stack.measured_environment(Path("configs/env.lock.json"), rsigma)      # 1
+    for key, other in (("es_version", "9.5.5"), ("rsigma_version", "0.24.0")):  # 2 and 3
+        changed = dict(lock, **{key: other})
+        path = Path(tmp) / "env.lock.json"
+        path.write_text(json.dumps(changed))
+        live_stack.measured_environment(path, rsigma)
+
+Output:
+
+1. lock file of the repository (es_version 9.5.4, rsigma_version 0.23.0): accepted. Measured: eval-es Elasticsearch 9.5.4 (network none), sandbox-es Elasticsearch 9.5.4 (network none), rsigma 0.23.0
+2. lock file with es_version = 9.5.5: refused with RuntimeError: eval-es runs 9.5.4; the environment lock names 9.5.5
+3. lock file with rsigma_version = 0.24.0: refused with RuntimeError: rsigma is 0.23.0; the environment lock names 0.24.0

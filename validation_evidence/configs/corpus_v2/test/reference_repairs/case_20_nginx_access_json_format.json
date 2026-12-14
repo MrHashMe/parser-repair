@@ -1,0 +1,35 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-nginx.access-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{IP:source.ip} - %{USERNAME:user.name} \\[%{HTTPDATE:nginx.access.time}\\] \"%{WORD:http.request.method} %{NOTSPACE:url.path} HTTP/%{NUMBER:http.version}\" %{INT:http.response.status_code} %{INT:http.response.body.bytes} \"%{DATA:http.request.referrer}\" \"%{DATA:user_agent.original}\"$",
+      "^\\{\"time\":\"%{TIMESTAMP_ISO8601:nginx.access.time}\",\"remote_addr\":\"%{IP:source.ip}\",\"remote_user\":\"%{USERNAME:user.name}\",\"request\":\"%{WORD:http.request.method} %{NOTSPACE:url.path} HTTP/%{NUMBER:http.version}\",\"status\":%{INT:http.response.status_code},\"body_bytes_sent\":%{INT:http.response.body.bytes},\"http_referer\":\"%{DATA:http.request.referrer}\",\"http_user_agent\":\"%{DATA:user_agent.original}\"\\}$"
+     ]
+    }
+   }
+  },
+  {
+   "op": "replace",
+   "pipeline": "logs-nginx.access-default",
+   "pointer": "/processors/3",
+   "processor": {
+    "date": {
+     "field": "nginx.access.time",
+     "formats": [
+      "dd/MMM/yyyy:HH:mm:ss Z",
+      "ISO8601"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "Each line is now one JSON object with the same information."
+}

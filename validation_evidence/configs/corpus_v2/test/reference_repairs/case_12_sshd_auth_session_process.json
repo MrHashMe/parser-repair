@@ -1,0 +1,20 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-system.auth-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{TIMESTAMP_ISO8601:system.auth.timestamp} %{HOSTNAME:host.hostname} sshd(?:-session)?\\[%{POSINT:process.pid}\\]: %{WORD:system.auth.ssh.event} %{WORD:system.auth.ssh.method} for %{USERNAME:user.name} from %{IP:source.ip} port %{INT:source.port} ssh2$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "A newer OpenSSH logs sign-ins from a process called sshd-session."
+}

@@ -1,0 +1,37 @@
+Environment of the Windows workstation at hand-in, recorded on 9 December 2026.
+A line that starts with '$' is a command; the lines after it are its output.
+The memory figure is in GiB. The study runs did not record these values themselves.
+
+$ powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption; (Get-CimInstance Win32_OperatingSystem).Version"
+Microsoft Windows 11 Pro
+10.0.26300
+
+$ powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name"
+AMD Ryzen 9 9950X3D 16-Core Processor
+
+$ powershell -NoProfile -Command "[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)"
+93.6
+
+$ nvidia-smi --query-gpu=name,memory.total --format=csv
+name, memory.total [MiB]
+NVIDIA GeForce RTX 5090, 32607 MiB
+
+$ python --version
+Python 3.11.7
+
+$ python -c "import sqlite3; print(sqlite3.sqlite_version)"
+3.43.1
+
+$ docker version --format "client {{.Client.Version}}, server {{.Server.Version}}"
+client 29.7.2, server 29.7.2
+
+$ rsigma --version
+rsigma 0.23.0
+features: daemon
+
+$ llama-server --version
+version: 1.1.1-dev (build 12977, commit 1579b0254)
+built with Clang 22.1.8 for Windows x86_64
+
+$ git --version
+git version 2.52.0.windows.1

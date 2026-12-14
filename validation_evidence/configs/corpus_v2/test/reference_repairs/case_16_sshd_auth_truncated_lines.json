@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "A relay now cuts every line at 96 bytes, which removes the source port; no parser can restore it."
+}

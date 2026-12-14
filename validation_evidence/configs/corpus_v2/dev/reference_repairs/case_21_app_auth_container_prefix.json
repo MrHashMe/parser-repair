@@ -1,0 +1,19 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "gsub": {
+     "field": "message",
+     "pattern": "^\\S+ stdout F ",
+     "replacement": ""
+    }
+   }
+  }
+ ],
+ "explanation": "A container runtime now prefixes each line with a timestamp, stream and flag."
+}

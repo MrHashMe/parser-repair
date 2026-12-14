@@ -1,0 +1,19 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-pfsense.log-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "gsub": {
+     "field": "pf.csv",
+     "pattern": "\"",
+     "replacement": ""
+    }
+   }
+  }
+ ],
+ "explanation": "Every column is now wrapped in double quotes."
+}

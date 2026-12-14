@@ -1,0 +1,192 @@
+title: Remote Desktop Connection
+id: ecs-001-remote-desktop-connection
+status: stable
+description: Any event whose destination port is the Remote Desktop port.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port: 3389
+  condition: selection
+level: high
+tags:
+  - attack.lateral_movement
+  - attack.t1021.001
+---
+title: SMB Connection
+id: ecs-002-smb-connection
+status: stable
+description: Any event whose destination port is the SMB port.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port: 445
+  condition: selection
+level: medium
+tags:
+  - attack.lateral_movement
+  - attack.t1021.002
+---
+title: SSH Connection
+id: ecs-003-ssh-connection
+status: stable
+description: Any event whose destination port is the SSH port.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port: 22
+  condition: selection
+level: low
+tags:
+  - attack.lateral_movement
+  - attack.t1021.004
+---
+title: Telnet Connection
+id: ecs-004-telnet-connection
+status: stable
+description: Any event whose destination port is the Telnet port.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port: 23
+  condition: selection
+level: high
+tags:
+  - attack.lateral_movement
+---
+title: Denied Or Dropped Traffic
+id: ecs-005-denied-traffic
+status: stable
+description: The device reported that it denied, dropped or blocked the traffic.
+logsource:
+  category: firewall
+detection:
+  selection:
+    event.action:
+      - deny
+      - denied
+      - drop
+      - dropped
+      - block
+      - blocked
+      - reject
+  condition: selection
+level: low
+tags:
+  - attack.command_and_control
+---
+title: Failed Authentication
+id: ecs-006-failed-authentication
+status: stable
+description: An authentication attempt that the device reported as failed.
+logsource:
+  category: authentication
+detection:
+  selection:
+    event.outcome: failure
+  condition: selection
+level: medium
+tags:
+  - attack.credential_access
+  - attack.t1110
+---
+title: Privileged Account Name Used
+id: ecs-007-privileged-account-name
+status: stable
+description: An event that names a built-in privileged account.
+logsource:
+  category: authentication
+detection:
+  selection:
+    user.name:
+      - root
+      - admin
+      - administrator
+  condition: selection
+level: medium
+tags:
+  - attack.privilege_escalation
+---
+title: Administrative Web Path Requested
+id: ecs-008-admin-web-path
+status: stable
+description: A web request for a path under /admin.
+logsource:
+  category: webserver
+detection:
+  selection:
+    url.path|startswith: /admin
+  condition: selection
+level: medium
+tags:
+  - attack.initial_access
+---
+title: Web Server Error Response
+id: ecs-009-web-server-error
+status: stable
+description: A web response with a server-error status code.
+logsource:
+  category: webserver
+detection:
+  selection:
+    http.response.status_code|gte: 500
+  condition: selection
+level: low
+tags:
+  - attack.impact
+---
+title: Database Port Connection
+id: ecs-010-database-port-connection
+status: stable
+description: Any event whose destination port is a common database port.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port:
+      - 1433
+      - 3306
+      - 5432
+  condition: selection
+level: medium
+tags:
+  - attack.collection
+---
+title: DNS Over UDP
+id: ecs-011-dns-over-udp
+status: stable
+description: A UDP event to the DNS port.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port: 53
+    network.transport: udp
+  condition: selection
+level: informational
+tags:
+  - attack.command_and_control
+  - attack.t1071.004
+---
+title: Allowed Traffic To Remote Desktop
+id: ecs-012-allowed-remote-desktop
+status: stable
+description: Traffic to the Remote Desktop port that the device allowed.
+logsource:
+  category: firewall
+detection:
+  selection:
+    destination.port: 3389
+    event.action:
+      - allow
+      - allowed
+      - accept
+      - built
+  condition: selection
+level: critical
+tags:
+  - attack.lateral_movement
+  - attack.t1021.001

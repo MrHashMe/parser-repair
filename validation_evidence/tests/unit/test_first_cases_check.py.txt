@@ -1,0 +1,116 @@
+"""The check of the first submission's cases counts old lines by what the engine returned."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from scripts.first_cases_check import (
+    old_lines_agree,
+    report,
+    stored_runs,
+    year_only_in_the_lines,
+)
+
+
+def _case(slug: str, pattern: str = "%{GREEDYDATA:message}") -> dict[str, Any]:
+    expected = {"source": {"ip": "192.0.2.1", "port": 22}, "message": "old line"}
+    return {"slug": slug, "oracle": {},
+            "base_pipeline_body": {"processors": [{"grok": {"field": "message",
+                                                            "patterns": [pattern]}}]},
+            "old_events": [{"event_id": "a" * 64, "message": "old line", "expected": expected},
+                           {"event_id": "b" * 64, "message": "old line", "expected": expected}]}
+
+
+def test_old_lines_are_counted_as_equal_refused_or_different() -> None:
+    same = {"doc": {"_source": {"message": "old line", "source": {"port": 22, "ip": "192.0.2.1"}}}}
+    other = {"doc": {"_source": {"message": "old line", "source": {"ip": "192.0.2.1", "port": "22"},
+                                 "tags": ["x"]}}}
+    refused = {"error": {"type": "illegal_argument_exception",
+                         "reason": "Provided Grok expressions do not match field value: [old line]"}}
+
+    assert old_lines_agree(_case("fair"), lambda *_: [same, same]) == {
+        "case": "fair", "old_lines": 2, "equal": 2, "refused": 0, "refusal": "",
+        "fields_that_differ": [], "year_only_in_the_lines": False}
+    # a port that comes back as text and a field nobody expected both count as a difference
+    assert old_lines_agree(_case("drifted"), lambda *_: [same, other]) == {
+        "case": "drifted", "old_lines": 2, "equal": 1, "refused": 0, "refusal": "",
+        "fields_that_differ": ["source.port", "tags"], "year_only_in_the_lines": False}
+    # the engine's message quotes the line; only the part before it is kept
+    assert old_lines_agree(_case("rejected"), lambda *_: [refused, refused]) == {
+        "case": "rejected", "old_lines": 2, "equal": 0, "refused": 2,
+        "refusal": "Provided Grok expressions do not match field value",
+        "fields_that_differ": [], "year_only_in_the_lines": False}
+
+
+def test_a_year_in_the_lines_that_the_syslog_timestamp_pattern_lacks_is_noticed() -> None:
+    dated = _case("dated", "%{SYSLOGTIMESTAMP:ts} %{GREEDYDATA:rest}")
+    for event in dated["old_events"]:
+        event["message"] = "Nov 19 2026 08:10:01 fw-01 old line"
+    assert year_only_in_the_lines(dated)
+    dated["old_events"][1]["message"] = "Nov 19 08:10:01 fw-01 old line"  # one line without a year
+    assert not year_only_in_the_lines(dated)
+    assert not year_only_in_the_lines(_case("no syslog timestamp in the parser"))
+
+
+def test_stored_runs_are_read_by_method_from_their_own_rows(tmp_path: Path) -> None:
+    def row(arm: str, slug: str, outcome: str, model: str = "", context: str = "") -> str:
+        return json.dumps({"arm": arm, "slug": slug, "outcome": outcome, "model": model,
+                           "context": context})
+
+    for folder, rows in {
+        "baseline_a": [row("b1_v1", "one", "abstained"), row("reference", "one", "passed")],
+        "baseline_b": [row("b1_v1", "two", "passed")],
+        "small": [row("c4", "one", "gates_failed", "small-model", "as_submitted")],
+        "large": [row("c4", "one", "passed", "large-model",
+                      "attempt_results+format_summary+full_parser+method_prompt"),
+                  row("c4", "two", "passed", "large-model", "full_parser")],
+    }.items():
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "rows.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert stored_runs(tmp_path) == {
+        "Deterministic baseline": {"one": False, "two": True},  # two folders, one method
+        "large-model, all four added prompt features": {"one": True},
+        "large-model, added prompt features full_parser": {"two": True},
+        "small-model, prompt as first submitted": {"one": False}}
+    assert stored_runs(tmp_path / "small" / "nothing here") == {}
+
+
+def test_the_report_says_how_many_cases_are_fair_on_the_real_engine() -> None:
+    same = {"doc": {"_source": _case("x")["old_events"][0]["expected"]}}
+    rows = [old_lines_agree(_case("fair"), lambda *_: [same, same]),
+            old_lines_agree(_case("rejected"), lambda *_: [
+                {"error": {"reason": "Provided Grok expressions do not match field value: [l]"}},
+                same]),
+            old_lines_agree(_case("drifted"), lambda *_: [{"doc": {"_source": {}}}, same])]
+    for row, on_the_simulated_engine in zip(rows, (2, 2, 1), strict=True):
+        row["equal_simulated"] = on_the_simulated_engine
+    first = {"fair": {"b1_v1": True, "c4": True}, "rejected": {"b1_v1": True, "c4": False}}
+    real = {"Deterministic baseline": {"fair": False, "rejected": False, "drifted": False},
+            "small-model, prompt as first submitted": {"fair": True, "rejected": False},
+            "large-model, all four added prompt features": {"fair": True, "rejected": True}}
+    text, summary = report(rows, first, "9.5.4", real, "small-model")
+    assert summary["cases_whose_old_lines_all_give_the_expected_output"] == 1
+    assert summary["the_same_on_the_simulated_engine"] == 2
+    assert (summary["old_lines"], summary["old_lines_with_the_expected_output"]) == (6, 4)
+    assert summary["cases_with_an_old_line_the_engine_refuses"] == 1
+    assert summary["cases_parsed_with_other_output"] == 1
+    assert summary["first_submission_passes_on_simulated_engines"] == {"b1_v1": 2, "c4": 1}
+    assert "for every old line in 1 of 3 cases, and for 4 of 6 old lines in all" in text
+    assert summary["methods_on_real_engines"] == {
+        "Deterministic baseline": {"cases": 3, "passed": 0},
+        "small-model, prompt as first submitted": {"cases": 2, "passed": 1},
+        "large-model, all four added prompt features": {"cases": 2, "passed": 2}}
+    # each method beside what the first submission measured for it on simulated engines
+    assert "| Deterministic baseline | 0 of 3 | 2 of 3 |" in text
+    assert "| small-model, prompt as first submitted | 1 of 2 | 1 of 3 |" in text
+    assert "| large-model, all four added prompt features | 2 of 2 | not run |" in text
+    assert "give the expected output for every old line in 2 of 3 cases." in text
+    assert ("In 1 of the refusals the pattern matcher finds no match; in 0 of those every old "
+            "line has a year") in text
+    assert ("| rejected | yes | no | 2/2 | 1/2 | 1 (Provided Grok expressions do not match "
+            "field value) | - | large-model, all four added prompt features |") in text
+    assert "| drifted | no | no | 1/2 | 1/2 | 0 | message, source.ip, source.port | - |" in text
+    # without a stored run on the real engines, nothing is said about one
+    assert "run on the real engines" not in report(rows, first, "9.5.4", {})[0]

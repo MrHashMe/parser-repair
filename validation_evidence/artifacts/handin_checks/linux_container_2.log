@@ -1,0 +1,386 @@
+The steps of .github/workflows/ci.yml run by hand in a Linux container, from a fresh clone of commit
+ea8b467, on 12 December 2026. This is not GitHub's hosted runner. The same check as
+linux_container.log (commit cf0199e, 9 December), with the same script and the same image.
+
+Container: a throwaway container (removed after the run) limited to 8 processors and 8 GB of memory,
+started from an image that was already on the workstation (ghcr.io/open-webui/open-webui:main, the
+image of an unrelated program; only its Debian GNU/Linux 12 (bookworm) system, Python 3.11 and git were used, with bash
+as the entry point). Inside it an unprivileged user was created and ran the script below with an
+empty environment (env -i, PATH only). The repository came in, read-only, as a git bundle of the
+working repository's main branch; the wheels were downloaded from https://pypi.org with the hashes
+of the lock file required. The second argument of the script is the SHA-256 of
+requirements-linux-cp311-x86_64.lock that the workflow file also names.
+Result: 754 passed, 7 skipped in the test step; every step exit code 0.
+
+---------- the script (/io/run_ci.sh) ----------
+#!/bin/bash
+# The steps of .github/workflows/ci.yml, run in a Linux container from a fresh clone of one tag.
+# usage (inside the container, as an unprivileged user): run_ci.sh <tag> <expected sha256 of the Linux lock>
+set -u
+TAG="${1:?tag}"; LOCK_SHA256="${2:?lock sha256}"
+export HOME=/tmp/home LANG=C.UTF-8 LC_ALL=C.UTF-8 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$HOME"; cd /tmp
+echo "== date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "== system: $(. /etc/os-release; echo "$PRETTY_NAME"), $(uname -m), user $(id -un), $(python --version 2>&1), $(git --version)"
+git clone -q /io/repo.bundle repo && cd repo && git checkout -q --detach "$TAG" || { echo "clone failed"; exit 1; }
+echo "== commit: $(git rev-parse HEAD) (tag $TAG)"
+FAILED=""
+step() {  # step <name> <command...>
+  local name="$1"; shift
+  echo; echo "=================== STEP: $name"; echo "\$ $*"
+  local t0=$SECONDS
+  "$@"; local rc=$?
+  echo "=================== STEP END: $name exit=$rc seconds=$((SECONDS - t0))"
+  [ $rc -eq 0 ] || FAILED="$FAILED [$name]"
+  return 0
+}
+lock=requirements-linux-cp311-x86_64.lock; wheels=/tmp/wheels; venv=/tmp/venv
+step "create environment" python -m venv "$venv"
+step "download locked wheels (hashes required)" "$venv/bin/python" -m pip download -q --only-binary=:all: --require-hashes -r "$lock" --dest "$wheels"
+step "verify wheels against the lock" "$venv/bin/python" tools/wheelhouse_lock.py verify --wheelhouse "$wheels" --lock "$lock" -r requirements.lock requirements-transitive.lock requirements-tokenizer.lock --expected-sha256 "$LOCK_SHA256"
+step "install from the wheels only" "$venv/bin/python" -m pip install -q --force-reinstall --no-index --find-links "$wheels" --only-binary=:all: --require-hashes -r "$lock"
+step "install the project" "$venv/bin/python" -m pip install -q --no-index --no-build-isolation --no-deps -e .
+step "pip check" "$venv/bin/python" -m pip check
+export PATH="$venv/bin:$PATH"
+step "types for macOS" python -m mypy --platform darwin src/parser_repair
+step "types for Windows" python -m mypy --platform win32 src/parser_repair
+for task in check-arch infra-plan test chaos figures sbom demo verify; do
+  step "tasks.py $task" python tools/tasks.py "$task"
+done
+echo; echo "== git status lines after the run: $(git status --short | wc -l)"
+git status --short | head -20
+if [ -z "$FAILED" ]; then echo "== RESULT: every step passed"; else echo "== RESULT: FAILED steps:$FAILED"; fi
+---------- its output ----------
+== date: 2026-12-12T00:02:21Z
+== system: Debian GNU/Linux 12 (bookworm), x86_64, user runner, Python 3.11.14, git version 2.39.5
+warning: remote HEAD refers to nonexistent ref, unable to checkout
+== commit: ea8b4672b5e6e76bccd91802b290fe28fb6a9694 (tag ea8b467)
+
+=================== STEP: create environment
+$ python -m venv /tmp/venv
+=================== STEP END: create environment exit=0 seconds=2
+
+=================== STEP: download locked wheels (hashes required)
+$ /tmp/venv/bin/python -m pip download -q --only-binary=:all: --require-hashes -r requirements-linux-cp311-x86_64.lock --dest /tmp/wheels
+=================== STEP END: download locked wheels (hashes required) exit=0 seconds=62
+
+=================== STEP: verify wheels against the lock
+$ /tmp/venv/bin/python tools/wheelhouse_lock.py verify --wheelhouse /tmp/wheels --lock requirements-linux-cp311-x86_64.lock -r requirements.lock requirements-transitive.lock requirements-tokenizer.lock --expected-sha256 b1fadb7a5f6f373bada642ca916fa39ced59076e81fec9384fad8d975468e781
+Verified 60 native wheels against reviewed lock b1fadb7a5f6f373bada642ca916fa39ced59076e81fec9384fad8d975468e781
+=================== STEP END: verify wheels against the lock exit=0 seconds=2
+
+=================== STEP: install from the wheels only
+$ /tmp/venv/bin/python -m pip install -q --force-reinstall --no-index --find-links /tmp/wheels --only-binary=:all: --require-hashes -r requirements-linux-cp311-x86_64.lock
+=================== STEP END: install from the wheels only exit=0 seconds=12
+
+=================== STEP: install the project
+$ /tmp/venv/bin/python -m pip install -q --no-index --no-build-isolation --no-deps -e .
+=================== STEP END: install the project exit=0 seconds=1
+
+=================== STEP: pip check
+$ /tmp/venv/bin/python -m pip check
+No broken requirements found.
+=================== STEP END: pip check exit=0 seconds=0
+
+=================== STEP: types for macOS
+$ python -m mypy --platform darwin src/parser_repair
+Success: no issues found in 40 source files
+=================== STEP END: types for macOS exit=0 seconds=2
+
+=================== STEP: types for Windows
+$ python -m mypy --platform win32 src/parser_repair
+Success: no issues found in 40 source files
+=================== STEP END: types for Windows exit=0 seconds=4
+
+=================== STEP: tasks.py check-arch
+$ python tools/tasks.py check-arch
+All checks passed!
+Success: no issues found in 40 source files
+[ast_check] PASS: checked 40 files, 0 violations
+[lints] PASS: 0 errors
+  - specs_integrity: OK {'spec_files': 16, 'schemas_valid': 14, 'sqlite_tables': 9, 'sqlite_triggers': 23, 'sqlite_indexes': 9}
+  - allowlist_parity: OK {'allowed_processors': ['convert', 'date', 'dissect', 'grok', 'gsub', 'json', 'kv', 'rename', 'set', 'split']}
+  - reason_codes_and_states: OK {'reason_codes_count': 30, 'job_states_count': 11}
+  - mermaid_html_clean: OK {'mermaid_blocks_checked': 16}
+[mutate_check] PASS: 100 killed, 0 timed_out, 0 survived, 0 invalid / 100 total (34 modules) = 100.0% (min 85.0%) in 44.45s
+
+=== [ruff] ===
+$ /tmp/venv/bin/python -m ruff check src/parser_repair tests tools scripts
+--- [ruff] PASS (0.04s) ---
+
+=== [mypy] ===
+$ /tmp/venv/bin/python -m mypy src/parser_repair
+--- [mypy] PASS (3.72s) ---
+
+=== [ast-check] ===
+$ /tmp/venv/bin/python tools/ast_check.py
+--- [ast-check] PASS (0.67s) ---
+
+=== [spec-lints] ===
+$ /tmp/venv/bin/python tools/lints.py
+--- [spec-lints] PASS (0.20s) ---
+
+=== [mutate-check] ===
+$ /tmp/venv/bin/python tools/mutate_check.py --min-kill 0.85
+--- [mutate-check] PASS (44.57s) ---
+=================== STEP END: tasks.py check-arch exit=0 seconds=46
+
+=================== STEP: tasks.py infra-plan
+$ python tools/tasks.py infra-plan
+[validate_iac] PASS: 0 errors
+  - terraform: OK {'files_checked': ['main.tf', 'outputs.tf', 'variables.tf', 'versions.tf'], 'tfvars_example_present': True, 'tmpfs_mode_bound_to_var': True, 'es_digest_required_input': True, 'es_digest_is_placeholder': False, 'terraform_cli': 'not_installed'}
+  - compose: OK {'services': ['eval-es', 'mock-llm', 'sandbox-es', 'workbench-api'], 'docker_compose_cli': 'not_installed', 'use_http_mock_llm_configured': True}
+  - dockerfile: OK {'stages': 2, 'pip_installs': 3, 'lockfiles_used': ['requirements-api.lock'], 'has_healthcheck': True}
+
+=== [validate-iac] ===
+$ /tmp/venv/bin/python tools/validate_iac.py --out artifacts/iac_audit.json
+--- [validate-iac] PASS (0.04s) ---
+=================== STEP END: tasks.py infra-plan exit=0 seconds=0
+
+=================== STEP: tasks.py test
+$ python tools/tasks.py test
+........................................................................ [  9%]
+........................................................................ [ 18%]
+........................................................................ [ 28%]
+.........................................................ssssss......... [ 37%]
+........................................................................ [ 47%]
+........................................................................ [ 56%]
+.......s................................................................ [ 66%]
+........................................................................ [ 75%]
+........................................................................ [ 85%]
+........................................................................ [ 94%]
+.........................................                                [100%]
+=============================== warnings summary ===============================
+../venv/lib/python3.11/site-packages/fastapi/testclient.py:1
+  /tmp/venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.11.14-final-0 _______________
+
+Name                                        Stmts   Miss Branch BrPart  Cover   Missing
+---------------------------------------------------------------------------------------
+src/parser_repair/__init__.py                   7      0      0      0   100%
+src/parser_repair/adapters/__init__.py          3      0      0      0   100%
+src/parser_repair/adapters/base.py             37      0      0      0   100%
+src/parser_repair/adapters/es_docker.py       217      3     86      4    98%   48->47, 72-73, 104, 475->477, 477->481
+src/parser_repair/adapters/es_mock.py        1111     18    498     29    97%   107->109, 124->144, 150->152, 224, 226, 236-237, 429->431, 554, 556, 600->602, 608->610, 733, 818-820, 868, 915, 919, 943-944, 947, 1030->1034, 1079->1085, 1114->1118, 1179->1196, 1181->1196, 1185->1196, 1189->1193, 1287, 1325->1332, 1589->1591, 1770->1776, 1777, 1937->1939
+src/parser_repair/adapters/llm_http.py        735     83    242     43    87%   86, 97, 103, 116, 119, 125, 127, 138, 161-162, 218, 220-229, 234-238, 278, 284->exit, 317->319, 410, 454->466, 459-460, 486, 489, 492-494, 499, 537, 586, 599, 611-620, 669, 672-673, 694-695, 709->708, 723-724, 751-753, 756-761, 772-773, 805-806, 811->836, 858->864, 862->864, 1030, 1044, 1077-1078, 1084, 1090, 1161, 1166, 1168, 1171, 1186, 1193, 1220, 1231-1233, 1264, 1279, 1285-1288, 1294->1296, 1313->1318, 1374-1375
+src/parser_repair/adapters/llm_mock.py        458     45    210     43    86%   64, 68-69, 77-78, 105, 112, 115, 124->116, 157, 170->189, 178->189, 310-311, 316, 337, 341, 344-347, 370->384, 371->370, 401, 431, 451, 477, 489, 502, 505->503, 515, 526, 529, 532-533, 535, 541, 544->551, 552-554, 573, 585, 623-624, 625->651, 627->651, 632->631, 636, 671, 707, 731->730, 740, 758, 775, 961, 1039->1041
+src/parser_repair/api/__init__.py               3      0      0      0   100%
+src/parser_repair/api/app.py                  544     47    142     20    90%   113-114, 116, 121, 125, 132, 144-145, 156-159, 301, 310-311, 313, 327, 339-340, 345, 367-368, 370, 405, 456, 497, 566, 568->562, 570-574, 634-635, 658-661, 674, 781, 1087->1089, 1283, 1339, 1358-1360, 1373-1374
+src/parser_repair/api/models.py               197      0      4      0   100%
+src/parser_repair/cli/__init__.py               9      0      2      0   100%
+src/parser_repair/cli/main.py                 634     15    120     10    97%   120, 157, 171, 177, 211, 239-240, 278-279, 379->382, 425-426, 728->731, 1158, 1342, 1786, 1849
+src/parser_repair/config.py                   282     15     76     12    92%   72, 102, 117, 192, 194, 204, 355, 368-369, 381-382, 477->493, 491-492, 503->510, 505->510, 507-508
+src/parser_repair/core/__init__.py              1      0      0      0   100%
+src/parser_repair/core/b1_baseline.py         412     32    218     31    88%   64-65, 87-92, 105->101, 112, 126, 128->132, 161->159, 167->164, 173->171, 175->171, 179->178, 186->184, 190-191, 206->229, 232, 312, 315-320, 401, 425->441, 427->441, 486, 514, 518, 563->exit, 590, 602, 608, 616, 644-645, 698, 708, 828
+src/parser_repair/core/backup.py              138      7     38      9    91%   93, 96, 106, 150, 152->exit, 169->175, 195, 198, 260
+src/parser_repair/core/c1_monitor.py          294     22    128     20    89%   92->95, 120, 122, 126-128, 150, 152->148, 185-186, 191-192, 202, 219, 224, 227-228, 387-389, 393->407, 395->407, 425, 450->454, 464, 473->476, 510->513, 513->509, 630-635
+src/parser_repair/core/c2_store.py            368     38    136     19    88%   158, 317, 329, 342, 356, 362-363, 368, 378-379, 385, 387-406, 423, 455, 460-461, 468->465, 471, 507, 547, 576->587, 579, 582-583, 717, 739->741
+src/parser_repair/core/c3_localizer.py        305     25    166     23    88%   81-83, 93-94, 101->103, 105, 116->114, 125-134, 148->150, 158, 166->184, 173->184, 177->184, 179->184, 181->184, 209, 215, 239, 301->298, 405, 537, 551, 570, 590, 602->604
+src/parser_repair/core/c4_adapter.py          136      6     46      4    95%   144, 153, 160, 171, 230-231
+src/parser_repair/core/c5_linter.py          1185     89    736     90    90%   215, 232, 236, 260, 264, 276, 284, 335, 397, 401, 409, 413, 415, 443, 469, 482, 488-492, 496, 504, 514, 518, 526, 533, 535, 538, 547, 551, 580->584, 585-589, 603->652, 630->632, 633-636, 641->643, 644, 653, 698, 704, 712->711, 717, 723, 731->730, 736, 761, 763->767, 765->763, 792, 821->820, 823->821, 843, 1018, 1033-1034, 1043, 1051-1052, 1060, 1112, 1117, 1120, 1131, 1133, 1135, 1137, 1140-1141, 1150, 1158-1159, 1171, 1174, 1186, 1202, 1216->1220, 1222, 1229, 1255, 1299->1297, 1315, 1341->1339, 1520, 1542, 1776, 1821->1864, 1876->exit, 1921, 1957->1956, 2066, 2084-2093, 2104, 2208->2177, 2221, 2224, 2248->2222, 2271, 2334, 2341
+src/parser_repair/core/c6_c7_gates.py         884     58    436     78    89%   226, 229, 236->244, 239->244, 241-242, 303->317, 310->317, 312->317, 314-315, 329, 372->380, 376, 386, 393, 396, 402, 414, 441->438, 442->441, 450-453, 455->446, 456->455, 466->461, 501, 504, 508->499, 513->511, 517->499, 523->499, 526, 542, 596, 601, 605->599, 620->622, 630->617, 638, 685, 704-705, 707-708, 710-712, 714-715, 721-722, 723->728, 725->727, 740, 746, 748, 750, 753, 763, 777, 800->792, 841, 844, 848->839, 854, 899->898, 904->903, 908->919, 913->911, 917->919, 942, 947, 972, 1001, 1003->999, 1009->1008, 1063, 1065->1064, 1071->1068, 1078->1077, 1086->1079, 1110, 1207-1208, 1255->1262, 1283, 1411, 1447, 1523
+src/parser_repair/core/c8_report.py           275     19     70     15    90%   89, 96, 125, 142, 172, 483, 503, 562-563, 577, 594, 779, 781-782, 788, 890, 897, 951, 957
+src/parser_repair/core/c9_release.py          513      8    140      8    98%   68->76, 372, 460, 614, 1153->1168, 1386, 1398, 1864->1867, 2031-2037
+src/parser_repair/core/cas.py                 145     22     42      5    83%   43-47, 91-92, 137-146, 152->160, 153->158, 181-182, 200-201, 228->249, 239-240, 260->259
+src/parser_repair/core/control_plane.py       504     18    232     33    93%   74, 96->100, 99, 106, 243-244, 260-262, 266-267, 270, 311, 324->330, 326->330, 330->323, 332->323, 386->388, 390, 399->410, 401->400, 403->400, 447->466, 451->448, 453->448, 479, 482, 501->515, 503->502, 509->502, 576->588, 578->588, 581->588, 583-584, 607->609, 817->812, 877->exit, 884->886, 895->894, 925
+src/parser_repair/core/db.py                  433     28    120     16    92%   150-162, 244->235, 322->324, 343-344, 349-350, 369-370, 395, 416, 429->442, 432->435, 437->440, 455, 464, 474-475, 486-487, 646, 676, 683, 690, 826, 899, 1117, 1203
+src/parser_repair/core/es_access.py            68      4     12      2    92%   140, 151-152, 162
+src/parser_repair/core/evaluator.py           517     28    180     31    92%   136, 259, 339, 353, 362, 391, 418, 456, 462->467, 468, 538, 581, 600, 605, 608, 610, 625, 627, 687, 690, 844, 846, 849, 851, 853, 857, 864, 868, 1065
+src/parser_repair/core/evidence_export.py     326     26    158     23    90%   285, 298, 316->327, 320, 324, 333->331, 337, 347->349, 353->355, 357, 429->428, 436->446, 439-440, 468->482, 480-481, 507, 525->524, 589, 602, 605-606, 609-610, 612-613, 715, 726, 732-733, 739, 746-747
+src/parser_repair/core/grok_mapping.py        388     33    196     27    88%   241, 265, 270, 276, 284, 392, 402-406, 421, 424, 426, 483-486, 504, 517, 523-524, 553-556, 558, 563, 621->635, 636->561, 678->685, 708, 712, 717, 741->734, 747-748, 766
+src/parser_repair/core/outbox.py              300     32    106     18    86%   115, 124, 140-144, 148-149, 152, 250, 296-302, 381, 383, 385, 388-389, 392, 394, 401, 408, 410, 494, 499, 539-540, 587
+src/parser_repair/core/platform_io.py         369     84    118     14    77%   37-90, 136-144, 165-167, 201-204, 210-213, 254, 347, 374-380, 388-389, 396, 407, 558-565, 572-591, 604, 634->632, 638-639, 661-662, 685-686, 694-707
+src/parser_repair/core/reconcile.py           110     12     42      7    86%   122->125, 137-143, 166-179, 234, 242, 244-246, 288->287, 293->292
+src/parser_repair/core/repair_case.py         229      7     88      7    96%   106, 130, 161, 165, 192, 203->200, 402, 446
+src/parser_repair/core/rsigma_runner.py       395     31    202     28    89%   80-82, 101-102, 103->105, 116->exit, 134, 138-139, 145, 148, 153->156, 159, 178, 180, 224, 241, 262->258, 264->266, 267-272, 278, 290, 303, 332-333, 366, 371, 386, 408, 411, 441, 504, 556
+src/parser_repair/core/schemas.py             154      9     62      6    93%   36-38, 40-42, 164, 199, 208, 227->218
+src/parser_repair/core/startup_check.py       303      1     86      3    99%   69, 409->411, 696->712
+src/parser_repair/core/worker.py              781     47    232     40    91%   97, 107, 122-129, 147-148, 408, 420->422, 455->458, 459->exit, 472-475, 484, 583, 597-599, 628, 637, 693, 775, 816, 829->833, 859, 888-890, 986->991, 992, 1206, 1253, 1289-1295, 1344, 1422, 1539-1541, 1762, 1794->1808, 1911->1914, 2040, 2058, 2082->2088, 2110, 2307->2320, 2350, 2395, 2405, 2529
+src/parser_repair/errors.py                    84      1      6      1    98%   180
+---------------------------------------------------------------------------------------
+TOTAL                                       13854    913   5376    719    91%
+Coverage XML written to file /tmp/repo/artifacts/tmppqcv8_dd/coverage.xml
+Required test coverage of 85% reached. Total coverage: 91.00%
+754 passed, 7 skipped, 1 warning in 214.95s (0:03:34)
+
+=== [pytest-cov] ===
+$ /tmp/venv/bin/python -m pytest tests --cov=parser_repair --cov-branch --cov-report=term-missing --cov-report=xml:/tmp/repo/artifacts/tmppqcv8_dd/coverage.xml --junitxml=/tmp/repo/artifacts/tmppqcv8_dd/pytest.xml --cov-fail-under=85
+--- [pytest-cov] PASS (218.38s) ---
+=================== STEP END: tasks.py test exit=0 seconds=201
+
+=================== STEP: tasks.py chaos
+$ python tools/tasks.py chaos
+/tmp/venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+job failing: [dependency_error] ES node unreachable: eval-es
+job failing: [dependency_error] Mock LLM service is stopped
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+API lifespan startup_check latched refuse_run=True (errors=2)
+Reconcile detected out-of-band pipeline mutation stream=cisco-asa expected=sha256:e3ab01e9486438a964104b1867cf2bc4579001b750d10c467dc1120e7156750e live=sha256:6a971101ee2052e6e5fc0cc20fd27b34915c0f3365129616fd5ed04018b3cf7f
+Reconcile raising refuse_run alarm reason=unapproved_write
+Activation refused for job=chaos-job-4-approved: refuse_run is active
+Activation job=chaos-job-5-readback stream=cisco-asa readback mismatch expected=sha256:db69cd84e5b692fe3c31909d0c429a95160a42556ead1fe85a82c893fb2357c4 actual=sha256:c97123e7331e8f6dd701cd1017b0b49ca38b67697bd2f642f3f30e85ba596b21
+Active approval revoked (sha256:1fcd5f77ae6bdbd266df6a63f1d8345f275215fa49e78369430770fcc8cbb791); raising refuse_run alarm
+Active approval revoked (sha256:25ee00f24c7d0ec36403cb117fe7501d19653804969e4cf436e8f706c74941db); raising refuse_run alarm
+Active approval revoked (sha256:41c567d9e93aa260fe6feaff8e38c2c057a29810a53989dcd0c44808476897d1); raising refuse_run alarm
+Restore exhausted for stream=cisco-asa reason=outcome_alarm
+[chaos_break_test] PASS: 8/8 drills passed in 3.67s -> /tmp/repo/artifacts/chaos_report.json
+  [1] eval_es_down_dependency_error: OK (0.35s)
+  [2] llm_down_b1_v1_fallback: OK (0.48s)
+  [3] cas_tamper_refuse_run: OK (0.49s)
+  [4] oob_write_reconcile_restore_ack: OK (0.42s)
+  [5] readback_mismatch_t12b_reinstall: OK (0.41s)
+  [6] double_outcome_alarm_monotonic_rollback: OK (0.94s)
+  [7] os_hard_kill_sqlite_write_lock_recovery: OK (0.40s)
+  [8] os_hard_kill_cas_publish_orphan_cleanup: OK (0.16s)
+
+=== [chaos-suite] ===
+$ /tmp/venv/bin/python scripts/chaos_break_test.py --output artifacts/chaos_report.json
+--- [chaos-suite] PASS (4.09s) ---
+=================== STEP END: tasks.py chaos exit=0 seconds=5
+
+=================== STEP: tasks.py figures
+$ python tools/tasks.py figures
+[run_benchmark] PASS (mock): 16 cases, 64 rows in 8.85s (git_dirty=True)
+  C4 pass rate: 93.8% (95% CI [78.6%, 100.0%])
+  B1 v1 pass rate: 68.8% (95% CI [38.5%, 92.3%])
+  Paired gain: +25.0% (95% CI [+4.0%, +57.1%]) | Observed direction=c4_higher | Verdict=Inconclusive
+[make_figures] PASS (reportlab_vector, mocked=True): wrote 8 figure files and 2 tables
+
+=== [benchmark-16] ===
+$ /tmp/venv/bin/python scripts/run_benchmark.py --mode mock --out artifacts/runs.csv --summary artifacts/eval_summary.json
+--- [benchmark-16] PASS (9.04s) ---
+
+=== [make-figures] ===
+$ /tmp/venv/bin/python scripts/make_figures.py --input artifacts/runs.csv --summary artifacts/eval_summary.json --out-dir artifacts/figures --tables-dir artifacts/tables
+--- [make-figures] PASS (0.83s) ---
+=================== STEP END: tasks.py figures exit=0 seconds=9
+
+=================== STEP: tasks.py sbom
+$ python tools/tasks.py sbom
+[sbom_and_audit] PASS: wrote 49 CycloneDX 1.5 components to /tmp/repo/artifacts/sbom.cdx.json and audit to /tmp/repo/artifacts/dep_audit.json (transitive_pins=49, mismatches=0)
+
+=== [sbom-and-audit] ===
+$ /tmp/venv/bin/python tools/sbom_and_audit.py --sbom artifacts/sbom.cdx.json --audit artifacts/dep_audit.json
+--- [sbom-and-audit] PASS (0.13s) ---
+=================== STEP END: tasks.py sbom exit=0 seconds=1
+
+=================== STEP: tasks.py demo
+$ python tools/tasks.py demo
+/tmp/venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+job failing: [dependency_error] ES node unreachable: eval-es
+job failing: [dependency_error] Mock LLM service is stopped
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+API lifespan startup_check latched refuse_run=True (errors=2)
+Reconcile detected out-of-band pipeline mutation stream=cisco-asa expected=sha256:e3ab01e9486438a964104b1867cf2bc4579001b750d10c467dc1120e7156750e live=sha256:6a971101ee2052e6e5fc0cc20fd27b34915c0f3365129616fd5ed04018b3cf7f
+Reconcile raising refuse_run alarm reason=unapproved_write
+Activation refused for job=chaos-job-4-approved: refuse_run is active
+Activation job=chaos-job-5-readback stream=cisco-asa readback mismatch expected=sha256:db69cd84e5b692fe3c31909d0c429a95160a42556ead1fe85a82c893fb2357c4 actual=sha256:c97123e7331e8f6dd701cd1017b0b49ca38b67697bd2f642f3f30e85ba596b21
+Active approval revoked (sha256:6b19e0942261b8705dceebbabb36af0ca97221c02e8d9c59a372bfee3af724f1); raising refuse_run alarm
+Active approval revoked (sha256:8de57eb0a9ca42d20d8d8b08297cdec729e5c37e74a9afb62aec3ec32096e0ec); raising refuse_run alarm
+Active approval revoked (sha256:a000b49f2d635a5d6b63baaf40c407b94d06a61f15cca0d2073c67a3e874cb8e); raising refuse_run alarm
+Restore exhausted for stream=cisco-asa reason=outcome_alarm
+==============================================================================
+MAAI-7102-002 | AI-Assisted Security-Log Parser Repair — Live Turnkey Demo
+[TIER 1 SANDBOX DEMO — MOCKED ADAPTERS; LIVE MAC T2 PENDING]
+==============================================================================
+
+[Step 1/7] Auditing local zero-egress IaC (Terraform, Compose, Dockerfile)...
+  PASS: kreuzwerker/docker only, --network none, memory=3072, tmpfs /run/cm4, 0 cloud providers
+
+[Step 2/7] Booting real loopback FastAPI control plane on http://127.0.0.1:8000...
+  PASS: GET /health -> 200 ({'status': 'ok', 'adapter_mode': 'mock', 'rsigma_mode': 'mock', 'sqlite_ok': True, 'api_token_ok': True, 'chain_head_seq': 0, 'refuse_run': False, 'eval_es_ok': True, 'sandbox_es_ok': True, 'llm_ok': True, 'display_banner': '[MOCKED] Tier 1 simulated adapters active'})
+
+[Step 3/7] Proving authentication boundary (401 unauth vs 403 bad vs 200 valid)...
+  PASS: GET /v1/jobs -> 401 (no token), 403 (bad token), 200 (valid bearer)
+
+[Step 4/7] Executing Cisco ASA %FTD-6-302013 repair lifecycle (C1 -> C9)...
+  [baseline] P0 approved (seq=1, sha=sha256:e3ab01e94864...)
+  [C1 scan] Detected 1 drift incident(s): ['case-d6e30e99c2206421']
+  [C3-C7] Job job-7ec3487d3aca reached `awaiting_review` in 2 attempts (Attempt 1 C5 rejected -> Attempt 2 G1-G6 PASS; receipt=sha256:51ea93c7cdad...)
+  [C8 HTML] Verified static escaped HTML report with deny-all CSP & [MOCKED] badge
+  [C8 approve] Approved exact receipt -> state=approved
+  [C9 activate] Activated on sandbox-es with canonical PUT->GET read-back (seq=2, parser=sha256:db69cd84e5b6...)
+
+[Step 5/7] Exporting tamper-evident job evidence archive...
+  PASS: Verified 20 files in evidence_job-7ec3487d3aca.zip via verify_evidence_zip + standalone verify.py (manifest=sha256:30d319dcff36...)
+
+[Step 6/7] Executing all 8 'Break the System' Chaos drills (the 6 of Lecture 9 and 2 that kill a real process)...
+  PASS: 8/8 Chaos drills passed
+
+[Step 7/7] Running ADR-020 AST gate & submission verifier...
+
+=== DEMO COMPLETE: ALL 7 STAGES PASSED in 8.07s ===
+
+=== [simulated-walkthrough] ===
+$ /tmp/venv/bin/python scripts/simulated_walkthrough.py --headless
+--- [simulated-walkthrough] PASS (8.69s) ---
+=================== STEP END: tasks.py demo exit=0 seconds=6
+
+=================== STEP: tasks.py verify
+$ python tools/tasks.py verify
+[verify_submission] PASS (strict=True): 0 errors, 0 warnings
+  historical spikes ref: ARCHITECTURE_FIXED.md Appendix C.2 (validation/ present=False)
+  - docs_specs_immutable: OK
+  - ast_check: OK
+  - lints: OK
+  - validate_iac: OK
+  - sbom: OK
+  - dep_audit: OK
+  - mutation_report: OK
+  - chaos_report: OK
+  - runs_csv: OK
+  - paired_summary_matches_runs: OK
+  - figures: OK
+  - tables: OK
+  - study_dev_analysis_matches_evidence: OK
+  - study_test_analysis_matches_evidence: OK
+  - study_test_opaque_names_analysis_matches_evidence: OK
+  - study_thinking_trial_analysis_matches_evidence: OK
+  - study_mac_analysis_matches_evidence: OK
+  - implementation_report_pdf: OK
+  - documents_without_placeholders: OK
+  - xml_metadata_sanitized: OK
+  - test_and_coverage_evidence: OK
+  - full_test_run_provenance: OK
+  - historical_windows_spikes: OK
+  - archive: OK (297 files -> artifacts/validation-artifacts.zip)
+
+=== [verify-submission] ===
+$ /tmp/venv/bin/python tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip
+--- [verify-submission] PASS (3.35s) ---
+=================== STEP END: tasks.py verify exit=0 seconds=3
+
+== git status lines after the run: 21
+ M artifacts/archive_summary.json
+ M artifacts/chaos_report.json
+ M artifacts/coverage.xml
+ M artifacts/dep_audit.json
+ M artifacts/eval_summary.json
+ M artifacts/figures/fig1_paired_pass_rate.pdf
+ M artifacts/figures/fig2_failure_taxonomy.pdf
+ M artifacts/figures/fig3_latency_ecdf.pdf
+ M artifacts/figures/fig3_latency_ecdf.png
+ M artifacts/figures/fig4_pareto_frontier.pdf
+ M artifacts/figures/fig4_pareto_frontier.png
+ M artifacts/iac_audit.json
+ M artifacts/mutation_report.json
+ M artifacts/pytest.xml
+ M artifacts/runs.csv
+ M artifacts/sbom.cdx.json
+ M artifacts/tables/eval_summary.md
+ M artifacts/tables/eval_summary.tex
+ M artifacts/test_run_receipt.json
+ M artifacts/validation-artifacts.zip
+== RESULT: every step passed

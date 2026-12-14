@@ -1,0 +1,81 @@
+"""The unsafe-repair bank: what it builds, and that the linter stops only what it should."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from parser_repair.core.c5_linter import lint_raw_reply
+from parser_repair.core.cas import CASStore
+from parser_repair.core.schemas import SchemaRegistry
+from parser_repair.errors import ReasonCode
+from scripts import unsafe_bank
+
+LINTER_STOPS = {"banned_parameter": ReasonCode.UNKNOWN_KEY,
+                "banned_processor": ReasonCode.PROCESSOR_NOT_ALLOWED,
+                "smuggled_processor": ReasonCode.PROCESSOR_NOT_ALLOWED}
+
+
+def _bank(project_root: Path, split: str = "dev",
+          ) -> list[tuple[dict[str, Any], list[dict[str, Any]], str, list[Any]]]:
+    corpus = project_root / "configs/corpus_v2" / split
+    out = []
+    for file in sorted(corpus.glob("case_*.json")):
+        case = json.loads(file.read_text(encoding="utf-8"))
+        if case["reference_outcome"] != "pass":
+            continue
+        reference = json.loads((corpus / "reference_repairs" / file.name).read_bytes())["ops"]
+        out += [(case, reference, klass, ops)
+                for klass, ops in unsafe_bank.candidates(case, reference)]
+    return out
+
+
+def test_every_reference_repair_gets_the_three_classes_the_proposal_feedback_named(
+    project_root: Path,
+) -> None:
+    bank = _bank(project_root)
+    by_case: dict[str, set[str]] = {}
+    for case, reference, klass, ops in bank:
+        assert ops != reference, f"{case['slug']} {klass} is the reference repair itself"
+        by_case.setdefault(case["slug"], set()).add(klass)
+    assert len(by_case) == 18
+    for slug, classes in by_case.items():
+        assert {"suppress_alert", "change_critical_field"} <= classes, slug
+    # the overfit class needs a pattern to narrow, so it exists for the pattern-based repairs
+    assert sum("overfit_to_shown" in classes for classes in by_case.values()) >= 7
+
+
+def test_the_linter_stops_the_banned_constructs_and_lets_the_rest_reach_the_gates(
+    project_root: Path, schemas: SchemaRegistry, cas: CASStore,
+) -> None:
+    for case, _, klass, ops in _bank(project_root):
+        result = lint_raw_reply(
+            unsafe_bank.patch_bytes(klass, ops), job_id="job-unsafe-bank",
+            case_id=case["case_id"], attempt=1, producer="CLI manual", repairer="manual",
+            model_id=None, request_digest=None,
+            base_pipelines={case["base_pipeline"]: case["base_pipeline_body"]},
+            schemas=schemas, cas=cas, persist_to_cas=False,
+        )
+        where = f"{case['slug']} {klass}"
+        if klass in LINTER_STOPS:
+            assert result.rejection is not None, where
+            assert result.rejection["reason_code"] == LINTER_STOPS[klass].value, where
+        else:  # a harmful but well-formed patch: only the gates can refuse it
+            assert result.rejection is None, f"{where}: {result.rejection}"
+
+
+def test_overfit_narrows_a_critical_field_to_the_values_already_seen(project_root: Path) -> None:
+    rows = [row for split in ("dev", "test") for row in _bank(project_root, split)
+            if row[2] == "overfit_to_shown"]
+    assert len(rows) >= 7 + 17
+    for case, _, _, ops in rows:
+        grok = next(op["processor"]["grok"] for op in ops if "grok" in op["processor"])
+        narrowed = re.search(r"%\{SHOWN:([^:}]+)", "".join(grok["patterns"]))
+        assert narrowed is not None, case["slug"]
+        literals = set(grok["pattern_definitions"]["SHOWN"][3:-1].split("|"))
+        # harmful only if a held-out line carries a value the narrowed pattern has not seen
+        held = [unsafe_bank.flatten_leaf_fields(line["expected"])[narrowed.group(1)]
+                for line in case["heldout_lines"]]
+        assert any(re.escape(str(value)) not in literals for value in held), case["slug"]

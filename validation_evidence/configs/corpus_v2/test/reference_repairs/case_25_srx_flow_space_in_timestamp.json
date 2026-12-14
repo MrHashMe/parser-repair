@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-juniper.srx-default",
+   "pointer": "/processors/14",
+   "processor": {
+    "date": {
+     "field": "juniper.srx.timestamp",
+     "formats": [
+      "ISO8601",
+      "yyyy-MM-dd HH:mm:ss"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The time is now written 2026-11-20 08:15:16, with a space and no zone."
+}

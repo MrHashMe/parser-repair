@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "The user is now written as a numeric account id, which needs a lookup table that the allowlist does not permit."
+}

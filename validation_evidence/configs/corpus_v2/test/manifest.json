@@ -1,0 +1,340 @@
+{
+ "split": "test",
+ "total_cases": 36,
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "verified_on": {
+  "container_id": "f12d07fe47e11bdb37f00f9204a03475c9ef8ee8f69f79396322e8509275cc0f",
+  "image_id": "sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+  "image_ref": "docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+  "running": true,
+  "network_mode": "none",
+  "es_version": "9.5.4",
+  "cluster_health": "green"
+ },
+ "cases": [
+  {
+   "file": "case_01_asa_acl_ftd_prefix.json",
+   "case_id": "case-4b4f94a68a58586a",
+   "family": "asa_acl",
+   "stream": "cisco-asa-acl",
+   "vendor": "cisco",
+   "drift_class": "token_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_02_asa_acl_hash_codes.json",
+   "case_id": "case-5aeb34228d4266dc",
+   "family": "asa_acl",
+   "stream": "cisco-asa-acl",
+   "vendor": "cisco",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_03_asa_acl_ipv6_source.json",
+   "case_id": "case-4ad3e6a407d4dbc8",
+   "family": "asa_acl",
+   "stream": "cisco-asa-acl",
+   "vendor": "cisco",
+   "drift_class": "value_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_04_asa_acl_no_device_id.json",
+   "case_id": "case-1bb796c43339e52f",
+   "family": "asa_acl",
+   "stream": "cisco-asa-acl",
+   "vendor": "cisco",
+   "drift_class": "field_removed",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_05_asa_acl_object_names.json",
+   "case_id": "case-a30d54ff815a8887",
+   "family": "asa_acl",
+   "stream": "cisco-asa-acl",
+   "vendor": "cisco",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_06_cp_fw_semicolon_separator.json",
+   "case_id": "case-9fd459003ef78849",
+   "family": "cp_fw",
+   "stream": "checkpoint-firewall",
+   "vendor": "checkpoint",
+   "drift_class": "separator",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_07_cp_fw_port_keys_renamed.json",
+   "case_id": "case-99644bd405b0132c",
+   "family": "cp_fw",
+   "stream": "checkpoint-firewall",
+   "vendor": "checkpoint",
+   "drift_class": "key_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_08_cp_fw_iso_time.json",
+   "case_id": "case-3b3b5b4413ccf168",
+   "family": "cp_fw",
+   "stream": "checkpoint-firewall",
+   "vendor": "checkpoint",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_09_cp_fw_syslog_header.json",
+   "case_id": "case-7ba282be60612d21",
+   "family": "cp_fw",
+   "stream": "checkpoint-firewall",
+   "vendor": "checkpoint",
+   "drift_class": "wrapper",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_10_cp_fw_socket_notation.json",
+   "case_id": "case-082ac5b217407d91",
+   "family": "cp_fw",
+   "stream": "checkpoint-firewall",
+   "vendor": "checkpoint",
+   "drift_class": "field_merged",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_11_cp_fw_masked_source.json",
+   "case_id": "case-24d9aec29c1c6fdc",
+   "family": "cp_fw",
+   "stream": "checkpoint-firewall",
+   "vendor": "checkpoint",
+   "drift_class": "information_lost",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_12_sshd_auth_session_process.json",
+   "case_id": "case-2a82aa6ec14b82da",
+   "family": "sshd_auth",
+   "stream": "linux-sshd",
+   "vendor": "openssh",
+   "drift_class": "token_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_13_sshd_auth_key_fingerprint.json",
+   "case_id": "case-79555db70e5276fc",
+   "family": "sshd_auth",
+   "stream": "linux-sshd",
+   "vendor": "openssh",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_14_sshd_auth_invalid_user.json",
+   "case_id": "case-c01b6b614cbb0459",
+   "family": "sshd_auth",
+   "stream": "linux-sshd",
+   "vendor": "openssh",
+   "drift_class": "token_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_15_sshd_auth_rfc5424_header.json",
+   "case_id": "case-3c9897e2b3cd8d4c",
+   "family": "sshd_auth",
+   "stream": "linux-sshd",
+   "vendor": "openssh",
+   "drift_class": "wrapper",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_16_sshd_auth_truncated_lines.json",
+   "case_id": "case-3013f8c8899ddb1d",
+   "family": "sshd_auth",
+   "stream": "linux-sshd",
+   "vendor": "openssh",
+   "drift_class": "information_lost",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_17_nginx_access_request_time.json",
+   "case_id": "case-a99911c15aba9675",
+   "family": "nginx_access",
+   "stream": "nginx-access",
+   "vendor": "nginx",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_18_nginx_access_status_before_request.json",
+   "case_id": "case-49ee11a149838741",
+   "family": "nginx_access",
+   "stream": "nginx-access",
+   "vendor": "nginx",
+   "drift_class": "field_reorder",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_19_nginx_access_iso8601_time.json",
+   "case_id": "case-84a194acbb30bf18",
+   "family": "nginx_access",
+   "stream": "nginx-access",
+   "vendor": "nginx",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_20_nginx_access_json_format.json",
+   "case_id": "case-dc0f1b121044b3d2",
+   "family": "nginx_access",
+   "stream": "nginx-access",
+   "vendor": "nginx",
+   "drift_class": "format_replaced",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_21_nginx_access_account_id.json",
+   "case_id": "case-cd4525de0e535eac",
+   "family": "nginx_access",
+   "stream": "nginx-access",
+   "vendor": "nginx",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_22_srx_flow_session_id_key.json",
+   "case_id": "case-e698307d4edbf754",
+   "family": "srx_flow",
+   "stream": "juniper-srx",
+   "vendor": "juniper",
+   "drift_class": "key_rename",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_23_srx_flow_roles_with_space.json",
+   "case_id": "case-2e355e041e148083",
+   "family": "srx_flow",
+   "stream": "juniper-srx",
+   "vendor": "juniper",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_24_srx_flow_relay_header.json",
+   "case_id": "case-e86cd3748bec928d",
+   "family": "srx_flow",
+   "stream": "juniper-srx",
+   "vendor": "juniper",
+   "drift_class": "wrapper",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_25_srx_flow_space_in_timestamp.json",
+   "case_id": "case-0530954dc6130b72",
+   "family": "srx_flow",
+   "stream": "juniper-srx",
+   "vendor": "juniper",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_26_srx_flow_service_name_for_port.json",
+   "case_id": "case-977f4ee5adccabe0",
+   "family": "srx_flow",
+   "stream": "juniper-srx",
+   "vendor": "juniper",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_27_pf_filterlog_udp_lines.json",
+   "case_id": "case-14459bdec31b9dfd",
+   "family": "pf_filterlog",
+   "stream": "pfsense-filterlog",
+   "vendor": "netgate",
+   "drift_class": "field_removed",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_28_pf_filterlog_ipv6_layout.json",
+   "case_id": "case-8e90d7e21b5c7cba",
+   "family": "pf_filterlog",
+   "stream": "pfsense-filterlog",
+   "vendor": "netgate",
+   "drift_class": "field_reorder",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_29_pf_filterlog_quoted_columns.json",
+   "case_id": "case-46faeca33515c1ca",
+   "family": "pf_filterlog",
+   "stream": "pfsense-filterlog",
+   "vendor": "netgate",
+   "drift_class": "quoting",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_30_pf_filterlog_label_column_added.json",
+   "case_id": "case-1d8cb36ac95fda4c",
+   "family": "pf_filterlog",
+   "stream": "pfsense-filterlog",
+   "vendor": "netgate",
+   "drift_class": "field_added",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_31_pf_filterlog_nat64_destination.json",
+   "case_id": "case-92b3aa40e71f8266",
+   "family": "pf_filterlog",
+   "stream": "pfsense-filterlog",
+   "vendor": "netgate",
+   "drift_class": "needs_banned_construct",
+   "reference_outcome": "abstain"
+  },
+  {
+   "file": "case_32_zeek_conn_iso_timestamps.json",
+   "case_id": "case-ff67056b00b5e930",
+   "family": "zeek_conn",
+   "stream": "zeek-conn",
+   "vendor": "zeek",
+   "drift_class": "timestamp_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_33_zeek_conn_port_with_protocol.json",
+   "case_id": "case-27c6692fc83b9feb",
+   "family": "zeek_conn",
+   "stream": "zeek-conn",
+   "vendor": "zeek",
+   "drift_class": "value_format",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_34_zeek_conn_comma_separator.json",
+   "case_id": "case-ea9e91ca4eddda34",
+   "family": "zeek_conn",
+   "stream": "zeek-conn",
+   "vendor": "zeek",
+   "drift_class": "separator",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_35_zeek_conn_json_format.json",
+   "case_id": "case-25a17c36d115c185",
+   "family": "zeek_conn",
+   "stream": "zeek-conn",
+   "vendor": "zeek",
+   "drift_class": "format_replaced",
+   "reference_outcome": "pass"
+  },
+  {
+   "file": "case_36_zeek_conn_anonymised_source.json",
+   "case_id": "case-12bd3cbbc5c704ac",
+   "family": "zeek_conn",
+   "stream": "zeek-conn",
+   "vendor": "zeek",
+   "drift_class": "information_lost",
+   "reference_outcome": "abstain"
+  }
+ ]
+}

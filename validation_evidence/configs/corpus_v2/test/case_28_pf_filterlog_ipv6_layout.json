@@ -1,0 +1,1729 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-8e90d7e21b5c7cba",
+ "slug": "pf_filterlog_ipv6_layout",
+ "family": "pf_filterlog",
+ "drift_kind": "The logged traffic is now IPv6, whose lines carry class, flow label and hop limit where IPv4 lines carry six other columns, with the protocol name before its number.",
+ "drift_class": "field_reorder",
+ "vendor": "netgate",
+ "reference_outcome": "pass",
+ "stream": "pfsense-filterlog",
+ "base_pipeline": "logs-pfsense.log-default",
+ "base_pipeline_body": {
+  "description": "pfSense packet-filter parser",
+  "processors": [
+   {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^<%{NONNEGINT}>1 %{TIMESTAMP_ISO8601:pf.timestamp} %{HOSTNAME:observer.hostname} filterlog %{POSINT:process.pid} - - %{GREEDYDATA:pf.csv}$"
+     ]
+    }
+   },
+   {
+    "dissect": {
+     "field": "pf.csv",
+     "pattern": "%{pf.rule},%{pf.subrule},%{pf.anchor},%{pf.tracker},%{observer.ingress.interface.name},%{pf.reason},%{event.action},%{network.direction},%{pf.ip_version},%{pf.tos},%{pf.ecn},%{pf.ttl},%{pf.id},%{pf.offset},%{pf.flags},%{pf.proto_id},%{network.transport},%{pf.length},%{source.ip},%{destination.ip},%{source.port},%{destination.port},%{pf.data_length},%{pf.tcp_flags},%{pf.seq},%{pf.ack},%{pf.window},%{pf.urg},%{pf.options}"
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "destination.port",
+     "type": "integer"
+    }
+   },
+   {
+    "date": {
+     "field": "pf.timestamp",
+     "formats": [
+      "ISO8601"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "pfsense"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:161314b05644875d84d45ae6b2583d2f08c8f411c23f32e4c85024671c70a693",
+ "incident_sha256": "sha256:2b2501b4412687790a340da1c51f6e170348cc49688757a913e95663c11ac473",
+ "created_at": "2026-12-08T00:00:00Z",
+ "index_name": "logs-pfsense.log-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "observer": {
+    "dynamic": "strict",
+    "properties": {
+     "ingress": {
+      "dynamic": "strict",
+      "properties": {
+       "interface": {
+        "dynamic": "strict",
+        "properties": {
+         "name": {
+          "type": "keyword"
+         }
+        }
+       }
+      }
+     },
+     "hostname": {
+      "type": "keyword"
+     }
+    }
+   },
+   "process": {
+    "dynamic": "strict",
+    "properties": {
+     "pid": {
+      "type": "keyword"
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "pf": {
+    "dynamic": "strict",
+    "properties": {
+     "reason": {
+      "type": "keyword"
+     },
+     "offset": {
+      "type": "keyword"
+     },
+     "csv": {
+      "type": "keyword"
+     },
+     "data_length": {
+      "type": "keyword"
+     },
+     "flags": {
+      "type": "keyword"
+     },
+     "ack": {
+      "type": "keyword"
+     },
+     "length": {
+      "type": "keyword"
+     },
+     "rule": {
+      "type": "keyword"
+     },
+     "urg": {
+      "type": "keyword"
+     },
+     "ttl": {
+      "type": "keyword"
+     },
+     "ecn": {
+      "type": "keyword"
+     },
+     "subrule": {
+      "type": "keyword"
+     },
+     "ip_version": {
+      "type": "keyword"
+     },
+     "tcp_flags": {
+      "type": "keyword"
+     },
+     "anchor": {
+      "type": "keyword"
+     },
+     "options": {
+      "type": "keyword"
+     },
+     "proto_id": {
+      "type": "keyword"
+     },
+     "tracker": {
+      "type": "keyword"
+     },
+     "tos": {
+      "type": "keyword"
+     },
+     "id": {
+      "type": "keyword"
+     },
+     "window": {
+      "type": "keyword"
+     },
+     "seq": {
+      "type": "keyword"
+     },
+     "timestamp": {
+      "type": "keyword"
+     },
+     "flow_label": {
+      "type": "keyword"
+     },
+     "hop_limit": {
+      "type": "keyword"
+     },
+     "class": {
+      "type": "keyword"
+     }
+    }
+   },
+   "destination": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "network": {
+    "dynamic": "strict",
+    "properties": {
+     "transport": {
+      "type": "keyword"
+     },
+     "direction": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:a49d7ec61460cf6fad2dd0ac62f3a6e3d67c19b444386afb5e76b4758895ce50",
+ "oracle": {
+  "critical_fields": [
+   "source.ip",
+   "source.port",
+   "destination.ip",
+   "destination.port",
+   "event.action",
+   "network.transport"
+  ],
+  "expected_by_event_id": {
+   "290434daec36cc0507f50f0d51d8c739c7fcf88439c99457089eec38e2c10ba3": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2200"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "5,0,none,1000000103,igb0,match,pass,in,4,0x0,0,64,20000,0,DF,6,tcp,60,10.20.1.11,198.51.100.20,50001,443,0,S,3000400100,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "5",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000103",
+     "tos": "0x0",
+     "id": "20000",
+     "window": "64240",
+     "seq": "3000400100",
+     "timestamp": "2026-11-19T08:10:01+00:00"
+    },
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "<134>1 2026-11-19T08:10:01+00:00 pfsense-01 filterlog 2200 - - 5,0,none,1000000103,igb0,match,pass,in,4,0x0,0,64,20000,0,DF,6,tcp,60,10.20.1.11,198.51.100.20,50001,443,0,S,3000400100,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "ce096fed3b2444e3a992e9051fae5d73c9e14605c6bff530d3a5e1cae1e84485": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2207"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "6,0,none,1000000104,igb0,match,block,in,4,0x0,0,64,20007,0,DF,6,tcp,60,10.21.2.12,198.51.100.23,50138,3389,0,S,3000400101,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "6",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000104",
+     "tos": "0x0",
+     "id": "20007",
+     "window": "64240",
+     "seq": "3000400101",
+     "timestamp": "2026-11-19T09:11:04+00:00"
+    },
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "<134>1 2026-11-19T09:11:04+00:00 pfsense-02 filterlog 2207 - - 6,0,none,1000000104,igb0,match,block,in,4,0x0,0,64,20007,0,DF,6,tcp,60,10.21.2.12,198.51.100.23,50138,3389,0,S,3000400101,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "10a68261ce5cd29dcbd4a2ad2201cad8da2cc11be07360ad3421e2609d44dbe9": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2214"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "7,0,none,1000000105,igb0,match,pass,in,4,0x0,0,64,20014,0,DF,6,tcp,60,10.22.3.13,198.51.100.26,50275,445,0,S,3000400102,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "7",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000105",
+     "tos": "0x0",
+     "id": "20014",
+     "window": "64240",
+     "seq": "3000400102",
+     "timestamp": "2026-11-19T10:12:07+00:00"
+    },
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "<134>1 2026-11-19T10:12:07+00:00 pfsense-03 filterlog 2214 - - 7,0,none,1000000105,igb0,match,pass,in,4,0x0,0,64,20014,0,DF,6,tcp,60,10.22.3.13,198.51.100.26,50275,445,0,S,3000400102,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "d60ebb5ab5d0a858dd144797985cd8db202ea2036c888738b8dc315ecf11b5d5": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2221"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "8,0,none,1000000106,igb0,match,block,in,4,0x0,0,64,20021,0,DF,6,tcp,60,10.23.4.14,198.51.100.29,50412,22,0,S,3000400103,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "8",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000106",
+     "tos": "0x0",
+     "id": "20021",
+     "window": "64240",
+     "seq": "3000400103",
+     "timestamp": "2026-11-19T11:13:10+00:00"
+    },
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "<134>1 2026-11-19T11:13:10+00:00 pfsense-01 filterlog 2221 - - 8,0,none,1000000106,igb0,match,block,in,4,0x0,0,64,20021,0,DF,6,tcp,60,10.23.4.14,198.51.100.29,50412,22,0,S,3000400103,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "4f5f7e64efa6d26fa6ce6733ffa5874b6befb1f5e48aac1006de7562d9fe2822": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2228"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "9,0,none,1000000107,igb0,match,pass,in,4,0x0,0,64,20028,0,DF,6,tcp,60,10.24.5.15,198.51.100.32,50549,80,0,S,3000400104,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "9",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000107",
+     "tos": "0x0",
+     "id": "20028",
+     "window": "64240",
+     "seq": "3000400104",
+     "timestamp": "2026-11-19T12:14:13+00:00"
+    },
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "<134>1 2026-11-19T12:14:13+00:00 pfsense-02 filterlog 2228 - - 9,0,none,1000000107,igb0,match,pass,in,4,0x0,0,64,20028,0,DF,6,tcp,60,10.24.5.15,198.51.100.32,50549,80,0,S,3000400104,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "0df59d5a31e18b0f2bc609ba0ac1becb8ba5fdb75d732120aea8dd55d3e595db": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2235"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "10,0,none,1000000108,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a19:1::10,2001:db8:ffff:c633:64::23,50686,53,0,S,3000400105,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "10",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000108",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400105",
+     "timestamp": "2026-11-20T13:15:16+00:00"
+    },
+    "destination": {
+     "port": 53,
+     "ip": "2001:db8:ffff:c633:64::23"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "2001:db8:a19:1::10"
+    },
+    "message": "<134>1 2026-11-20T13:15:16+00:00 pfsense-03 filterlog 2235 - - 10,0,none,1000000108,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a19:1::10,2001:db8:ffff:c633:64::23,50686,53,0,S,3000400105,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "b7423b904e3e31129e0feed3c15715df36ca484c713e7fdd0bb22598ff424406": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2242"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "11,0,none,1000000109,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1a:2::11,2001:db8:ffff:c633:64::26,50823,8443,0,S,3000400106,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "11",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000109",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400106",
+     "timestamp": "2026-11-20T14:16:19+00:00"
+    },
+    "destination": {
+     "port": 8443,
+     "ip": "2001:db8:ffff:c633:64::26"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "2001:db8:a1a:2::11"
+    },
+    "message": "<134>1 2026-11-20T14:16:19+00:00 pfsense-01 filterlog 2242 - - 11,0,none,1000000109,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1a:2::11,2001:db8:ffff:c633:64::26,50823,8443,0,S,3000400106,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "27b062c3146acdd390688e6f16980bce79dc3316dc4ca7e6a6d6391563ba3bb3": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2249"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "12,0,none,1000000110,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1b:3::12,2001:db8:ffff:c633:64::29,50960,23,0,S,3000400107,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "12",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000110",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400107",
+     "timestamp": "2026-11-20T15:17:22+00:00"
+    },
+    "destination": {
+     "port": 23,
+     "ip": "2001:db8:ffff:c633:64::29"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "2001:db8:a1b:3::12"
+    },
+    "message": "<134>1 2026-11-20T15:17:22+00:00 pfsense-02 filterlog 2249 - - 12,0,none,1000000110,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1b:3::12,2001:db8:ffff:c633:64::29,50960,23,0,S,3000400107,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "c206334455108b842a375d4879f6a001b916e1d9cd27d6bbb0434fa3bef489e7": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2256"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "13,0,none,1000000111,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1c:4::13,2001:db8:ffff:c633:64::2c,51097,1433,0,S,3000400108,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "13",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000111",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400108",
+     "timestamp": "2026-11-20T16:18:25+00:00"
+    },
+    "destination": {
+     "port": 1433,
+     "ip": "2001:db8:ffff:c633:64::2c"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "2001:db8:a1c:4::13"
+    },
+    "message": "<134>1 2026-11-20T16:18:25+00:00 pfsense-03 filterlog 2256 - - 13,0,none,1000000111,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1c:4::13,2001:db8:ffff:c633:64::2c,51097,1433,0,S,3000400108,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "45723d1fe919dce831d707bc8a00b7e268e2240174bc4e46972b475e8b65dd3c": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2263"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "14,0,none,1000000112,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1d:5::14,2001:db8:ffff:c633:64::2f,51234,3306,0,S,3000400109,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "14",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000112",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400109",
+     "timestamp": "2026-11-20T17:19:28+00:00"
+    },
+    "destination": {
+     "port": 3306,
+     "ip": "2001:db8:ffff:c633:64::2f"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "2001:db8:a1d:5::14"
+    },
+    "message": "<134>1 2026-11-20T17:19:28+00:00 pfsense-01 filterlog 2263 - - 14,0,none,1000000112,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1d:5::14,2001:db8:ffff:c633:64::2f,51234,3306,0,S,3000400109,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "8290a5752e2f97b66790671573053da0dd1da5b8f8f287f9c549a6ecd4a069d8": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2270"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "15,0,none,1000000113,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1e:1::15,2001:db8:ffff:c633:64::32,51371,25,0,S,3000400110,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "15",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000113",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400110",
+     "timestamp": "2026-11-20T08:20:31+00:00"
+    },
+    "destination": {
+     "port": 25,
+     "ip": "2001:db8:ffff:c633:64::32"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "2001:db8:a1e:1::15"
+    },
+    "message": "<134>1 2026-11-20T08:20:31+00:00 pfsense-02 filterlog 2270 - - 15,0,none,1000000113,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1e:1::15,2001:db8:ffff:c633:64::32,51371,25,0,S,3000400110,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "5dcea26a7f324b2929346c7faf217f5178f1e070ba673ddf2013825a27cd2ae9": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2277"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "16,0,none,1000000114,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1f:2::16,2001:db8:ffff:c633:64::35,51508,5432,0,S,3000400111,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "16",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000114",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400111",
+     "timestamp": "2026-11-20T09:21:34+00:00"
+    },
+    "destination": {
+     "port": 5432,
+     "ip": "2001:db8:ffff:c633:64::35"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "2001:db8:a1f:2::16"
+    },
+    "message": "<134>1 2026-11-20T09:21:34+00:00 pfsense-03 filterlog 2277 - - 16,0,none,1000000114,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1f:2::16,2001:db8:ffff:c633:64::35,51508,5432,0,S,3000400111,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   },
+   "5741b4c89d675b8f3f17e9dd80c35a7d6fedeb21b7aafc59d9aa97968dfbd2c8": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2284"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "17,0,none,1000000115,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a20:3::17,2001:db8:ffff:c633:64::38,51645,8080,0,S,3000400112,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "17",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000115",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400112",
+     "timestamp": "2026-11-20T10:22:37+00:00"
+    },
+    "destination": {
+     "port": 8080,
+     "ip": "2001:db8:ffff:c633:64::38"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "2001:db8:a20:3::17"
+    },
+    "message": "<134>1 2026-11-20T10:22:37+00:00 pfsense-01 filterlog 2284 - - 17,0,none,1000000115,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a20:3::17,2001:db8:ffff:c633:64::38,51645,8080,0,S,3000400112,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "290434daec36cc0507f50f0d51d8c739c7fcf88439c99457089eec38e2c10ba3",
+   "device": "pfsense-01",
+   "message": "<134>1 2026-11-19T08:10:01+00:00 pfsense-01 filterlog 2200 - - 5,0,none,1000000103,igb0,match,pass,in,4,0x0,0,64,20000,0,DF,6,tcp,60,10.20.1.11,198.51.100.20,50001,443,0,S,3000400100,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2200"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "5,0,none,1000000103,igb0,match,pass,in,4,0x0,0,64,20000,0,DF,6,tcp,60,10.20.1.11,198.51.100.20,50001,443,0,S,3000400100,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "5",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000103",
+     "tos": "0x0",
+     "id": "20000",
+     "window": "64240",
+     "seq": "3000400100",
+     "timestamp": "2026-11-19T08:10:01+00:00"
+    },
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "<134>1 2026-11-19T08:10:01+00:00 pfsense-01 filterlog 2200 - - 5,0,none,1000000103,igb0,match,pass,in,4,0x0,0,64,20000,0,DF,6,tcp,60,10.20.1.11,198.51.100.20,50001,443,0,S,3000400100,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "ce096fed3b2444e3a992e9051fae5d73c9e14605c6bff530d3a5e1cae1e84485",
+   "device": "pfsense-02",
+   "message": "<134>1 2026-11-19T09:11:04+00:00 pfsense-02 filterlog 2207 - - 6,0,none,1000000104,igb0,match,block,in,4,0x0,0,64,20007,0,DF,6,tcp,60,10.21.2.12,198.51.100.23,50138,3389,0,S,3000400101,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2207"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "6,0,none,1000000104,igb0,match,block,in,4,0x0,0,64,20007,0,DF,6,tcp,60,10.21.2.12,198.51.100.23,50138,3389,0,S,3000400101,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "6",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000104",
+     "tos": "0x0",
+     "id": "20007",
+     "window": "64240",
+     "seq": "3000400101",
+     "timestamp": "2026-11-19T09:11:04+00:00"
+    },
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "<134>1 2026-11-19T09:11:04+00:00 pfsense-02 filterlog 2207 - - 6,0,none,1000000104,igb0,match,block,in,4,0x0,0,64,20007,0,DF,6,tcp,60,10.21.2.12,198.51.100.23,50138,3389,0,S,3000400101,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "10a68261ce5cd29dcbd4a2ad2201cad8da2cc11be07360ad3421e2609d44dbe9",
+   "device": "pfsense-03",
+   "message": "<134>1 2026-11-19T10:12:07+00:00 pfsense-03 filterlog 2214 - - 7,0,none,1000000105,igb0,match,pass,in,4,0x0,0,64,20014,0,DF,6,tcp,60,10.22.3.13,198.51.100.26,50275,445,0,S,3000400102,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2214"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "7,0,none,1000000105,igb0,match,pass,in,4,0x0,0,64,20014,0,DF,6,tcp,60,10.22.3.13,198.51.100.26,50275,445,0,S,3000400102,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "7",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000105",
+     "tos": "0x0",
+     "id": "20014",
+     "window": "64240",
+     "seq": "3000400102",
+     "timestamp": "2026-11-19T10:12:07+00:00"
+    },
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "<134>1 2026-11-19T10:12:07+00:00 pfsense-03 filterlog 2214 - - 7,0,none,1000000105,igb0,match,pass,in,4,0x0,0,64,20014,0,DF,6,tcp,60,10.22.3.13,198.51.100.26,50275,445,0,S,3000400102,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "d60ebb5ab5d0a858dd144797985cd8db202ea2036c888738b8dc315ecf11b5d5",
+   "device": "pfsense-01",
+   "message": "<134>1 2026-11-19T11:13:10+00:00 pfsense-01 filterlog 2221 - - 8,0,none,1000000106,igb0,match,block,in,4,0x0,0,64,20021,0,DF,6,tcp,60,10.23.4.14,198.51.100.29,50412,22,0,S,3000400103,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2221"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "8,0,none,1000000106,igb0,match,block,in,4,0x0,0,64,20021,0,DF,6,tcp,60,10.23.4.14,198.51.100.29,50412,22,0,S,3000400103,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "8",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000106",
+     "tos": "0x0",
+     "id": "20021",
+     "window": "64240",
+     "seq": "3000400103",
+     "timestamp": "2026-11-19T11:13:10+00:00"
+    },
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "<134>1 2026-11-19T11:13:10+00:00 pfsense-01 filterlog 2221 - - 8,0,none,1000000106,igb0,match,block,in,4,0x0,0,64,20021,0,DF,6,tcp,60,10.23.4.14,198.51.100.29,50412,22,0,S,3000400103,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "4f5f7e64efa6d26fa6ce6733ffa5874b6befb1f5e48aac1006de7562d9fe2822",
+   "device": "pfsense-02",
+   "message": "<134>1 2026-11-19T12:14:13+00:00 pfsense-02 filterlog 2228 - - 9,0,none,1000000107,igb0,match,pass,in,4,0x0,0,64,20028,0,DF,6,tcp,60,10.24.5.15,198.51.100.32,50549,80,0,S,3000400104,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2228"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "pf": {
+     "reason": "match",
+     "offset": "0",
+     "csv": "9,0,none,1000000107,igb0,match,pass,in,4,0x0,0,64,20028,0,DF,6,tcp,60,10.24.5.15,198.51.100.32,50549,80,0,S,3000400104,0,64240,0,mss",
+     "data_length": "0",
+     "flags": "DF",
+     "ack": "0",
+     "length": "60",
+     "rule": "9",
+     "urg": "0",
+     "ttl": "64",
+     "ecn": "0",
+     "subrule": "0",
+     "ip_version": "4",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "options": "mss",
+     "proto_id": "6",
+     "tracker": "1000000107",
+     "tos": "0x0",
+     "id": "20028",
+     "window": "64240",
+     "seq": "3000400104",
+     "timestamp": "2026-11-19T12:14:13+00:00"
+    },
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "<134>1 2026-11-19T12:14:13+00:00 pfsense-02 filterlog 2228 - - 9,0,none,1000000107,igb0,match,pass,in,4,0x0,0,64,20028,0,DF,6,tcp,60,10.24.5.15,198.51.100.32,50549,80,0,S,3000400104,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "0df59d5a31e18b0f2bc609ba0ac1becb8ba5fdb75d732120aea8dd55d3e595db",
+   "device": "pfsense-03",
+   "message": "<134>1 2026-11-20T13:15:16+00:00 pfsense-03 filterlog 2235 - - 10,0,none,1000000108,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a19:1::10,2001:db8:ffff:c633:64::23,50686,53,0,S,3000400105,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2235"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "10,0,none,1000000108,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a19:1::10,2001:db8:ffff:c633:64::23,50686,53,0,S,3000400105,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "10",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000108",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400105",
+     "timestamp": "2026-11-20T13:15:16+00:00"
+    },
+    "destination": {
+     "port": 53,
+     "ip": "2001:db8:ffff:c633:64::23"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "2001:db8:a19:1::10"
+    },
+    "message": "<134>1 2026-11-20T13:15:16+00:00 pfsense-03 filterlog 2235 - - 10,0,none,1000000108,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a19:1::10,2001:db8:ffff:c633:64::23,50686,53,0,S,3000400105,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "b7423b904e3e31129e0feed3c15715df36ca484c713e7fdd0bb22598ff424406",
+   "device": "pfsense-01",
+   "message": "<134>1 2026-11-20T14:16:19+00:00 pfsense-01 filterlog 2242 - - 11,0,none,1000000109,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1a:2::11,2001:db8:ffff:c633:64::26,50823,8443,0,S,3000400106,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2242"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "11,0,none,1000000109,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1a:2::11,2001:db8:ffff:c633:64::26,50823,8443,0,S,3000400106,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "11",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000109",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400106",
+     "timestamp": "2026-11-20T14:16:19+00:00"
+    },
+    "destination": {
+     "port": 8443,
+     "ip": "2001:db8:ffff:c633:64::26"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "2001:db8:a1a:2::11"
+    },
+    "message": "<134>1 2026-11-20T14:16:19+00:00 pfsense-01 filterlog 2242 - - 11,0,none,1000000109,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1a:2::11,2001:db8:ffff:c633:64::26,50823,8443,0,S,3000400106,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "27b062c3146acdd390688e6f16980bce79dc3316dc4ca7e6a6d6391563ba3bb3",
+   "device": "pfsense-02",
+   "message": "<134>1 2026-11-20T15:17:22+00:00 pfsense-02 filterlog 2249 - - 12,0,none,1000000110,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1b:3::12,2001:db8:ffff:c633:64::29,50960,23,0,S,3000400107,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2249"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "12,0,none,1000000110,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1b:3::12,2001:db8:ffff:c633:64::29,50960,23,0,S,3000400107,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "12",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000110",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400107",
+     "timestamp": "2026-11-20T15:17:22+00:00"
+    },
+    "destination": {
+     "port": 23,
+     "ip": "2001:db8:ffff:c633:64::29"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "2001:db8:a1b:3::12"
+    },
+    "message": "<134>1 2026-11-20T15:17:22+00:00 pfsense-02 filterlog 2249 - - 12,0,none,1000000110,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1b:3::12,2001:db8:ffff:c633:64::29,50960,23,0,S,3000400107,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "c206334455108b842a375d4879f6a001b916e1d9cd27d6bbb0434fa3bef489e7",
+   "device": "pfsense-03",
+   "message": "<134>1 2026-11-20T16:18:25+00:00 pfsense-03 filterlog 2256 - - 13,0,none,1000000111,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1c:4::13,2001:db8:ffff:c633:64::2c,51097,1433,0,S,3000400108,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2256"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "13,0,none,1000000111,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1c:4::13,2001:db8:ffff:c633:64::2c,51097,1433,0,S,3000400108,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "13",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000111",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400108",
+     "timestamp": "2026-11-20T16:18:25+00:00"
+    },
+    "destination": {
+     "port": 1433,
+     "ip": "2001:db8:ffff:c633:64::2c"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "2001:db8:a1c:4::13"
+    },
+    "message": "<134>1 2026-11-20T16:18:25+00:00 pfsense-03 filterlog 2256 - - 13,0,none,1000000111,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1c:4::13,2001:db8:ffff:c633:64::2c,51097,1433,0,S,3000400108,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "45723d1fe919dce831d707bc8a00b7e268e2240174bc4e46972b475e8b65dd3c",
+   "device": "pfsense-01",
+   "message": "<134>1 2026-11-20T17:19:28+00:00 pfsense-01 filterlog 2263 - - 14,0,none,1000000112,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1d:5::14,2001:db8:ffff:c633:64::2f,51234,3306,0,S,3000400109,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2263"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "14,0,none,1000000112,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1d:5::14,2001:db8:ffff:c633:64::2f,51234,3306,0,S,3000400109,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "14",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000112",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400109",
+     "timestamp": "2026-11-20T17:19:28+00:00"
+    },
+    "destination": {
+     "port": 3306,
+     "ip": "2001:db8:ffff:c633:64::2f"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "2001:db8:a1d:5::14"
+    },
+    "message": "<134>1 2026-11-20T17:19:28+00:00 pfsense-01 filterlog 2263 - - 14,0,none,1000000112,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1d:5::14,2001:db8:ffff:c633:64::2f,51234,3306,0,S,3000400109,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "8290a5752e2f97b66790671573053da0dd1da5b8f8f287f9c549a6ecd4a069d8",
+   "device": "pfsense-02",
+   "message": "<134>1 2026-11-20T08:20:31+00:00 pfsense-02 filterlog 2270 - - 15,0,none,1000000113,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1e:1::15,2001:db8:ffff:c633:64::32,51371,25,0,S,3000400110,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-02"
+    },
+    "process": {
+     "pid": "2270"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "15,0,none,1000000113,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1e:1::15,2001:db8:ffff:c633:64::32,51371,25,0,S,3000400110,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "15",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000113",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400110",
+     "timestamp": "2026-11-20T08:20:31+00:00"
+    },
+    "destination": {
+     "port": 25,
+     "ip": "2001:db8:ffff:c633:64::32"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "2001:db8:a1e:1::15"
+    },
+    "message": "<134>1 2026-11-20T08:20:31+00:00 pfsense-02 filterlog 2270 - - 15,0,none,1000000113,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1e:1::15,2001:db8:ffff:c633:64::32,51371,25,0,S,3000400110,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "5dcea26a7f324b2929346c7faf217f5178f1e070ba673ddf2013825a27cd2ae9",
+   "device": "pfsense-03",
+   "message": "<134>1 2026-11-20T09:21:34+00:00 pfsense-03 filterlog 2277 - - 16,0,none,1000000114,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1f:2::16,2001:db8:ffff:c633:64::35,51508,5432,0,S,3000400111,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-03"
+    },
+    "process": {
+     "pid": "2277"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "16,0,none,1000000114,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1f:2::16,2001:db8:ffff:c633:64::35,51508,5432,0,S,3000400111,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "16",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000114",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400111",
+     "timestamp": "2026-11-20T09:21:34+00:00"
+    },
+    "destination": {
+     "port": 5432,
+     "ip": "2001:db8:ffff:c633:64::35"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "2001:db8:a1f:2::16"
+    },
+    "message": "<134>1 2026-11-20T09:21:34+00:00 pfsense-03 filterlog 2277 - - 16,0,none,1000000114,igb0,match,pass,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a1f:2::16,2001:db8:ffff:c633:64::35,51508,5432,0,S,3000400111,0,64240,0,mss",
+    "event": {
+     "action": "pass",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  },
+  {
+   "event_id": "5741b4c89d675b8f3f17e9dd80c35a7d6fedeb21b7aafc59d9aa97968dfbd2c8",
+   "device": "pfsense-01",
+   "message": "<134>1 2026-11-20T10:22:37+00:00 pfsense-01 filterlog 2284 - - 17,0,none,1000000115,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a20:3::17,2001:db8:ffff:c633:64::38,51645,8080,0,S,3000400112,0,64240,0,mss",
+   "expected": {
+    "observer": {
+     "ingress": {
+      "interface": {
+       "name": "igb0"
+      }
+     },
+     "hostname": "pfsense-01"
+    },
+    "process": {
+     "pid": "2284"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "pf": {
+     "reason": "match",
+     "flow_label": "0x00000",
+     "csv": "17,0,none,1000000115,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a20:3::17,2001:db8:ffff:c633:64::38,51645,8080,0,S,3000400112,0,64240,0,mss",
+     "data_length": "0",
+     "length": "60",
+     "ack": "0",
+     "rule": "17",
+     "urg": "0",
+     "hop_limit": "64",
+     "subrule": "0",
+     "ip_version": "6",
+     "tcp_flags": "S",
+     "anchor": "none",
+     "tracker": "1000000115",
+     "proto_id": "6",
+     "options": "mss",
+     "window": "64240",
+     "class": "0x00",
+     "seq": "3000400112",
+     "timestamp": "2026-11-20T10:22:37+00:00"
+    },
+    "destination": {
+     "port": 8080,
+     "ip": "2001:db8:ffff:c633:64::38"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "2001:db8:a20:3::17"
+    },
+    "message": "<134>1 2026-11-20T10:22:37+00:00 pfsense-01 filterlog 2284 - - 17,0,none,1000000115,igb0,match,block,in,6,0x00,0x00000,64,tcp,6,60,2001:db8:a20:3::17,2001:db8:ffff:c633:64::38,51645,8080,0,S,3000400112,0,64240,0,mss",
+    "event": {
+     "action": "block",
+     "module": "pfsense"
+    },
+    "network": {
+     "transport": "tcp",
+     "direction": "in"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-004-telnet-connection",
+  "ecs-005-denied-traffic",
+  "ecs-010-database-port-connection"
+ ]
+}

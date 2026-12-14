@@ -1,0 +1,26 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-panw.panos-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{V1:panw.version},%{COL:panw.received},%{COL:panw.serial},%{COL:panw.type},%{COL:panw.subtype},%{IP:source.ip},%{IP:destination.ip},%{USERNAME:user.name},%{INT:source.port},%{INT:destination.port},%{WORD:network.transport},%{WORD:event.action},%{INT:network.bytes}$",
+      "^%{V2:panw.version},%{COL:panw.received},%{COL:panw.serial},%{COL:panw.type},%{COL:panw.subtype},%{USERNAME:user.name},%{IP:source.ip},%{IP:destination.ip},%{INT:source.port},%{INT:destination.port},%{WORD:network.transport},%{WORD:event.action},%{INT:network.bytes}$"
+     ],
+     "pattern_definitions": {
+      "COL": "[^,]*",
+      "V1": "1",
+      "V2": "2"
+     }
+    }
+   }
+  }
+ ],
+ "explanation": "Format version 2 moves the user column in front of the two address columns."
+}

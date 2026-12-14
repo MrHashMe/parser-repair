@@ -1,0 +1,418 @@
+{
+  "case": "asa_acl_ftd_prefix",
+  "seed": "load-replay-dec12",
+  "os": "Windows",
+  "python": "3.11.7",
+  "old": 744,
+  "new": 180,
+  "sha256": "326b4507fa472b9f670bcba2201047ccbec9bf4cb6d4fefc6155d902202a26b8",
+  "mapping_sha256": "5a75c71553d5c3d8e7c45e16ed9475f675d1f262fd29f58ee87aacc10c8373c5",
+  "seconds": 13.5882,
+  "batches": [
+    {
+      "type": "verbose",
+      "lines": 100,
+      "ms": 140.827
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 140.337
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 134.726
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 138.031
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 137.896
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 137.641
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 128.78
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 129.378
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 135.459
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 138.176
+    },
+    {
+      "type": "pipeline",
+      "lines": 24,
+      "ms": 139.267
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 204.977
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 206.524
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 210.314
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 211.303
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 218.558
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 203.946
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 203.651
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 200.265
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 201.344
+    },
+    {
+      "type": "mapping",
+      "lines": 24,
+      "ms": 150.476
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 141.727
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 133.111
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 133.666
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.59
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 133.361
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.487
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 133.146
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 131.933
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.397
+    },
+    {
+      "type": "pipeline",
+      "lines": 24,
+      "ms": 131.453
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 196.227
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 240.14
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 216.708
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 200.43
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 200.458
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 196.49
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 200.77
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 197.459
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 198.373
+    },
+    {
+      "type": "mapping",
+      "lines": 24,
+      "ms": 153.877
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.026
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 130.563
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 144.0
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.643
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 140.524
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 137.926
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 138.395
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 134.324
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.499
+    },
+    {
+      "type": "pipeline",
+      "lines": 24,
+      "ms": 135.11
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 205.145
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 202.611
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 199.459
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 218.627
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 205.694
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 200.08
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 195.431
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 198.15
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 196.831
+    },
+    {
+      "type": "mapping",
+      "lines": 24,
+      "ms": 152.976
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 137.162
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 135.978
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 132.315
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 137.48
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 133.167
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 136.597
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 134.971
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 138.2
+    },
+    {
+      "type": "pipeline",
+      "lines": 100,
+      "ms": 133.537
+    },
+    {
+      "type": "pipeline",
+      "lines": 24,
+      "ms": 135.376
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 230.209
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 193.135
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 191.009
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 276.263
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 198.882
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 201.234
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 208.599
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 199.065
+    },
+    {
+      "type": "mapping",
+      "lines": 100,
+      "ms": 199.741
+    },
+    {
+      "type": "mapping",
+      "lines": 24,
+      "ms": 152.125
+    }
+  ]
+}

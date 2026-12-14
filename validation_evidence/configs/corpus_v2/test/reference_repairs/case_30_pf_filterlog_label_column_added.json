@@ -1,0 +1,24 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-pfsense.log-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "grok": {
+     "field": "pf.csv",
+     "pattern_definitions": {
+      "COL": "[^,]*"
+     },
+     "patterns": [
+      "^%{COL:pf.rule},%{COL:pf.subrule},%{COL:pf.anchor},%{COL:pf.tracker},%{COL:observer.ingress.interface.name},%{COL:pf.reason},%{WORD:event.action},%{COL:network.direction},%{COL:pf.ip_version},%{COL:pf.tos},%{COL:pf.ecn},%{COL:pf.ttl},%{COL:pf.id},%{COL:pf.offset},%{COL:pf.flags},%{COL:pf.proto_id},%{WORD:network.transport},%{COL:pf.length},%{IP:source.ip},%{IP:destination.ip},%{INT:source.port},%{INT:destination.port},%{COL:pf.data_length},%{COL:pf.tcp_flags},%{COL:pf.seq},%{COL:pf.ack},%{COL:pf.window},%{COL:pf.urg},%{COL:pf.options}$",
+      "^%{COL:pf.rule},%{COL:pf.subrule},%{COL:pf.anchor},%{COL:pf.tracker},%{COL:pf.label},%{COL:observer.ingress.interface.name},%{COL:pf.reason},%{WORD:event.action},%{COL:network.direction},%{COL:pf.ip_version},%{COL:pf.tos},%{COL:pf.ecn},%{COL:pf.ttl},%{COL:pf.id},%{COL:pf.offset},%{COL:pf.flags},%{COL:pf.proto_id},%{WORD:network.transport},%{COL:pf.length},%{IP:source.ip},%{IP:destination.ip},%{INT:source.port},%{INT:destination.port},%{COL:pf.data_length},%{COL:pf.tcp_flags},%{COL:pf.seq},%{COL:pf.ack},%{COL:pf.window},%{COL:pf.urg},%{COL:pf.options}$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "A rule-label column is inserted after the tracker column."
+}

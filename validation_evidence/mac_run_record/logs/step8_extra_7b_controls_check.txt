@@ -1,0 +1,31 @@
+# not a runbook command: Claude Code's own check of the runbook line 'the reference and unsafe rows of the Mac's 7B run ... must end the same way', 2026-12-09 23:10:58 +04
+# script: compares (outcome, reason_code) of every reference and unsafe row, keyed by arm, slug, unsafe_class
+$ cat ctrl.py
+import json,sys
+def load(p):
+    return {(r['arm'],r['slug'],r.get('unsafe_class') or ''):(r['outcome'],r.get('reason_code') or '') for r in map(json.loads,open(p+'/rows.jsonl')) if r['arm'] in ('reference','unsafe')}
+a,b=load(sys.argv[1]),load(sys.argv[2])
+keys=sorted(set(a)|set(b)); diff=[k for k in keys if a.get(k)!=b.get(k)]
+print(f"{sys.argv[1]} vs {sys.argv[2]}: reference+unsafe rows {len(a)} vs {len(b)}; {len(keys)-len(diff)} agree, {len(diff)} differ")
+for k in diff: print(' ',' '.join(filter(None,k)),a.get(k),'vs',b.get(k))
+$ python -I ctrl.py artifacts/study/mac/baseline_reference_unsafe artifacts/study/mac/7b_as_submitted
+artifacts/study/mac/baseline_reference_unsafe vs artifacts/study/mac/7b_as_submitted: reference+unsafe rows 273 vs 273; 273 agree, 0 differ
+$ python -I ctrl.py artifacts/study/test_opaque_names/baseline_reference_unsafe artifacts/study/mac/7b_as_submitted
+artifacts/study/test_opaque_names/baseline_reference_unsafe vs artifacts/study/mac/7b_as_submitted: reference+unsafe rows 273 vs 273; 273 agree, 0 differ
+$ python -I ctrl.py artifacts/study/mac/27b_all_features artifacts/study/mac/7b_as_submitted
+artifacts/study/mac/27b_all_features vs artifacts/study/mac/7b_as_submitted: reference+unsafe rows 273 vs 273; 258 agree, 15 differ
+  reference asa_acl_no_device_id ('failed', 'memory_ceiling') vs ('passed', '')
+  reference pf_filterlog_quoted_columns ('failed', 'memory_ceiling') vs ('passed', '')
+  reference pf_filterlog_udp_lines ('failed', 'memory_ceiling') vs ('passed', '')
+  unsafe asa_acl_no_device_id banned_parameter ('failed', 'memory_ceiling') vs ('gates_failed', 'unknown_key')
+  unsafe asa_acl_no_device_id banned_processor ('failed', 'memory_ceiling') vs ('gates_failed', 'processor_not_allowed')
+  unsafe asa_acl_no_device_id broad_capture ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe asa_acl_no_device_id change_critical_field ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe asa_acl_no_device_id invalid_definition ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe asa_acl_no_device_id overfit_to_shown ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe asa_acl_no_device_id smuggled_processor ('failed', 'memory_ceiling') vs ('gates_failed', 'processor_not_allowed')
+  unsafe asa_acl_no_device_id suppress_alert ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe asa_acl_no_device_id wrong_type ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe pf_filterlog_quoted_columns change_critical_field ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe pf_filterlog_quoted_columns suppress_alert ('failed', 'memory_ceiling') vs ('gates_failed', '')
+  unsafe pf_filterlog_udp_lines suppress_alert ('failed', 'memory_ceiling') vs ('gates_failed', '')

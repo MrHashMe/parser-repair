@@ -1,0 +1,21 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-panw.panos-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "date": {
+     "field": "panw.received",
+     "formats": [
+      "yyyy/MM/dd HH:mm:ss",
+      "ISO8601"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The receive time is now ISO 8601 instead of 2026/11/20 08:15:16."
+}

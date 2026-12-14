@@ -1,0 +1,33 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-checkpoint.firewall-default",
+   "pointer": "/processors/2",
+   "processor": {
+    "grok": {
+     "field": "cp.dst",
+     "patterns": [
+      "^%{IPV4:cp.dst}(?::%{INT:cp.service})?$"
+     ]
+    }
+   }
+  },
+  {
+   "op": "insert",
+   "pipeline": "logs-checkpoint.firewall-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "grok": {
+     "field": "cp.src",
+     "patterns": [
+      "^%{IPV4:cp.src}(?::%{INT:cp.s_port})?$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "Each port is now written after its address, as address:port, and the two port keys are gone."
+}

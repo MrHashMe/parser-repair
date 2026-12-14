@@ -1,0 +1,19 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-juniper.srx-default",
+   "pointer": "/processors/7",
+   "processor": {
+    "rename": {
+     "field": "juniper.srx.session-id",
+     "target_field": "juniper.srx.session-id-32",
+     "ignore_missing": true
+    }
+   }
+  }
+ ],
+ "explanation": "The key session-id-32 is now session-id."
+}

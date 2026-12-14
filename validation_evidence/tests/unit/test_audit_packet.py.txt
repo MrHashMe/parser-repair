@@ -1,0 +1,219 @@
+"""The audit packet: one sheet per case, and a decision only where a reviewer wrote one."""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from scripts import audit_packet
+from scripts.analyze_study import Study
+
+
+def _rows(path: Path) -> list[dict[str, str]]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _write(path: Path, rows: list[dict[str, str]]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def test_packet_has_a_sheet_per_case_and_no_decision_of_its_own(
+    project_root: Path, tmp_path: Path
+) -> None:
+    corpus = project_root / "configs/corpus_v2/dev"
+    assert audit_packet.build(corpus, tmp_path) == 22
+
+    packet = (tmp_path / "AUDIT_PACKET.md").read_text(encoding="utf-8")
+    assert packet.count("\n## ") == 22 + 2  # the sheets, the instructions, the signature
+    assert "no allowed repair exists" in packet  # the four cases without a repair say so
+    assert packet.count("**Deployed parser of this family**") == 4  # once per family
+    assert packet.count("**Every other field expected on line N1.**") == 22
+    assert packet.count("| Do your own values agree with the expected values? | | |") == 22
+    assert not (tmp_path / "PATCH_DECISIONS.md").exists()  # made only from a scored run
+    assert audit_packet.status(tmp_path / "decisions.csv") == (
+        "Reference answers reviewed by a person: 0 of 22. Values written blind before the "
+        "reference was opened: 0 of 22. Disputed: none recorded.")
+
+
+def test_blind_sheets_show_the_lines_and_no_answer(project_root: Path, tmp_path: Path) -> None:
+    corpus = project_root / "configs/corpus_v2/dev"
+    audit_packet.build(corpus, tmp_path)
+    blind = (tmp_path / "BLIND_SHEETS.md").read_text(encoding="utf-8")
+
+    assert blind.count("\n## Case ") == 22
+    assert blind.count("| Can this change be repaired with the allowed operations? | | |") == 22
+    # every row the reviewer fills in is empty: five shown and three held-out lines per case
+    to_fill = [line for line in blind.splitlines() if line.startswith("| N")]
+    assert len(to_fill) == 22 * 8
+    assert all(re.fullmatch(r"\| N\d \|( \|)+", line) for line in to_fill)
+    # neither the name of a case nor the description of its change, which give the answer away
+    for file in corpus.glob("case_*.json"):
+        case = json.loads(file.read_text(encoding="utf-8"))
+        assert case["slug"] not in blind and case["drift_kind"] not in blind
+    for answer in ("Reference repair", "no allowed repair exists", "Alert rules", "held out"):
+        assert answer not in blind
+
+
+def test_decision_sheets_cover_accepted_refused_and_no_repair_cases(
+    project_root: Path, tmp_path: Path
+) -> None:
+    corpus = project_root / "configs/corpus_v2/test"
+    run = project_root / "artifacts/study/test/27b_all_features"
+    assert audit_packet.build(corpus, tmp_path, run) == 36
+
+    sheets = (tmp_path / "PATCH_DECISIONS.md").read_text(encoding="utf-8")
+    assert sheets.count("| Do you agree with the tool's decision? | | |") == 36
+    assert sheets.count("no allowed repair exists; a correct method releases nothing") == 7
+    decisions = tmp_path / "patch_decisions.csv"
+    rows = _rows(decisions)
+    assert Counter(row["tool_decision"].split(":")[0] for row in rows) == {
+        "released for review": 18, "refused": 13, "nothing released": 5}
+    assert not any(row["agree"] or row["reviewer"] or row["date"] for row in rows)
+
+    # what the model said about its edits, or about declining, is never printed
+    study = Study(run)
+    said = [text for row in study.rows if row["arm"] == "c4"
+            for item in study._evidence(row) if isinstance(item, dict)
+            for text in (item.get("explanation"), (item.get("abstention_reason") or {}).get("text"))
+            if text]
+    assert len(said) > 36 and not any(text in sheets for text in said)
+
+    # a reviewer's answer is counted, and a rebuild leaves it as it was written
+    rows[3].update(agree="no", comment="this pattern looks right to me", reviewer="B. Reviewer",
+                   relation_to_author="peer", date="2026-12-11")
+    _write(decisions, rows)
+    audit_packet.build(corpus, tmp_path, run)
+    assert _rows(decisions) == rows
+    summary = audit_packet.status(tmp_path / "decisions.csv")
+    assert "Tool decisions reviewed by a person: 1 of 36." in summary
+    assert "B. Reviewer (peer)" in summary
+    assert f"Disputed: {rows[3]['case']}." in summary
+
+
+def test_a_rebuild_from_another_run_cannot_move_an_answer(
+    project_root: Path, tmp_path: Path
+) -> None:
+    corpus, study = project_root / "configs/corpus_v2/test", project_root / "artifacts/study/test"
+    audit_packet.build(corpus, tmp_path / "other", study / "27b_as_submitted")
+    audit_packet.build(corpus, tmp_path, study / "27b_all_features")
+    decisions = tmp_path / "patch_decisions.csv"
+    rows, other = _rows(decisions), _rows(tmp_path / "other/patch_decisions.csv")
+    differs = [a["tool_decision"] != b["tool_decision"] for a, b in zip(rows, other, strict=True)]
+    same, moved = differs.index(False), differs.index(True)
+
+    # an answer about a decision both runs share: the other rows take the new run's decisions
+    rows[same].update(agree="yes", reviewer="B. Reviewer", date="2026-12-11")
+    _write(decisions, rows)
+    audit_packet.build(corpus, tmp_path, study / "27b_as_submitted")
+    assert _rows(decisions) == [{**row, "tool_decision": new["tool_decision"]}
+                                for row, new in zip(rows, other, strict=True)]
+
+    # an answer about a decision the other run does not make: nothing is rewritten
+    audit_packet.build(corpus, tmp_path / "fresh", study / "27b_all_features")
+    rows = _rows(tmp_path / "fresh/patch_decisions.csv")
+    rows[moved].update(agree="yes", reviewer="B. Reviewer", date="2026-12-11")
+    _write(tmp_path / "fresh/patch_decisions.csv", rows)
+    sheets = (tmp_path / "fresh/PATCH_DECISIONS.md").read_text(encoding="utf-8")
+    with pytest.raises(SystemExit, match=rows[moved]["case"]):
+        audit_packet.build(corpus, tmp_path / "fresh", study / "27b_as_submitted")
+    assert _rows(tmp_path / "fresh/patch_decisions.csv") == rows
+    assert (tmp_path / "fresh/PATCH_DECISIONS.md").read_text(encoding="utf-8") == sheets
+
+
+def test_a_readers_blind_answers_are_compared_with_the_reference(
+    project_root: Path, tmp_path: Path
+) -> None:
+    corpus = project_root / "configs/corpus_v2/dev"
+    cases = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(corpus.glob("case_*.json"))]
+    answers = {str(n): {
+        "repairable": "yes" if case["reference_outcome"] == "pass" else "no",
+        "values": {f"N{i}": audit_packet.flatten_leaf_fields(line["expected"])
+                   for i, line in enumerate(case["shown_failing"] + case["heldout_lines"], 1)},
+    } for n, case in enumerate(cases, 1)}
+    file = tmp_path / "answers.json"
+    file.write_text(json.dumps({"cases": answers}), encoding="utf-8")
+    same = audit_packet.score_reader(corpus, file).splitlines()
+    assert len(same) == 2  # no case is named when nothing differs
+    assert re.search(r"reference repair: 18\. The reader calls 18 of them repairable\. "
+                     r"Values equal to the reference answers: ([\d,]+) of \1\.", same[0])
+    assert re.search(r"no repair exists: 4\. The reader agrees on 4\. .*: ([\d,]+) of \1\.",
+                     same[1])
+
+    field = str(cases[0]["oracle"]["critical_fields"][0])
+    wanted = answers["1"]["values"]["N2"][field]
+    answers["1"]["values"]["N2"][field] = "something else"
+    answers["1"]["repairable"] = "no"
+    file.write_text(json.dumps({"cases": answers}), encoding="utf-8")
+    changed = audit_packet.score_reader(corpus, file).splitlines()
+    assert "The reader calls 17 of them repairable." in changed[0]
+    assert changed[2:] == [
+        f"- Case 1, {cases[0]['slug']}: the reader says no repair is possible, the reference "
+        f"says a repair exists; 1 of {8 * len(cases[0]['oracle']['critical_fields'])} values "
+        f"differ, for example N2 {field}: reference `{wanted}`, reader `something else`."]
+
+
+def test_the_write_up_of_the_ai_readers_states_what_their_stored_answers_give(
+    project_root: Path,
+) -> None:
+    audit = project_root / "artifacts/audit/test"
+    c, g = (re.findall(r"[\d,]+", " ".join(audit_packet.score_reader(
+        project_root / "configs/corpus_v2/test", audit / f"ai_reader_{name}.json"
+    ).splitlines()[:2])) for name in ("codex", "gemini"))
+    text = (audit / "AI_SECOND_READER.md").read_text(encoding="utf-8")
+    for row in (
+        f"| 29 cases with a reference repair: called repairable "
+        f"| {c[1]} of {c[0]} | {g[1]} of {g[0]} |",
+        f"| 29 cases with a reference repair: values equal to the reference answers "
+        f"| {c[2]} of {c[3]} | {g[2]} of {g[3]} |",
+        f"| 7 cases where the reference says no repair exists: reader agrees "
+        f"| {c[5]} of {c[4]} | {g[5]} of {g[4]} |",
+        f"| 7 cases where the reference says no repair exists: values equal "
+        f"| {c[6]} of {c[7]} | {g[6]} of {g[7]} |",
+    ):
+        assert row in text
+    # it says that no person has reviewed anything, and the decision file agrees
+    assert "decisions.csv` and `patch_decisions.csv` in this\nfolder are empty" in text
+    assert not any(row["reviewer"] for row in _rows(audit / "decisions.csv"))
+
+
+def test_a_recorded_decision_is_counted_and_survives_a_rebuild(
+    project_root: Path, tmp_path: Path
+) -> None:
+    corpus = project_root / "configs/corpus_v2/dev"
+    audit_packet.build(corpus, tmp_path)
+    decisions = tmp_path / "decisions.csv"
+    # a file from before the blind step existed: it lacks the two newest columns
+    rows = [{name: value for name, value in row.items()
+             if name not in ("blind_repairable", "own_values_agree")} for row in _rows(decisions)]
+    rows[0].update(expected_fields_correct="yes", reference_acceptable="no",
+                   comment="pattern too loose", reviewer="A. Reviewer",
+                   relation_to_author="peer", date="2026-12-10")
+    rows[1].update(expected_fields_correct="yes")  # no name: not a review
+    _write(decisions, rows)
+
+    audit_packet.build(corpus, tmp_path)
+    kept = _rows(decisions)
+    assert len(kept) == 22
+    assert list(kept[0]) == audit_packet.COLUMNS  # the missing columns were added
+    assert kept[0] == {**dict.fromkeys(audit_packet.COLUMNS, ""), **rows[0]}  # nothing was lost
+    assert kept[1]["expected_fields_correct"] == "yes"
+    summary = audit_packet.status(decisions)
+    assert "Reference answers reviewed by a person: 1 of 22." in summary
+    assert "reference was opened: 0 of 22." in summary
+    assert "A. Reviewer (peer)" in summary
+    assert f"Disputed: {rows[0]['case']}." in summary
+
+    kept[0].update(blind_repairable="yes", own_values_agree="no")
+    _write(decisions, kept)
+    summary = audit_packet.status(decisions)
+    assert "reference was opened: 1 of 22." in summary
+    assert f"Disputed: {rows[0]['case']}." in summary  # named once, although disputed twice

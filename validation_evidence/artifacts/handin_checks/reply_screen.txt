@@ -1,0 +1,47 @@
+Replies of each model configuration in the stored study runs, counted by scripts/reply_screen.py
+(row NFR-11 of VALIDATION.md). Each block is the command and its output, 9 December 2026.
+
+$ python -m scripts.reply_screen artifacts/study/test/27b_all_features artifacts/study/dev/27b_all_features
+runs: test/27b_all_features, dev/27b_all_features
+replies: 109
+inputs stored: 109, distinct: 109
+malformed replies: 0
+well-formed replies refused for their content: 29
+refusals by reason: bad_pointer 14, redos_risk 15
+at least 100 distinct inputs and at most 1 in 100 replies malformed: met
+
+$ python -m scripts.reply_screen artifacts/study/test/27b_as_submitted artifacts/study/dev/27b_as_submitted
+runs: test/27b_as_submitted, dev/27b_as_submitted
+replies: 104
+inputs stored: 104, distinct: 58
+malformed replies: 0
+well-formed replies refused for their content: 11
+refusals by reason: bad_pointer 11
+at least 100 distinct inputs and at most 1 in 100 replies malformed: not met
+
+$ python -m scripts.reply_screen artifacts/study/test/7b_all_features artifacts/study/dev/7b_all_features
+runs: test/7b_all_features, dev/7b_all_features
+replies: 168
+inputs stored: 168, distinct: 168
+malformed replies: 1
+well-formed replies refused for their content: 24
+refusals by reason: bad_pointer 23, not_json 1, redos_risk 1
+at least 100 distinct inputs and at most 1 in 100 replies malformed: met
+
+$ python -m scripts.reply_screen artifacts/study/test/7b_as_submitted artifacts/study/dev/7b_as_submitted
+runs: test/7b_as_submitted, dev/7b_as_submitted
+replies: 170
+inputs stored: 170, distinct: 58
+malformed replies: 12
+well-formed replies refused for their content: 0
+refusals by reason: schema_violation 12
+at least 100 distinct inputs and at most 1 in 100 replies malformed: not met
+
+$ python -m scripts.reply_screen artifacts/study/test_opaque_names/27b_all_features
+runs: test_opaque_names/27b_all_features
+replies: 82
+inputs stored: 82, distinct: 82
+malformed replies: 0
+well-formed replies refused for their content: 16
+refusals by reason: bad_pointer 9, redos_risk 7
+at least 100 distinct inputs and at most 1 in 100 replies malformed: not met

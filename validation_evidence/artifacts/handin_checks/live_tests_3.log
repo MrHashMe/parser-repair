@@ -1,0 +1,41 @@
+The six tests that need the real engines (tests/live), run on 12 December 2026 at commit dc53905,
+which holds the latest changes to code, tests and tools. Engines: Elasticsearch 9.5.4 in two
+containers without a network and rsigma 0.23.0, with the settings of README.md ("Run on the real
+engines", step 2) and one more, the memory ceiling, below. These tests do not call the model.
+The run called pytest directly, with its JUnit file written outside the repository, so
+artifacts/pytest_live.xml still holds the run of 10 December (live_tests.log).
+
+The memory guard measures the whole computer (README, "If something goes wrong"). Before the
+run the computer had 57.1 GiB of 93.6 GiB in use, above the default ceiling of 41.7 GiB, under
+which every job ends memory_ceiling (the first attempt in live_tests_2.log). The Basalt server
+named there was no longer running; what held the memory was not identified. So the ceiling was
+raised to 90 GiB from the start, as the README says for this case, and its value is printed
+below; no attempt with the default ceiling was made this time. The guard's refusal under the
+default ceiling is recorded on its own in worker_limits_real_engines.txt.
+
+Output of the script that started the run (local time; the paths of this computer shortened):
+06:07:22 real-engine tests commit=dc53905f28ad date=2026-12-12 +0400
+engines: sandbox-es docker.elastic.co/elasticsearch/elasticsearch:9.5.4 Up 7 hours;eval-es docker.elastic.co/elasticsearch/elasticsearch:9.5.4 Up 7 hours;
+rsigma: rsigma 0.23.0
+WORKBENCH_MEMORY_CEILING_BYTES=96636764160 (90 GiB; the default is 41.7 GiB)
+memory before the run: 57.1 GiB of 93.6 GiB in use (the memory guard's own sampler)
+$ python -m pytest tests/live -p no:cacheprovider --junitxml=<scratch>/live3.xml
+......                                                                   [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repository>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+6 passed, 1 warning in 465.69s (0:07:45)
+06:15:11 done real-engine tests exit=0
+memory after the run: 57.4 GiB of 93.6 GiB in use (the memory guard's own sampler)
+status after the run: 0 entries
+
+Time of each test in seconds, setup included, from the JUnit file (written at 2026-12-12T06:07:23.600997+04:00):
+    26.939  test_the_whole_release_path_runs_on_the_real_engines
+    16.512  test_the_release_path_runs_through_the_http_api_on_the_real_engines
+    16.762  test_a_failed_check_after_release_is_alarmed_and_undone_on_the_real_engines
+    16.908  test_a_failed_read_back_puts_the_previous_parser_back_on_the_real_engines
+   387.441  test_reference_repairs_pass_and_unsafe_variants_are_rejected_on_the_real_engines
+     0.679  test_the_read_roles_are_refused_a_parser_write_by_the_real_engines

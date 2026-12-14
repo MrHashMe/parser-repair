@@ -1,0 +1,38 @@
+"""The replay video has one slide per recorded step and says on each that it is a replay."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from scripts import live_lifecycle, render_replay
+
+
+def test_the_walk_waits_for_the_reviewer_when_asked_to(capsys: pytest.CaptureFixture[str]) -> None:
+    report, receipt = live_lifecycle.ROOT / "var" / "reports" / "job-1.html", "sha256:0a1b2c3d" + "e" * 56
+    live_lifecycle.confirm_at_keyboard(report, receipt, "reviewer", read=lambda _: " 0A1B2C3D\n")
+    shown = capsys.readouterr().out
+    assert "reviewer, read ." in shown and "job-1.html" in shown  # no path of the host
+    assert str(live_lifecycle.ROOT) not in shown
+    # the whole digest, an empty answer or a plain "yes" is not the start the report shows
+    for answer in ("", "yes", receipt, "0a1b2c3"):
+        with pytest.raises(RuntimeError, match="declined at the keyboard"):
+            live_lifecycle.confirm_at_keyboard(Path("r.html"), receipt, "reviewer",
+                                               read=lambda _, a=answer: a)
+
+
+def test_one_slide_per_step_between_a_title_and_a_closing_slide() -> None:
+    steps = [
+        {"step": "submit (c4)", "command": "parser-repair submit", "exit_code": 0,
+         "answer": {"state": "awaiting_review", "nested": {"not": "shown"}}, "refusal": []},
+        {"step": "activate before approval", "command": "parser-repair activate", "exit_code": 2,
+         "answer": {}, "refusal": ["must be in 'approved' state"]},
+    ]
+    slides = render_replay.slides(steps, "artifacts/lifecycle/x/transcript.jsonl")
+    assert len(slides) == len(steps) + 2
+    assert {slide.size for slide in slides} == {render_replay.SIZE}
+    # every step of the walk has a caption; the submit step says who proposed the repair
+    assert render_replay.caption("submit (c4)").startswith("The local language model proposes")
+    assert render_replay.caption("submit (b1_v1)").startswith("The deterministic baseline")
+    assert render_replay.caption("activate before approval").startswith("Refused.")

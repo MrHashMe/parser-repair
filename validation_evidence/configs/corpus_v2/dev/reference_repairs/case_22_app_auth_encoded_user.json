@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "The user name is now base64-encoded, which no allowlisted processor can decode."
+}

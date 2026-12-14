@@ -1,0 +1,73 @@
+"""A pipeline definition Elasticsearch refuses to create is a rejected candidate, not an outage."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from typing import Any
+
+import pytest
+
+from parser_repair.adapters.es_docker import DockerESAdapter
+from parser_repair.core.es_access import ESReadClient
+from parser_repair.errors import ReasonCode, WorkbenchError
+
+# What Elasticsearch 9.x answers when a json processor sets both add_to_root and target_field.
+REFUSED = {"error": {"type": "parse_exception", "processor_type": "json",
+                     "property_name": "target_field",
+                     "reason": "[target_field] Cannot set a target field while also setting "
+                               "`add_to_root` to true"}, "status": 400}
+# ... and when a date processor is given an output_format it cannot compile: a 500, not a 400.
+REFUSED_500 = {"error": {"type": "exception", "processor_type": "date",
+                         "reason": "java.lang.IllegalArgumentException: invalid output format "
+                                   "[ISO8601]"}, "status": 500}
+OUTAGE = {"error": {"type": "status_exception", "reason": "all shards failed"}, "status": 500}
+BAD_REQUEST = {"error": {"type": "illegal_argument_exception",
+                         "reason": "must specify at least one document in [docs]"}, "status": 400}
+DOCS = [{"_source": {"message": "a"}}, {"_source": {"message": "b"}}]
+
+
+def _client(monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any]) -> ESReadClient:
+    status = str(reply["status"]).encode()
+
+    def fake_run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(reply).encode() + b"\n" + status + b"\n", b"")
+
+    monkeypatch.setattr("parser_repair.adapters.es_docker.shutil.which", lambda _: "docker")
+    monkeypatch.setattr("parser_repair.adapters.es_docker.subprocess.run", fake_run)
+    return ESReadClient(DockerESAdapter("eval-es", "sandbox-es", ca_cert_path="/etc/es/ca.crt"))
+
+
+@pytest.mark.parametrize(("reply", "processor"), [(REFUSED, "json"), (REFUSED_500, "date")])
+def test_refused_definition_fails_every_document(
+    monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any], processor: str
+) -> None:
+    client = _client(monkeypatch, reply)
+
+    simulated = client.simulate("eval-es", {"processors": []}, DOCS)
+    assert [d["error"]["type"] for d in simulated["docs"]] == ["pipeline_refused"] * 2
+    assert f"{processor} processor" in simulated["docs"][0]["error"]["reason"]
+
+    ingest = client.simulate_index_mapping("idx", {"processors": []}, DOCS)
+    assert ingest["pipeline_errors"] == 2
+    assert len(ingest["docs"]) == 2
+
+    # the localizer's verbose trace runs on the deployed parser; a refusal there is not a candidate
+    with pytest.raises(WorkbenchError):
+        client.simulate("eval-es", {"processors": []}, DOCS, verbose=True)
+
+
+def test_other_bad_requests_still_stop_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, BAD_REQUEST)
+    for call in (lambda: client.simulate("eval-es", {"processors": []}, DOCS),
+                 lambda: client.simulate_index_mapping("idx", {"processors": []}, DOCS)):
+        with pytest.raises(WorkbenchError) as raised:
+            call()
+        assert raised.value.reason_code is ReasonCode.ES_ERROR
+        assert "refused_processor" not in raised.value.context
+
+
+def test_a_server_failure_is_still_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(WorkbenchError) as raised:
+        _client(monkeypatch, OUTAGE).simulate("eval-es", {"processors": []}, DOCS)
+    assert raised.value.reason_code is ReasonCode.DEPENDENCY_ERROR

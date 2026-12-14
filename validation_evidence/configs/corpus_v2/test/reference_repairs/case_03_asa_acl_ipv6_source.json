@@ -1,0 +1,20 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-cisco_asa.log-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{CISCOTIMESTAMP:cisco.asa.timestamp} %{HOSTNAME:observer.hostname} %ASA-%{INT:cisco.asa.severity}-%{INT:event.code}: access-list %{NOTSPACE:cisco.asa.rule_name} %{WORD:event.action} %{WORD:network.transport} %{WORD:cisco.asa.interface.in}/%{IP:source.ip}\\(%{INT:source.port}\\) -> %{WORD:cisco.asa.interface.out}/%{IPV4:destination.ip}\\(%{INT:destination.port}\\) hit-cnt %{INT:cisco.asa.hit_count} first hit$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "The source is now an IPv6 address."
+}

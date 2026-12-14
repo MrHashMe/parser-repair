@@ -1,0 +1,48 @@
+Check of 'python -m scripts.live_stack up' with a stopped node, on the Windows workstation,
+2026-12-11 17:29 UTC, with the change to scripts/live_stack.py that is committed with this file (it
+starts a stopped node again). Before the change, 'up' ended with an error in this situation
+(found on the MacBook Pro; VALIDATION.md, section 5). The node is one of this project's two
+Elasticsearch containers; nothing else is touched. Each command is printed above its output.
+
+$ docker ps -a --filter label=parser-repair.live-stack=1 --format {{.Names}} {{.State}} {{.Status}} live-stack label={{.Label "parser-repair.live-stack"}}
+sandbox-es running Up 32 seconds live-stack label=1
+eval-es running Up 2 days live-stack label=1
+(exit code 0)
+
+$ docker stop sandbox-es
+sandbox-es
+(exit code 0)
+
+$ docker ps -a --filter label=parser-repair.live-stack=1 --format {{.Names}} {{.State}} {{.Status}} live-stack label={{.Label "parser-repair.live-stack"}}
+sandbox-es exited Exited (143) Less than a second ago live-stack label=1
+eval-es running Up 2 days live-stack label=1
+(exit code 0)
+
+$ ES_IMAGE_REF=<the locked image of configs/env.lock.json> python -m scripts.live_stack up
+{
+  "eval-es": {
+    "container_id": "f12d07fe47e11bdb37f00f9204a03475c9ef8ee8f69f79396322e8509275cc0f",
+    "image_id": "sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+    "image_ref": "docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+    "running": true,
+    "network_mode": "none",
+    "es_version": "9.5.4",
+    "cluster_health": "green"
+  },
+  "sandbox-es": {
+    "container_id": "521c5a4e6ec0f6c3c5f4b04781d2f2aeb5b41e61f66d4202eb6df0ec183ef054",
+    "image_id": "sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+    "image_ref": "docker.elastic.co/elasticsearch/elasticsearch:9.5.4@sha256:82ac14f43fe701992e601f4cc81e1c0d7dbc5a2576d8cd736006452925df4026",
+    "running": true,
+    "network_mode": "none",
+    "es_version": "9.5.4",
+    "cluster_health": "green"
+  }
+}
+(exit code 0)
+
+$ docker ps -a --filter label=parser-repair.live-stack=1 --format {{.Names}} {{.State}} {{.Status}} live-stack label={{.Label "parser-repair.live-stack"}}
+sandbox-es running Up 21 seconds live-stack label=1
+eval-es running Up 2 days live-stack label=1
+(exit code 0)
+

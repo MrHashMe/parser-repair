@@ -1,0 +1,1064 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-79555db70e5276fc",
+ "slug": "sshd_auth_key_fingerprint",
+ "family": "sshd_auth",
+ "drift_kind": "Sign-ins now use keys, and each line ends with the key type and fingerprint.",
+ "drift_class": "field_added",
+ "vendor": "openssh",
+ "reference_outcome": "pass",
+ "stream": "linux-sshd",
+ "base_pipeline": "logs-system.auth-default",
+ "base_pipeline_body": {
+  "description": "OpenSSH sign-in parser",
+  "processors": [
+   {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{TIMESTAMP_ISO8601:system.auth.timestamp} %{HOSTNAME:host.hostname} sshd\\[%{POSINT:process.pid}\\]: %{WORD:system.auth.ssh.event} %{WORD:system.auth.ssh.method} for %{USERNAME:user.name} from %{IP:source.ip} port %{INT:source.port} ssh2$"
+     ]
+    }
+   },
+   {
+    "convert": {
+     "field": "process.pid",
+     "type": "long"
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "set": {
+     "field": "event.outcome",
+     "copy_from": "system.auth.ssh.event"
+    }
+   },
+   {
+    "gsub": {
+     "field": "event.outcome",
+     "pattern": "^Failed$",
+     "replacement": "failure"
+    }
+   },
+   {
+    "gsub": {
+     "field": "event.outcome",
+     "pattern": "^Accepted$",
+     "replacement": "success"
+    }
+   },
+   {
+    "date": {
+     "field": "system.auth.timestamp",
+     "formats": [
+      "ISO8601"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "system"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:6c858e826a454897b6b326bf9e5dc68798f8e02a2409313840d34510c405d5bc",
+ "incident_sha256": "sha256:147896c165942c2c1ff92b8e8600078d724fc8c39d875666d23b642adb974c8d",
+ "created_at": "2026-12-08T00:00:00Z",
+ "index_name": "logs-system.auth-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "process": {
+    "dynamic": "strict",
+    "properties": {
+     "pid": {
+      "type": "long"
+     }
+    }
+   },
+   "system": {
+    "dynamic": "strict",
+    "properties": {
+     "auth": {
+      "dynamic": "strict",
+      "properties": {
+       "ssh": {
+        "dynamic": "strict",
+        "properties": {
+         "method": {
+          "type": "keyword"
+         },
+         "event": {
+          "type": "keyword"
+         },
+         "fingerprint": {
+          "type": "keyword"
+         },
+         "key_type": {
+          "type": "keyword"
+         }
+        }
+       },
+       "timestamp": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "host": {
+    "dynamic": "strict",
+    "properties": {
+     "hostname": {
+      "type": "keyword"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "outcome": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "user": {
+    "dynamic": "strict",
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:5f1e13041df4a0daaf46bc706ad7b985fabd7637e7d71cd2bef8a7921ec4d827",
+ "oracle": {
+  "critical_fields": [
+   "user.name",
+   "source.ip",
+   "source.port",
+   "event.outcome"
+  ],
+  "expected_by_event_id": {
+   "e0b93953f31a2a95111d08643fa5bc025b7495d5f4c6f27918b42f27dafe2ea3": {
+    "process": {
+     "pid": 2200
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-19T08:10:01+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "2026-11-19T08:10:01+00:00 bastion-01 sshd[2200]: Accepted password for alice from 10.20.1.11 port 50001 ssh2",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "alice"
+    }
+   },
+   "dc7b8de813b2e60d9f8095030ec98880dde0ec7bed649c12538e583916cbdb83": {
+    "process": {
+     "pid": 2207
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-19T09:11:04+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "2026-11-19T09:11:04+00:00 bastion-02 sshd[2207]: Failed password for root from 10.21.2.12 port 50138 ssh2",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "094f3f98cb196a363ce9a3049f86715cd849bcd47a6415fd9cd6c342dcd12b28": {
+    "process": {
+     "pid": 2214
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-19T10:12:07+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "2026-11-19T10:12:07+00:00 bastion-03 sshd[2214]: Accepted password for bob from 10.22.3.13 port 50275 ssh2",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "bob"
+    }
+   },
+   "a76b3567b45a461e07e961a1a448b9aef974201a2b11788146abb9a0709b0d4d": {
+    "process": {
+     "pid": 2221
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-19T11:13:10+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "2026-11-19T11:13:10+00:00 bastion-01 sshd[2221]: Failed password for admin from 10.23.4.14 port 50412 ssh2",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "admin"
+    }
+   },
+   "ddee94601cc105f54281a38710619d0ecc2cdb0924f63656f2098aa31da9abad": {
+    "process": {
+     "pid": 2228
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-19T12:14:13+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "2026-11-19T12:14:13+00:00 bastion-02 sshd[2228]: Accepted password for carol from 10.24.5.15 port 50549 ssh2",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "carol"
+    }
+   },
+   "69a01b2ffff5bc942f0343e77ff13f31457fc57916a0762b6c28a84bf36b9280": {
+    "process": {
+     "pid": 2235
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:BD4wlRvE6sbFhxkb4J7GQRCTO2xeYz5pVGIzMxhWHlU",
+       "method": "publickey",
+       "key_type": "ECDSA",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T13:15:16+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "2026-11-20T13:15:16+00:00 bastion-03 sshd[2235]: Failed publickey for svc-backup from 10.25.1.16 port 50686 ssh2: ECDSA SHA256:BD4wlRvE6sbFhxkb4J7GQRCTO2xeYz5pVGIzMxhWHlU",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "svc-backup"
+    }
+   },
+   "92e3d9df770b27e5c99baa9a0d482c43a360a42eaec54d5eb568838340633434": {
+    "process": {
+     "pid": 2242
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:8xZr30OdCx2gSO8NOtJFnHfJm6d5ufXjLPK8QlWbWMY",
+       "method": "publickey",
+       "key_type": "ED25519",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-20T14:16:19+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "2026-11-20T14:16:19+00:00 bastion-01 sshd[2242]: Accepted publickey for dave from 10.26.2.17 port 50823 ssh2: ED25519 SHA256:8xZr30OdCx2gSO8NOtJFnHfJm6d5ufXjLPK8QlWbWMY",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "dave"
+    }
+   },
+   "4598d4958f0744e1a9eff3c6c700d921c4b75f4ce478357b85d024fda2eea8b1": {
+    "process": {
+     "pid": 2249
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:eO19K/KoxK9KPTZSqJ/oufRq3bi8jny2kQamRnkA9eY",
+       "method": "publickey",
+       "key_type": "RSA",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T15:17:22+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "2026-11-20T15:17:22+00:00 bastion-02 sshd[2249]: Failed publickey for administrator from 10.27.3.18 port 50960 ssh2: RSA SHA256:eO19K/KoxK9KPTZSqJ/oufRq3bi8jny2kQamRnkA9eY",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "administrator"
+    }
+   },
+   "f9038bd413ebff39497190eb781ae64592572f04fb9aaf9b0f41093bbc362c88": {
+    "process": {
+     "pid": 2256
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:LvlKZ/k8eab+JxC7XykHZYwfltjMa65r+MjhgBGYl+E",
+       "method": "publickey",
+       "key_type": "ECDSA",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-20T16:18:25+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "2026-11-20T16:18:25+00:00 bastion-03 sshd[2256]: Accepted publickey for erin from 10.28.4.19 port 51097 ssh2: ECDSA SHA256:LvlKZ/k8eab+JxC7XykHZYwfltjMa65r+MjhgBGYl+E",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "erin"
+    }
+   },
+   "ca2c9bab300d44b33e6f87fb6aaa80e5b3caf066706fef23898c345d1f0be9f5": {
+    "process": {
+     "pid": 2263
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:Gk1byxx9BQCw9lZtWZv3pUktD97RTHvtQaaCgV1r7JI",
+       "method": "publickey",
+       "key_type": "ED25519",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T17:19:28+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "2026-11-20T17:19:28+00:00 bastion-01 sshd[2263]: Failed publickey for frank from 10.29.5.20 port 51234 ssh2: ED25519 SHA256:Gk1byxx9BQCw9lZtWZv3pUktD97RTHvtQaaCgV1r7JI",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "frank"
+    }
+   },
+   "50697f01896b0817b76901bd6694211ef65cc283e3125a7564aff2439f6570f2": {
+    "process": {
+     "pid": 2270
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:jP4oavGbGNhmtCWGX/SU/NMp1KcydNZ60GQ7MFBA01A",
+       "method": "publickey",
+       "key_type": "RSA",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T08:20:31+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "2026-11-20T08:20:31+00:00 bastion-02 sshd[2270]: Failed publickey for root from 10.30.1.21 port 51371 ssh2: RSA SHA256:jP4oavGbGNhmtCWGX/SU/NMp1KcydNZ60GQ7MFBA01A",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "a69e784cf880abf1cd5125fb552cd3834621e02847f2805177b7f833d43fd367": {
+    "process": {
+     "pid": 2277
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:Dm8+fxvnqxDNvgasQFy7/6Kvb0pkKJVAybd5mYnTlzo",
+       "method": "publickey",
+       "key_type": "ECDSA",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-20T09:21:34+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "2026-11-20T09:21:34+00:00 bastion-03 sshd[2277]: Accepted publickey for grace from 10.31.2.22 port 51508 ssh2: ECDSA SHA256:Dm8+fxvnqxDNvgasQFy7/6Kvb0pkKJVAybd5mYnTlzo",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "grace"
+    }
+   },
+   "7a07021bbedd05b60e7052080e8719357b99c1b0460e32b011c911c173cf693f": {
+    "process": {
+     "pid": 2284
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:ACLL0ZNKqUalx4rtXsIB4SfvQcTpBxWLRrYrfX7k3Wo",
+       "method": "publickey",
+       "key_type": "ED25519",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T10:22:37+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "2026-11-20T10:22:37+00:00 bastion-01 sshd[2284]: Failed publickey for admin from 10.32.3.23 port 51645 ssh2: ED25519 SHA256:ACLL0ZNKqUalx4rtXsIB4SfvQcTpBxWLRrYrfX7k3Wo",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "e0b93953f31a2a95111d08643fa5bc025b7495d5f4c6f27918b42f27dafe2ea3",
+   "device": "bastion-01",
+   "message": "2026-11-19T08:10:01+00:00 bastion-01 sshd[2200]: Accepted password for alice from 10.20.1.11 port 50001 ssh2",
+   "expected": {
+    "process": {
+     "pid": 2200
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-19T08:10:01+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "2026-11-19T08:10:01+00:00 bastion-01 sshd[2200]: Accepted password for alice from 10.20.1.11 port 50001 ssh2",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "alice"
+    }
+   }
+  },
+  {
+   "event_id": "dc7b8de813b2e60d9f8095030ec98880dde0ec7bed649c12538e583916cbdb83",
+   "device": "bastion-02",
+   "message": "2026-11-19T09:11:04+00:00 bastion-02 sshd[2207]: Failed password for root from 10.21.2.12 port 50138 ssh2",
+   "expected": {
+    "process": {
+     "pid": 2207
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-19T09:11:04+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "2026-11-19T09:11:04+00:00 bastion-02 sshd[2207]: Failed password for root from 10.21.2.12 port 50138 ssh2",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "root"
+    }
+   }
+  },
+  {
+   "event_id": "094f3f98cb196a363ce9a3049f86715cd849bcd47a6415fd9cd6c342dcd12b28",
+   "device": "bastion-03",
+   "message": "2026-11-19T10:12:07+00:00 bastion-03 sshd[2214]: Accepted password for bob from 10.22.3.13 port 50275 ssh2",
+   "expected": {
+    "process": {
+     "pid": 2214
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-19T10:12:07+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "2026-11-19T10:12:07+00:00 bastion-03 sshd[2214]: Accepted password for bob from 10.22.3.13 port 50275 ssh2",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "bob"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "a76b3567b45a461e07e961a1a448b9aef974201a2b11788146abb9a0709b0d4d",
+   "device": "bastion-01",
+   "message": "2026-11-19T11:13:10+00:00 bastion-01 sshd[2221]: Failed password for admin from 10.23.4.14 port 50412 ssh2",
+   "expected": {
+    "process": {
+     "pid": 2221
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-19T11:13:10+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "2026-11-19T11:13:10+00:00 bastion-01 sshd[2221]: Failed password for admin from 10.23.4.14 port 50412 ssh2",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  },
+  {
+   "event_id": "ddee94601cc105f54281a38710619d0ecc2cdb0924f63656f2098aa31da9abad",
+   "device": "bastion-02",
+   "message": "2026-11-19T12:14:13+00:00 bastion-02 sshd[2228]: Accepted password for carol from 10.24.5.15 port 50549 ssh2",
+   "expected": {
+    "process": {
+     "pid": 2228
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "method": "password",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-19T12:14:13+00:00"
+     }
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "2026-11-19T12:14:13+00:00 bastion-02 sshd[2228]: Accepted password for carol from 10.24.5.15 port 50549 ssh2",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "carol"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "69a01b2ffff5bc942f0343e77ff13f31457fc57916a0762b6c28a84bf36b9280",
+   "device": "bastion-03",
+   "message": "2026-11-20T13:15:16+00:00 bastion-03 sshd[2235]: Failed publickey for svc-backup from 10.25.1.16 port 50686 ssh2: ECDSA SHA256:BD4wlRvE6sbFhxkb4J7GQRCTO2xeYz5pVGIzMxhWHlU",
+   "expected": {
+    "process": {
+     "pid": 2235
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:BD4wlRvE6sbFhxkb4J7GQRCTO2xeYz5pVGIzMxhWHlU",
+       "method": "publickey",
+       "key_type": "ECDSA",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T13:15:16+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "2026-11-20T13:15:16+00:00 bastion-03 sshd[2235]: Failed publickey for svc-backup from 10.25.1.16 port 50686 ssh2: ECDSA SHA256:BD4wlRvE6sbFhxkb4J7GQRCTO2xeYz5pVGIzMxhWHlU",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "svc-backup"
+    }
+   }
+  },
+  {
+   "event_id": "92e3d9df770b27e5c99baa9a0d482c43a360a42eaec54d5eb568838340633434",
+   "device": "bastion-01",
+   "message": "2026-11-20T14:16:19+00:00 bastion-01 sshd[2242]: Accepted publickey for dave from 10.26.2.17 port 50823 ssh2: ED25519 SHA256:8xZr30OdCx2gSO8NOtJFnHfJm6d5ufXjLPK8QlWbWMY",
+   "expected": {
+    "process": {
+     "pid": 2242
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:8xZr30OdCx2gSO8NOtJFnHfJm6d5ufXjLPK8QlWbWMY",
+       "method": "publickey",
+       "key_type": "ED25519",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-20T14:16:19+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "2026-11-20T14:16:19+00:00 bastion-01 sshd[2242]: Accepted publickey for dave from 10.26.2.17 port 50823 ssh2: ED25519 SHA256:8xZr30OdCx2gSO8NOtJFnHfJm6d5ufXjLPK8QlWbWMY",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "dave"
+    }
+   }
+  },
+  {
+   "event_id": "4598d4958f0744e1a9eff3c6c700d921c4b75f4ce478357b85d024fda2eea8b1",
+   "device": "bastion-02",
+   "message": "2026-11-20T15:17:22+00:00 bastion-02 sshd[2249]: Failed publickey for administrator from 10.27.3.18 port 50960 ssh2: RSA SHA256:eO19K/KoxK9KPTZSqJ/oufRq3bi8jny2kQamRnkA9eY",
+   "expected": {
+    "process": {
+     "pid": 2249
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:eO19K/KoxK9KPTZSqJ/oufRq3bi8jny2kQamRnkA9eY",
+       "method": "publickey",
+       "key_type": "RSA",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T15:17:22+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "2026-11-20T15:17:22+00:00 bastion-02 sshd[2249]: Failed publickey for administrator from 10.27.3.18 port 50960 ssh2: RSA SHA256:eO19K/KoxK9KPTZSqJ/oufRq3bi8jny2kQamRnkA9eY",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "administrator"
+    }
+   }
+  },
+  {
+   "event_id": "f9038bd413ebff39497190eb781ae64592572f04fb9aaf9b0f41093bbc362c88",
+   "device": "bastion-03",
+   "message": "2026-11-20T16:18:25+00:00 bastion-03 sshd[2256]: Accepted publickey for erin from 10.28.4.19 port 51097 ssh2: ECDSA SHA256:LvlKZ/k8eab+JxC7XykHZYwfltjMa65r+MjhgBGYl+E",
+   "expected": {
+    "process": {
+     "pid": 2256
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:LvlKZ/k8eab+JxC7XykHZYwfltjMa65r+MjhgBGYl+E",
+       "method": "publickey",
+       "key_type": "ECDSA",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-20T16:18:25+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "2026-11-20T16:18:25+00:00 bastion-03 sshd[2256]: Accepted publickey for erin from 10.28.4.19 port 51097 ssh2: ECDSA SHA256:LvlKZ/k8eab+JxC7XykHZYwfltjMa65r+MjhgBGYl+E",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "erin"
+    }
+   }
+  },
+  {
+   "event_id": "ca2c9bab300d44b33e6f87fb6aaa80e5b3caf066706fef23898c345d1f0be9f5",
+   "device": "bastion-01",
+   "message": "2026-11-20T17:19:28+00:00 bastion-01 sshd[2263]: Failed publickey for frank from 10.29.5.20 port 51234 ssh2: ED25519 SHA256:Gk1byxx9BQCw9lZtWZv3pUktD97RTHvtQaaCgV1r7JI",
+   "expected": {
+    "process": {
+     "pid": 2263
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:Gk1byxx9BQCw9lZtWZv3pUktD97RTHvtQaaCgV1r7JI",
+       "method": "publickey",
+       "key_type": "ED25519",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T17:19:28+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "2026-11-20T17:19:28+00:00 bastion-01 sshd[2263]: Failed publickey for frank from 10.29.5.20 port 51234 ssh2: ED25519 SHA256:Gk1byxx9BQCw9lZtWZv3pUktD97RTHvtQaaCgV1r7JI",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "frank"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "50697f01896b0817b76901bd6694211ef65cc283e3125a7564aff2439f6570f2",
+   "device": "bastion-02",
+   "message": "2026-11-20T08:20:31+00:00 bastion-02 sshd[2270]: Failed publickey for root from 10.30.1.21 port 51371 ssh2: RSA SHA256:jP4oavGbGNhmtCWGX/SU/NMp1KcydNZ60GQ7MFBA01A",
+   "expected": {
+    "process": {
+     "pid": 2270
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:jP4oavGbGNhmtCWGX/SU/NMp1KcydNZ60GQ7MFBA01A",
+       "method": "publickey",
+       "key_type": "RSA",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T08:20:31+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "host": {
+     "hostname": "bastion-02"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "2026-11-20T08:20:31+00:00 bastion-02 sshd[2270]: Failed publickey for root from 10.30.1.21 port 51371 ssh2: RSA SHA256:jP4oavGbGNhmtCWGX/SU/NMp1KcydNZ60GQ7MFBA01A",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "root"
+    }
+   }
+  },
+  {
+   "event_id": "a69e784cf880abf1cd5125fb552cd3834621e02847f2805177b7f833d43fd367",
+   "device": "bastion-03",
+   "message": "2026-11-20T09:21:34+00:00 bastion-03 sshd[2277]: Accepted publickey for grace from 10.31.2.22 port 51508 ssh2: ECDSA SHA256:Dm8+fxvnqxDNvgasQFy7/6Kvb0pkKJVAybd5mYnTlzo",
+   "expected": {
+    "process": {
+     "pid": 2277
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:Dm8+fxvnqxDNvgasQFy7/6Kvb0pkKJVAybd5mYnTlzo",
+       "method": "publickey",
+       "key_type": "ECDSA",
+       "event": "Accepted"
+      },
+      "timestamp": "2026-11-20T09:21:34+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "host": {
+     "hostname": "bastion-03"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "2026-11-20T09:21:34+00:00 bastion-03 sshd[2277]: Accepted publickey for grace from 10.31.2.22 port 51508 ssh2: ECDSA SHA256:Dm8+fxvnqxDNvgasQFy7/6Kvb0pkKJVAybd5mYnTlzo",
+    "event": {
+     "outcome": "success",
+     "module": "system"
+    },
+    "user": {
+     "name": "grace"
+    }
+   }
+  },
+  {
+   "event_id": "7a07021bbedd05b60e7052080e8719357b99c1b0460e32b011c911c173cf693f",
+   "device": "bastion-01",
+   "message": "2026-11-20T10:22:37+00:00 bastion-01 sshd[2284]: Failed publickey for admin from 10.32.3.23 port 51645 ssh2: ED25519 SHA256:ACLL0ZNKqUalx4rtXsIB4SfvQcTpBxWLRrYrfX7k3Wo",
+   "expected": {
+    "process": {
+     "pid": 2284
+    },
+    "system": {
+     "auth": {
+      "ssh": {
+       "fingerprint": "SHA256:ACLL0ZNKqUalx4rtXsIB4SfvQcTpBxWLRrYrfX7k3Wo",
+       "method": "publickey",
+       "key_type": "ED25519",
+       "event": "Failed"
+      },
+      "timestamp": "2026-11-20T10:22:37+00:00"
+     }
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "host": {
+     "hostname": "bastion-01"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "2026-11-20T10:22:37+00:00 bastion-01 sshd[2284]: Failed publickey for admin from 10.32.3.23 port 51645 ssh2: ED25519 SHA256:ACLL0ZNKqUalx4rtXsIB4SfvQcTpBxWLRrYrfX7k3Wo",
+    "event": {
+     "outcome": "failure",
+     "module": "system"
+    },
+    "user": {
+     "name": "admin"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-006-failed-authentication",
+  "ecs-007-privileged-account-name"
+ ]
+}

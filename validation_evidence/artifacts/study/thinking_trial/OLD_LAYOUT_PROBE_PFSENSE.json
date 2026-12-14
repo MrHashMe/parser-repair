@@ -1,0 +1,26 @@
+{
+ "probe": "trial_scripts/old_layout_probe_pfsense.py",
+ "elasticsearch": "9.5.4",
+ "lines": [
+  {
+   "case": "pf_filterlog_quoted_columns",
+   "line": "the sub-rule, anchor and ECN columns empty",
+   "deployed parser": "parsed",
+   "reference repair": "parsed",
+   "27B accepted repair (stored run, thinking off)": "parsed",
+   "accepted repair of 27b_all_features_v2": "parsed",
+   "accepted repair of 35b_all_features": "no accepted repair",
+   "accepted repair of 35b_all_features_v2": "parsed"
+  },
+  {
+   "case": "pf_filterlog_udp_lines",
+   "line": "the sub-rule, anchor and ECN columns empty",
+   "deployed parser": "parsed",
+   "reference repair": "parsed",
+   "27B accepted repair (stored run, thinking off)": "no accepted repair",
+   "accepted repair of 27b_all_features_v2": "rejected",
+   "accepted repair of 35b_all_features": "no accepted repair",
+   "accepted repair of 35b_all_features_v2": "no accepted repair"
+  }
+ ]
+}

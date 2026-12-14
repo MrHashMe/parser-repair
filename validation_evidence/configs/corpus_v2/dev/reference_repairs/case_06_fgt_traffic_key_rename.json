@@ -1,0 +1,19 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-fortinet_fortigate.log-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "rename": {
+     "field": "fgt.src",
+     "target_field": "fgt.srcip",
+     "ignore_missing": true
+    }
+   }
+  }
+ ],
+ "explanation": "The key srcip is now written src."
+}

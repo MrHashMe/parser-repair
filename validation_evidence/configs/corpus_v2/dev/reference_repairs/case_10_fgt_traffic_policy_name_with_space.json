@@ -1,0 +1,20 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-fortinet_fortigate.log-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^date=%{NOTSPACE:fgt.date} time=%{NOTSPACE:fgt.time} devname=%{NOTSPACE:fgt.devname} logid=%{NOTSPACE:fgt.logid} type=%{NOTSPACE:fgt.type} subtype=%{NOTSPACE:fgt.subtype} srcip=%{IP:fgt.srcip} srcport=%{INT:fgt.srcport} dstip=%{IP:fgt.dstip} dstport=%{INT:fgt.dstport} proto=%{NOTSPACE:fgt.proto} action=%{WORD:fgt.action} sentbyte=%{NOTSPACE:fgt.sentbyte}(?: policyname=\"%{DATA:fgt.policyname}\")?$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "A quoted policy name that contains a space is now appended to every line."
+}

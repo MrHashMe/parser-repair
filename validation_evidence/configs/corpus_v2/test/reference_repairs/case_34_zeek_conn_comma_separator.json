@@ -1,0 +1,23 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-zeek.connection-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{COL:zeek.ts}[\\t,]%{COL:zeek.session_id}[\\t,]%{IP:source.ip}[\\t,]%{INT:source.port}[\\t,]%{IP:destination.ip}[\\t,]%{INT:destination.port}[\\t,]%{WORD:network.transport}[\\t,]%{COL:network.protocol}[\\t,]%{COL:zeek.connection.duration}[\\t,]%{COL:source.bytes}[\\t,]%{COL:destination.bytes}[\\t,]%{COL:zeek.connection.state}$"
+     ],
+     "pattern_definitions": {
+      "COL": "[^\\t,]*"
+     }
+    }
+   }
+  }
+ ],
+ "explanation": "Columns are now separated by commas, not tabs."
+}

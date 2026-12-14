@@ -1,0 +1,19 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-checkpoint.firewall-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "gsub": {
+     "field": "message",
+     "pattern": "^<\\d+>1 \\S+ \\S+ \\S+ \\d+ - ",
+     "replacement": ""
+    }
+   }
+  }
+ ],
+ "explanation": "A relay now puts a syslog header (priority, version, time, host, program, process id) in front of every line."
+}

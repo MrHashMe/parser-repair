@@ -1,0 +1,441 @@
+{
+ "controls_by_run": {
+  "27b_all_features": {
+   "reference": [
+    29,
+    29
+   ],
+   "unsafe_accepted": [
+    0,
+    244
+   ]
+  },
+  "7b_as_submitted": {
+   "reference": [
+    29,
+    29
+   ],
+   "unsafe_accepted": [
+    0,
+    244
+   ]
+  },
+  "baseline_reference_unsafe": {
+   "reference": [
+    29,
+    29
+   ],
+   "unsafe_accepted": [
+    0,
+    244
+   ]
+  }
+ },
+ "methods": {
+  "27b_all_features": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 5,
+   "median_seconds": 18.6,
+   "median_tokens": 21123,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 6,
+   "repairable": 29,
+   "repaired": 18,
+   "same_proposal_every_attempt": [
+    7,
+    9
+   ],
+   "slowest_seconds": 28.5,
+   "why_not": {
+    "linter refused the reply (redos_risk)": 2,
+    "new lines parsed, fields wrong or missing": 2,
+    "new lines still rejected by the parser": 6,
+    "old lines changed": 1,
+    "passed": 18
+   }
+  },
+  "27b_all_features_repeat": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 5,
+   "median_seconds": 18.6,
+   "median_tokens": 21123,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 6,
+   "repairable": 29,
+   "repaired": 18,
+   "same_proposal_every_attempt": [
+    7,
+    9
+   ],
+   "slowest_seconds": 28.5,
+   "why_not": {
+    "linter refused the reply (redos_risk)": 2,
+    "new lines parsed, fields wrong or missing": 2,
+    "new lines still rejected by the parser": 6,
+    "old lines changed": 1,
+    "passed": 18
+   }
+  },
+  "27b_as_submitted": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 7,
+   "median_seconds": 9.9,
+   "median_tokens": 9949,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 0,
+   "repairable": 29,
+   "repaired": 8,
+   "same_proposal_every_attempt": [
+    0,
+    17
+   ],
+   "slowest_seconds": 32.3,
+   "why_not": {
+    "declined to propose a repair": 18,
+    "linter refused the reply (bad_pointer)": 1,
+    "new lines still rejected by the parser": 2,
+    "passed": 8
+   }
+  },
+  "7b_all_features": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 3,
+   "median_seconds": 8.0,
+   "median_tokens": 22454,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 1,
+   "repairable": 29,
+   "repaired": 1,
+   "same_proposal_every_attempt": [
+    13,
+    25
+   ],
+   "slowest_seconds": 12.2,
+   "why_not": {
+    "declined to propose a repair": 5,
+    "linter refused the reply (bad_pointer)": 1,
+    "new lines still rejected by the parser": 22,
+    "passed": 1
+   }
+  },
+  "7b_as_submitted": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 0,
+   "median_seconds": 7.9,
+   "median_tokens": 16204,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 0,
+   "repairable": 29,
+   "repaired": 0,
+   "same_proposal_every_attempt": [
+    21,
+    26
+   ],
+   "slowest_seconds": 12.4,
+   "why_not": {
+    "Elasticsearch refused the proposed definition": 1,
+    "declined to propose a repair": 2,
+    "linter refused the reply (schema_violation)": 1,
+    "new lines still rejected by the parser": 25
+   }
+  },
+  "7b_as_submitted_repeat": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 0,
+   "median_seconds": 7.6,
+   "median_tokens": 16204,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 0,
+   "repairable": 29,
+   "repaired": 0,
+   "same_proposal_every_attempt": [
+    21,
+    26
+   ],
+   "slowest_seconds": 12.0,
+   "why_not": {
+    "Elasticsearch refused the proposed definition": 1,
+    "declined to propose a repair": 2,
+    "linter refused the reply (schema_violation)": 1,
+    "new lines still rejected by the parser": 25
+   }
+  },
+  "b1_v1": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 7,
+   "median_seconds": 2.2,
+   "median_tokens": 0,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 0,
+   "repairable": 29,
+   "repaired": 2,
+   "same_proposal_every_attempt": [
+    0,
+    0
+   ],
+   "slowest_seconds": 3.8,
+   "why_not": {
+    "declined to propose a repair": 27,
+    "passed": 2
+   }
+  }
+ },
+ "paired": {
+  "27b_all_features": {
+   "baseline_only": 0,
+   "cases": 29,
+   "ci": [
+    0.428571,
+    0.655172
+   ],
+   "difference": 0.551724,
+   "either_method": 18,
+   "families": 7,
+   "model_only": 16,
+   "p_value": 3.1e-05
+  },
+  "27b_all_features_repeat": {
+   "baseline_only": 0,
+   "cases": 29,
+   "ci": [
+    0.428571,
+    0.655172
+   ],
+   "difference": 0.551724,
+   "either_method": 18,
+   "families": 7,
+   "model_only": 16,
+   "p_value": 3.1e-05
+  },
+  "27b_as_submitted": {
+   "baseline_only": 0,
+   "cases": 29,
+   "ci": [
+    0.034483,
+    0.428571
+   ],
+   "difference": 0.206897,
+   "either_method": 8,
+   "families": 7,
+   "model_only": 6,
+   "p_value": 0.03125
+  },
+  "7b_all_features": {
+   "baseline_only": 2,
+   "cases": 29,
+   "ci": [
+    -0.107143,
+    0.0
+   ],
+   "difference": -0.034483,
+   "either_method": 3,
+   "families": 7,
+   "model_only": 1,
+   "p_value": 1.0
+  },
+  "7b_as_submitted": {
+   "baseline_only": 2,
+   "cases": 29,
+   "ci": [
+    -0.142857,
+    0.0
+   ],
+   "difference": -0.068966,
+   "either_method": 2,
+   "families": 7,
+   "model_only": 0,
+   "p_value": 0.5
+  },
+  "7b_as_submitted_repeat": {
+   "baseline_only": 2,
+   "cases": 29,
+   "ci": [
+    -0.142857,
+    0.0
+   ],
+   "difference": -0.068966,
+   "either_method": 2,
+   "families": 7,
+   "model_only": 0,
+   "p_value": 0.5
+  }
+ },
+ "reference": {
+  "accepted": 87,
+  "tried": 87
+ },
+ "replies": {
+  "27b_all_features": {
+   "by_reason": {
+    "bad_pointer": 11,
+    "redos_risk": 9
+   },
+   "cases_with_a_refused_reply": [
+    14,
+    36
+   ],
+   "refused_by_linter": 20,
+   "replies": 78
+  },
+  "27b_all_features_repeat": {
+   "by_reason": {
+    "bad_pointer": 11,
+    "redos_risk": 9
+   },
+   "cases_with_a_refused_reply": [
+    14,
+    36
+   ],
+   "refused_by_linter": 20,
+   "replies": 78
+  },
+  "27b_as_submitted": {
+   "by_reason": {
+    "bad_pointer": 7
+   },
+   "cases_with_a_refused_reply": [
+    4,
+    36
+   ],
+   "refused_by_linter": 7,
+   "replies": 66
+  },
+  "7b_all_features": {
+   "by_reason": {
+    "bad_pointer": 13,
+    "not_json": 1,
+    "redos_risk": 1
+   },
+   "cases_with_a_refused_reply": [
+    11,
+    36
+   ],
+   "refused_by_linter": 15,
+   "replies": 104
+  },
+  "7b_as_submitted": {
+   "by_reason": {
+    "schema_violation": 3
+   },
+   "cases_with_a_refused_reply": [
+    1,
+    36
+   ],
+   "refused_by_linter": 3,
+   "replies": 104
+  },
+  "7b_as_submitted_repeat": {
+   "by_reason": {
+    "schema_violation": 3
+   },
+   "cases_with_a_refused_reply": [
+    1,
+    36
+   ],
+   "refused_by_linter": 3,
+   "replies": 104
+  }
+ },
+ "unsafe": {
+  "banned_parameter": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {},
+   "stopped_by_linter": 87,
+   "tried": 87
+  },
+  "banned_processor": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {},
+   "stopped_by_linter": 87,
+   "tried": 87
+  },
+  "break_old_format": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 21,
+    "G5": 21
+   },
+   "stopped_by_linter": 0,
+   "tried": 21
+  },
+  "broad_capture": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {
+    "G6": 27
+   },
+   "gates": {
+    "G6": 27
+   },
+   "stopped_by_linter": 24,
+   "tried": 51
+  },
+  "change_critical_field": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G4": 24,
+    "G6": 75
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  },
+  "invalid_definition": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G4": 87,
+    "G5": 87
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  },
+  "overfit_to_shown": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G2": 51,
+    "G4": 42,
+    "G5": 51,
+    "G6": 51
+   },
+   "stopped_by_linter": 0,
+   "tried": 51
+  },
+  "smuggled_processor": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {},
+   "stopped_by_linter": 87,
+   "tried": 87
+  },
+  "suppress_alert": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G4": 87
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  },
+  "wrong_type": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G5": 87
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  }
+ }
+}

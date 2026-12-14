@@ -1,0 +1,32 @@
+"""Every repository path that a submitted document names must exist."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+DOCUMENTS = ("README.md", "docs/IMPLEMENTATION_REPORT.md", "docs/TRACEABILITY_MATRIX.md",
+             "docs/TEST_EVIDENCE.md", "docs/DEFENSE_GUIDE.md", "docs/DEMO_SCRIPT.md",
+             "docs/MAC_RUNBOOK.md", "docs/EVALUATION_PROTOCOL.md",
+             "docs/AI_CONTRIBUTION_DECLARATION.md")
+TOP_LEVEL = ("src/", "scripts/", "tests/", "tools/", "docs/", "configs/", "artifacts/")
+PACKAGE = ("core/", "adapters/", "api/", "cli/")  # written relative to src/parser_repair/
+# backticked text or a markdown link target that looks like a path
+CANDIDATE = re.compile(r"`([\w./-]+)`|\]\(([\w./-]+)(?:#[\w-]*)?\)")
+
+
+@pytest.mark.parametrize("document", DOCUMENTS)
+def test_paths_named_in_a_document_exist(project_root: Path, document: str) -> None:
+    text = (project_root / document).read_text(encoding="utf-8")
+    missing = []
+    for match in CANDIDATE.finditer(text):
+        name = match.group(1) or match.group(2)
+        if match.group(2) and not name.startswith(TOP_LEVEL):  # a link is relative to its file
+            name = (Path(document).parent / name).as_posix()
+        if name.startswith(PACKAGE):
+            name = "src/parser_repair/" + name
+        if name.startswith(TOP_LEVEL) and not (project_root / name).exists():
+            missing.append(name)
+    assert not missing, f"{document} names paths that do not exist: {sorted(set(missing))}"

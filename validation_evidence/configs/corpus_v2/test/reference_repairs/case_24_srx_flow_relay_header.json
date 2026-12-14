@@ -1,0 +1,20 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-juniper.srx-default",
+   "pointer": "/processors/0",
+   "processor": {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^(?:<%{NONNEGINT}>1 )?%{TIMESTAMP_ISO8601:juniper.srx.timestamp} %{HOSTNAME:observer.hostname} RT_FLOW - %{WORD:juniper.srx.tag} \\[junos@%{INT:juniper.srx.enterprise} %{GREEDYDATA:juniper.srx.pairs}\\]$"
+     ]
+    }
+   }
+  }
+ ],
+ "explanation": "A relay now strips the priority and version, so a line starts with its time."
+}

@@ -1,0 +1,353 @@
+=== new install of the locked packages, then the whole check sequence: 2026-12-12 00:10:43 +0400
+commit: d21e682776aa616a1f73eaf5abafc931d0fcf648  (git clone --no-hardlinks of the working repository, then git checkout --detach d21e682)
+status after checkout: 0 entries
+python: Python 3.11.7, a virtual environment created for this check by: python -m venv
+in the environment before the install: pip==23.2.1
+ setuptools==65.5.0
+ 
+install commands, run in the clone with the environment activated (README, section Install):
+  python -m pip install -r requirements.lock -c requirements-transitive.lock
+  python -m pip install -r requirements-tokenizer.lock -c requirements-transitive.lock
+  pip install --no-build-isolation --no-deps -e .
+  python -m pip check
+packages came from https://pypi.org or from pip's cache of an earlier download of the same files
+result of the install commands: every command exit 0
+Successfully installed Jinja2-3.1.6 MarkupSafe-3.0.3 PyMuPDF-1.26.7 PyYAML-6.0.2 annotated-doc-0.0.4 annotated-types-0.7.0 anyio-4.14.2 attrs-25.4.0 certifi-2026.10.18 charset-normalizer-3.4.4 click-8.1.8 colorama-0.4.6 coverage-7.13.0 fastapi-0.133.0 h11-0.16.0 httpcore-1.0.9 httpx-0.28.1 idna-3.15 iniconfig-2.3.0 jsonschema-4.23.0 jsonschema-specifications-2025.9.1 librt-0.7.4 mypy-1.19.1 mypy_extensions-1.1.0 numpy-2.2.6 packaging-25.0 pandas-2.3.3 pathspec-0.12.1 pillow-13.0.0 pluggy-1.6.0 pydantic-2.12.5 pydantic-core-2.41.5 pygments-2.20.0 pytest-9.0.3 pytest-cov-7.0.0 python-dateutil-2.9.0.post0 pytz-2025.2 referencing-0.37.0 reportlab-4.4.7 rpds-py-0.30.0 ruff-0.14.10 scipy-1.16.3 setuptools-84.1.0 six-1.17.0 starlette-1.3.1 tabulate-0.9.0 typing-extensions-4.15.0 typing-inspection-0.4.2 tzdata-2025.3 uvicorn-0.40.0
+[exit code 0]
+Successfully installed filelock-4.3.0 fsspec-2026.6.0 hf-xet-1.5.0 huggingface-hub-1.15.0 markdown-it-py-4.0.0 mdurl-0.1.2 rich-14.2.0 shellingham-1.5.4 tokenizers-0.22.2 tqdm-4.67.3 typer-0.20.1
+[exit code 0]
+Successfully installed parser-repair-1.0.0
+[exit code 0]
+No broken requirements found.
+[exit code 0]
+installed distributions, python -m pip freeze --all:
+  annotated-doc==0.0.4
+  annotated-types==0.7.0
+  anyio==4.14.2
+  attrs==25.4.0
+  certifi==2026.10.18
+  charset-normalizer==3.4.4
+  click==8.1.8
+  colorama==0.4.6
+  coverage==7.13.0
+  fastapi==0.133.0
+  filelock==4.3.0
+  fsspec==2026.6.0
+  h11==0.16.0
+  hf-xet==1.5.0
+  httpcore==1.0.9
+  httpx==0.28.1
+  huggingface_hub==1.15.0
+  idna==3.15
+  iniconfig==2.3.0
+  Jinja2==3.1.6
+  jsonschema==4.23.0
+  jsonschema-specifications==2025.9.1
+  librt==0.7.4
+  markdown-it-py==4.0.0
+  MarkupSafe==3.0.3
+  mdurl==0.1.2
+  mypy==1.19.1
+  mypy_extensions==1.1.0
+  numpy==2.2.6
+  packaging==25.0
+  pandas==2.3.3
+  -e git+file:///<repository>@d21e682776aa616a1f73eaf5abafc931d0fcf648#egg=parser_repair
+  pathspec==0.12.1
+  pillow==13.0.0
+  pip==23.2.1
+  pluggy==1.6.0
+  pydantic==2.12.5
+  pydantic_core==2.41.5
+  Pygments==2.20.0
+  PyMuPDF==1.26.7
+  pytest==9.0.3
+  pytest-cov==7.0.0
+  python-dateutil==2.9.0.post0
+  pytz==2025.2
+  PyYAML==6.0.2
+  referencing==0.37.0
+  reportlab==4.4.7
+  rich==14.2.0
+  rpds-py==0.30.0
+  ruff==0.14.10
+  scipy==1.16.3
+  setuptools==84.1.0
+  shellingham==1.5.4
+  six==1.17.0
+  starlette==1.3.1
+  tabulate==0.9.0
+  tokenizers==0.22.2
+  tqdm==4.67.3
+  typer==0.20.1
+  typing-inspection==0.4.2
+  typing_extensions==4.15.0
+  tzdata==2025.3
+  uvicorn==0.40.0
+=== 00:10:44 tasks.py all
+All checks passed!
+Success: no issues found in 40 source files
+[ast_check] PASS: checked 40 files, 0 violations
+[lints] PASS: 0 errors
+  - specs_integrity: OK {'spec_files': 16, 'schemas_valid': 14, 'sqlite_tables': 9, 'sqlite_triggers': 23, 'sqlite_indexes': 9}
+  - allowlist_parity: OK {'allowed_processors': ['convert', 'date', 'dissect', 'grok', 'gsub', 'json', 'kv', 'rename', 'set', 'split']}
+  - reason_codes_and_states: OK {'reason_codes_count': 30, 'job_states_count': 11}
+  - mermaid_html_clean: OK {'mermaid_blocks_checked': 16}
+[mutate_check] PASS: 100 killed, 0 timed_out, 0 survived, 0 invalid / 100 total (34 modules) = 100.0% (min 85.0%) in 80.19s
+........................................................................ [  9%]
+........................................................................ [ 18%]
+........................................................................ [ 28%]
+.........................................................ssssss......... [ 37%]
+........................................................................ [ 47%]
+........................................................................ [ 56%]
+........................................................................ [ 66%]
+........................................................................ [ 75%]
+........................................................................ [ 85%]
+........................................................................ [ 94%]
+.........................................                                [100%]
+============================== warnings summary ===============================
+..\venv\Lib\site-packages\fastapi\testclient.py:1
+  <check>\venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=============================== tests coverage ================================
+_______________ coverage: platform win32, python 3.11.7-final-0 _______________
+
+Name                                        Stmts   Miss Branch BrPart  Cover   Missing
+---------------------------------------------------------------------------------------
+src\parser_repair\__init__.py                   7      0      0      0   100%
+src\parser_repair\adapters\__init__.py          3      0      0      0   100%
+src\parser_repair\adapters\base.py             37      0      0      0   100%
+src\parser_repair\adapters\es_docker.py       217      3     86      4    98%   48->47, 72-73, 104, 475->477, 477->481
+src\parser_repair\adapters\es_mock.py        1111     18    498     29    97%   107->109, 124->144, 150->152, 224, 226, 236-237, 429->431, 554, 556, 600->602, 608->610, 733, 818-820, 868, 915, 919, 943-944, 947, 1030->1034, 1079->1085, 1114->1118, 1179->1196, 1181->1196, 1185->1196, 1189->1193, 1287, 1325->1332, 1589->1591, 1770->1776, 1777, 1937->1939
+src\parser_repair\adapters\llm_http.py        735     79    242     44    87%   86, 97, 103, 116, 119, 125, 127, 138, 161-162, 218, 230-239, 278, 284->exit, 317->319, 410, 443->exit, 454->466, 459-460, 486, 489, 492-494, 499, 537, 586, 599, 611-620, 669, 672-673, 694-695, 709->708, 723-724, 751-753, 756-761, 772-773, 805-806, 811->836, 858->864, 862->864, 1030, 1044, 1077-1078, 1084, 1090, 1161, 1166, 1168, 1171, 1186, 1193, 1220, 1231-1233, 1264, 1279, 1285-1288, 1294->1296, 1313->1318, 1374-1375
+src\parser_repair\adapters\llm_mock.py        458     45    210     43    86%   64, 68-69, 77-78, 105, 112, 115, 124->116, 157, 170->189, 178->189, 310-311, 316, 337, 341, 344-347, 370->384, 371->370, 401, 431, 451, 477, 489, 502, 505->503, 515, 526, 529, 532-533, 535, 541, 544->551, 552-554, 573, 585, 623-624, 625->651, 627->651, 632->631, 636, 671, 707, 731->730, 740, 758, 775, 961, 1039->1041
+src\parser_repair\api\__init__.py               3      0      0      0   100%
+src\parser_repair\api\app.py                  544     47    142     20    90%   113-114, 116, 121, 125, 132, 144-145, 156-159, 301, 310-311, 313, 327, 339-340, 345, 367-368, 370, 405, 456, 497, 566, 568->562, 570-574, 634-635, 658-661, 674, 781, 1087->1089, 1283, 1339, 1358-1360, 1373-1374
+src\parser_repair\api\models.py               197      0      4      0   100%
+src\parser_repair\cli\__init__.py               9      0      2      0   100%
+src\parser_repair\cli\main.py                 634     15    120     10    97%   120, 157, 171, 177, 211, 239-240, 278-279, 379->382, 425-426, 728->731, 1158, 1342, 1786, 1849
+src\parser_repair\config.py                   282     15     76     12    92%   72, 102, 117, 192, 194, 204, 355, 368-369, 381-382, 477->493, 491-492, 503->510, 505->510, 507-508
+src\parser_repair\core\__init__.py              1      0      0      0   100%
+src\parser_repair\core\b1_baseline.py         412     32    218     31    88%   64-65, 87-92, 105->101, 112, 126, 128->132, 161->159, 167->164, 173->171, 175->171, 179->178, 186->184, 190-191, 206->229, 232, 312, 315-320, 401, 425->441, 427->441, 486, 514, 518, 563->exit, 590, 602, 608, 616, 644-645, 698, 708, 828
+src\parser_repair\core\backup.py              138      7     38      9    91%   93, 96, 106, 150, 152->exit, 169->175, 195, 198, 260
+src\parser_repair\core\c1_monitor.py          294     22    128     20    89%   92->95, 120, 122, 126-128, 150, 152->148, 185-186, 191-192, 202, 219, 224, 227-228, 387-389, 393->407, 395->407, 425, 450->454, 464, 473->476, 510->513, 513->509, 630-635
+src\parser_repair\core\c2_store.py            368     38    136     19    88%   158, 317, 329, 342, 356, 362-363, 368, 378-379, 385, 387-406, 423, 455, 460-461, 468->465, 471, 507, 547, 576->587, 579, 582-583, 717, 739->741
+src\parser_repair\core\c3_localizer.py        305     25    166     23    88%   81-83, 93-94, 101->103, 105, 116->114, 125-134, 148->150, 158, 166->184, 173->184, 177->184, 179->184, 181->184, 209, 215, 239, 301->298, 405, 537, 551, 570, 590, 602->604
+src\parser_repair\core\c4_adapter.py          136      6     46      4    95%   144, 153, 160, 171, 230-231
+src\parser_repair\core\c5_linter.py          1185     89    736     90    90%   215, 232, 236, 260, 264, 276, 284, 335, 397, 401, 409, 413, 415, 443, 469, 482, 488-492, 496, 504, 514, 518, 526, 533, 535, 538, 547, 551, 580->584, 585-589, 603->652, 630->632, 633-636, 641->643, 644, 653, 698, 704, 712->711, 717, 723, 731->730, 736, 761, 763->767, 765->763, 792, 821->820, 823->821, 843, 1018, 1033-1034, 1043, 1051-1052, 1060, 1112, 1117, 1120, 1131, 1133, 1135, 1137, 1140-1141, 1150, 1158-1159, 1171, 1174, 1186, 1202, 1216->1220, 1222, 1229, 1255, 1299->1297, 1315, 1341->1339, 1520, 1542, 1776, 1821->1864, 1876->exit, 1921, 1957->1956, 2066, 2084-2093, 2104, 2208->2177, 2221, 2224, 2248->2222, 2271, 2334, 2341
+src\parser_repair\core\c6_c7_gates.py         884     58    436     78    89%   226, 229, 236->244, 239->244, 241-242, 303->317, 310->317, 312->317, 314-315, 329, 372->380, 376, 386, 393, 396, 402, 414, 441->438, 442->441, 450-453, 455->446, 456->455, 466->461, 501, 504, 508->499, 513->511, 517->499, 523->499, 526, 542, 596, 601, 605->599, 620->622, 630->617, 638, 685, 704-705, 707-708, 710-712, 714-715, 721-722, 723->728, 725->727, 740, 746, 748, 750, 753, 763, 777, 800->792, 841, 844, 848->839, 854, 899->898, 904->903, 908->919, 913->911, 917->919, 942, 947, 972, 1001, 1003->999, 1009->1008, 1063, 1065->1064, 1071->1068, 1078->1077, 1086->1079, 1110, 1207-1208, 1255->1262, 1283, 1411, 1447, 1523
+src\parser_repair\core\c8_report.py           275     19     70     15    90%   89, 96, 125, 142, 172, 483, 503, 562-563, 577, 594, 779, 781-782, 788, 890, 897, 951, 957
+src\parser_repair\core\c9_release.py          513      8    140      8    98%   68->76, 372, 460, 614, 1153->1168, 1386, 1398, 1864->1867, 2031-2037
+src\parser_repair\core\cas.py                 145     22     42      5    83%   43-47, 91-92, 137-146, 152->160, 153->158, 181-182, 200-201, 228->249, 239-240, 260->259
+src\parser_repair\core\control_plane.py       504     22    232     33    93%   74, 96->100, 99, 106, 243-244, 260-262, 266-267, 270, 311, 324->330, 326->330, 330->323, 332->323, 386->388, 390, 399->410, 401->400, 403->400, 447->466, 451->448, 453->448, 479, 482, 501->515, 503->502, 509->502, 576->588, 578->588, 581->588, 583-584, 607->609, 817->812, 878-882, 884->886, 895->894, 925
+src\parser_repair\core\db.py                  433     28    120     16    92%   150-162, 244->235, 322->324, 343-344, 349-350, 369-370, 395, 416, 429->442, 432->435, 437->440, 455, 464, 474-475, 486-487, 646, 676, 683, 690, 826, 899, 1117, 1203
+src\parser_repair\core\es_access.py            68      4     12      2    92%   140, 151-152, 162
+src\parser_repair\core\evaluator.py           517     28    180     31    92%   136, 259, 339, 353, 362, 391, 418, 456, 462->467, 468, 538, 581, 600, 605, 608, 610, 625, 627, 687, 690, 844, 846, 849, 851, 853, 857, 864, 868, 1065
+src\parser_repair\core\evidence_export.py     326     26    158     23    90%   285, 298, 316->327, 320, 324, 333->331, 337, 347->349, 353->355, 357, 429->428, 436->446, 439-440, 468->482, 480-481, 507, 525->524, 589, 602, 605-606, 609-610, 612-613, 715, 726, 732-733, 739, 746-747
+src\parser_repair\core\grok_mapping.py        388     33    196     27    88%   241, 265, 270, 276, 284, 392, 402-406, 421, 424, 426, 483-486, 504, 517, 523-524, 553-556, 558, 563, 621->635, 636->561, 678->685, 708, 712, 717, 741->734, 747-748, 766
+src\parser_repair\core\outbox.py              300     32    106     18    86%   115, 124, 140-144, 148-149, 152, 250, 296-302, 381, 383, 385, 388-389, 392, 394, 401, 408, 410, 494, 499, 539-540, 587
+src\parser_repair\core\platform_io.py         369     30    118     14    90%   92, 146-147, 169, 203, 210-213, 347, 374-380, 388-389, 396, 407, 560-565, 591, 634->632, 638-639, 661-662, 685-686, 707
+src\parser_repair\core\reconcile.py           110     12     42      7    86%   122->125, 137-143, 166-179, 234, 242, 244-246, 288->287, 293->292
+src\parser_repair\core\repair_case.py         229      7     88      7    96%   106, 130, 161, 165, 192, 203->200, 402, 446
+src\parser_repair\core\rsigma_runner.py       395     31    202     28    89%   80-82, 101-102, 103->105, 116->exit, 134, 138-139, 145, 148, 153->156, 159, 178, 180, 224, 241, 262->258, 264->266, 267-272, 278, 290, 303, 332-333, 366, 371, 386, 408, 411, 441, 504, 556
+src\parser_repair\core\schemas.py             154      9     62      6    93%   36-38, 40-42, 164, 199, 208, 227->218
+src\parser_repair\core\startup_check.py       303      1     86      3    99%   69, 409->411, 696->712
+src\parser_repair\core\worker.py              781     47    232     40    91%   97, 107, 122-129, 147-148, 408, 420->422, 455->458, 459->exit, 472-475, 484, 583, 597-599, 628, 637, 693, 775, 816, 829->833, 859, 888-890, 986->991, 992, 1206, 1253, 1289-1295, 1344, 1422, 1539-1541, 1762, 1794->1808, 1911->1914, 2040, 2058, 2082->2088, 2110, 2307->2320, 2350, 2395, 2405, 2529
+src\parser_repair\errors.py                    84      1      6      1    98%   180
+---------------------------------------------------------------------------------------
+TOTAL                                       13854    859   5376    720    91%
+Coverage XML written to file <check>\clone\artifacts\tmpvk5k1j35\coverage.xml
+Required test coverage of 85% reached. Total coverage: 91.34%
+755 passed, 6 skipped, 1 warning in 317.34s (0:05:17)
+[validate_iac] PASS: 0 errors
+  - terraform: OK {'files_checked': ['main.tf', 'outputs.tf', 'variables.tf', 'versions.tf'], 'tfvars_example_present': True, 'tmpfs_mode_bound_to_var': True, 'es_digest_required_input': True, 'es_digest_is_placeholder': False, 'terraform_cli': 'not_installed'}
+  - compose: OK {'services': ['eval-es', 'mock-llm', 'sandbox-es', 'workbench-api'], 'docker_compose_cli': 'validated', 'use_http_mock_llm_configured': True}
+  - dockerfile: OK {'stages': 2, 'pip_installs': 3, 'lockfiles_used': ['requirements-api.lock'], 'has_healthcheck': True}
+<check>\venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+job failing: [dependency_error] ES node unreachable: eval-es
+job failing: [dependency_error] Mock LLM service is stopped
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+API lifespan startup_check latched refuse_run=True (errors=2)
+Reconcile detected out-of-band pipeline mutation stream=cisco-asa expected=sha256:e3ab01e9486438a964104b1867cf2bc4579001b750d10c467dc1120e7156750e live=sha256:6a971101ee2052e6e5fc0cc20fd27b34915c0f3365129616fd5ed04018b3cf7f
+Reconcile raising refuse_run alarm reason=unapproved_write
+Activation refused for job=chaos-job-4-approved: refuse_run is active
+Activation job=chaos-job-5-readback stream=cisco-asa readback mismatch expected=sha256:db69cd84e5b692fe3c31909d0c429a95160a42556ead1fe85a82c893fb2357c4 actual=sha256:c97123e7331e8f6dd701cd1017b0b49ca38b67697bd2f642f3f30e85ba596b21
+Active approval revoked (sha256:9a8a83b351ee633391fa4e37c562eb7f694aec3e43cdc3ce3d7def3dd7f9dc63); raising refuse_run alarm
+Active approval revoked (sha256:95d1bc6101f9d8e573c9a6a226feb76a4c57ebd7fbf5b9d954dc0da3791d6a5b); raising refuse_run alarm
+Active approval revoked (sha256:4b0c60b5684166a318a86d1e6d8c0d98720e307aab66ce46acda8d63b8e604f1); raising refuse_run alarm
+Restore exhausted for stream=cisco-asa reason=outcome_alarm
+[chaos_break_test] PASS: 8/8 drills passed in 5.58s -> <check>/clone/artifacts/chaos_report.json
+  [1] eval_es_down_dependency_error: OK (0.42s)
+  [2] llm_down_b1_v1_fallback: OK (0.69s)
+  [3] cas_tamper_refuse_run: OK (0.67s)
+  [4] oob_write_reconcile_restore_ack: OK (0.66s)
+  [5] readback_mismatch_t12b_reinstall: OK (0.61s)
+  [6] double_outcome_alarm_monotonic_rollback: OK (1.36s)
+  [7] os_hard_kill_sqlite_write_lock_recovery: OK (0.78s)
+  [8] os_hard_kill_cas_publish_orphan_cleanup: OK (0.20s)
+[run_benchmark] PASS (mock): 16 cases, 64 rows in 17.58s (git_dirty=True)
+  C4 pass rate: 93.8% (95% CI [78.6%, 100.0%])
+  B1 v1 pass rate: 68.8% (95% CI [38.5%, 92.3%])
+  Paired gain: +25.0% (95% CI [+4.0%, +57.1%]) | Observed direction=c4_higher | Verdict=Inconclusive
+[make_figures] PASS (reportlab_vector, mocked=True): wrote 8 figure files and 2 tables
+[sbom_and_audit] PASS: wrote 50 CycloneDX 1.5 components to <check>/clone/artifacts/sbom.cdx.json and audit to <check>/clone/artifacts/dep_audit.json (transitive_pins=50, mismatches=0)
+<check>\venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+job failing: [dependency_error] ES node unreachable: eval-es
+job failing: [dependency_error] Mock LLM service is stopped
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+Startup CAS verification failed with 2 error(s)
+Startup check raising refuse_run alarm reason=refuse_run
+API lifespan startup_check latched refuse_run=True (errors=2)
+Reconcile detected out-of-band pipeline mutation stream=cisco-asa expected=sha256:e3ab01e9486438a964104b1867cf2bc4579001b750d10c467dc1120e7156750e live=sha256:6a971101ee2052e6e5fc0cc20fd27b34915c0f3365129616fd5ed04018b3cf7f
+Reconcile raising refuse_run alarm reason=unapproved_write
+Activation refused for job=chaos-job-4-approved: refuse_run is active
+Activation job=chaos-job-5-readback stream=cisco-asa readback mismatch expected=sha256:db69cd84e5b692fe3c31909d0c429a95160a42556ead1fe85a82c893fb2357c4 actual=sha256:c97123e7331e8f6dd701cd1017b0b49ca38b67697bd2f642f3f30e85ba596b21
+Active approval revoked (sha256:0902e567ec619d43ce703eb520c9b3b5532ae8755a9745bed50d6ccfae4e4aaa); raising refuse_run alarm
+Active approval revoked (sha256:e9f68f9839c8635e024705dbaf320374c39ccd2e881d20d74086e45eaf1d7c48); raising refuse_run alarm
+Active approval revoked (sha256:72b1ee95bb70c96a54dfad00e6ae109318043483206728e98301db82aba7ad5f); raising refuse_run alarm
+Restore exhausted for stream=cisco-asa reason=outcome_alarm
+==============================================================================
+MAAI-7102-002 | AI-Assisted Security-Log Parser Repair — Live Turnkey Demo
+[TIER 1 SANDBOX DEMO — MOCKED ADAPTERS; LIVE MAC T2 PENDING]
+==============================================================================
+
+[Step 1/7] Auditing local zero-egress IaC (Terraform, Compose, Dockerfile)...
+  PASS: kreuzwerker/docker only, --network none, memory=3072, tmpfs /run/cm4, 0 cloud providers
+
+[Step 2/7] Booting real loopback FastAPI control plane on http://127.0.0.1:8000...
+  PASS: GET /health -> 200 ({'status': 'ok', 'adapter_mode': 'mock', 'rsigma_mode': 'mock', 'sqlite_ok': True, 'api_token_ok': True, 'chain_head_seq': 0, 'refuse_run': False, 'eval_es_ok': True, 'sandbox_es_ok': True, 'llm_ok': True, 'display_banner': '[MOCKED] Tier 1 simulated adapters active'})
+
+[Step 3/7] Proving authentication boundary (401 unauth vs 403 bad vs 200 valid)...
+  PASS: GET /v1/jobs -> 401 (no token), 403 (bad token), 200 (valid bearer)
+
+[Step 4/7] Executing Cisco ASA %FTD-6-302013 repair lifecycle (C1 -> C9)...
+  [baseline] P0 approved (seq=1, sha=sha256:e3ab01e94864...)
+  [C1 scan] Detected 1 drift incident(s): ['case-d6e30e99c2206421']
+  [C3-C7] Job job-d25c6c417adf reached `awaiting_review` in 2 attempts (Attempt 1 C5 rejected -> Attempt 2 G1-G6 PASS; receipt=sha256:1596a745f165...)
+  [C8 HTML] Verified static escaped HTML report with deny-all CSP & [MOCKED] badge
+  [C8 approve] Approved exact receipt -> state=approved
+  [C9 activate] Activated on sandbox-es with canonical PUT->GET read-back (seq=2, parser=sha256:db69cd84e5b6...)
+
+[Step 5/7] Exporting tamper-evident job evidence archive...
+  PASS: Verified 20 files in evidence_job-d25c6c417adf.zip via verify_evidence_zip + standalone verify.py (manifest=sha256:6151743a5e7a...)
+
+[Step 6/7] Executing all 8 'Break the System' Chaos drills (the 6 of Lecture 9 and 2 that kill a real process)...
+  PASS: 8/8 Chaos drills passed
+
+[Step 7/7] Running ADR-020 AST gate & submission verifier...
+
+=== DEMO COMPLETE: ALL 7 STAGES PASSED in 13.42s ===
+[verify_submission] PASS (strict=True): 0 errors, 0 warnings
+  historical spikes ref: ARCHITECTURE_FIXED.md Appendix C.2 (validation/ present=False)
+  - docs_specs_immutable: OK
+  - ast_check: OK
+  - lints: OK
+  - validate_iac: OK
+  - sbom: OK
+  - dep_audit: OK
+  - mutation_report: OK
+  - chaos_report: OK
+  - runs_csv: OK
+  - paired_summary_matches_runs: OK
+  - figures: OK
+  - tables: OK
+  - study_dev_analysis_matches_evidence: OK
+  - study_test_analysis_matches_evidence: OK
+  - study_test_opaque_names_analysis_matches_evidence: OK
+  - study_thinking_trial_analysis_matches_evidence: OK
+  - study_mac_analysis_matches_evidence: OK
+  - implementation_report_pdf: OK
+  - documents_without_placeholders: OK
+  - xml_metadata_sanitized: OK
+  - test_and_coverage_evidence: OK
+  - full_test_run_provenance: OK
+  - historical_windows_spikes: OK
+  - archive: OK (296 files -> artifacts/validation-artifacts.zip)
+
+=== [ruff] ===
+$ <check>\venv\Scripts\python.exe -m ruff check src/parser_repair tests tools scripts
+--- [ruff] PASS (0.50s) ---
+
+=== [mypy] ===
+$ <check>\venv\Scripts\python.exe -m mypy src/parser_repair
+--- [mypy] PASS (9.03s) ---
+
+=== [ast-check] ===
+$ <check>\venv\Scripts\python.exe tools/ast_check.py
+--- [ast-check] PASS (1.11s) ---
+
+=== [spec-lints] ===
+$ <check>\venv\Scripts\python.exe tools/lints.py
+--- [spec-lints] PASS (0.69s) ---
+
+=== [mutate-check] ===
+$ <check>\venv\Scripts\python.exe tools/mutate_check.py --min-kill 0.85
+--- [mutate-check] PASS (80.58s) ---
+
+=== [pytest-cov] ===
+$ <check>\venv\Scripts\python.exe -m pytest tests --cov=parser_repair --cov-branch --cov-report=term-missing --cov-report=xml:<check>\clone\artifacts\tmpvk5k1j35\coverage.xml --junitxml=<check>\clone\artifacts\tmpvk5k1j35\pytest.xml --cov-fail-under=85
+--- [pytest-cov] PASS (319.64s) ---
+
+=== [validate-iac] ===
+$ <check>\venv\Scripts\python.exe tools/validate_iac.py --out artifacts/iac_audit.json
+--- [validate-iac] PASS (0.58s) ---
+
+=== [chaos-suite] ===
+$ <check>\venv\Scripts\python.exe scripts/chaos_break_test.py --output artifacts/chaos_report.json
+--- [chaos-suite] PASS (6.41s) ---
+
+=== [benchmark-16] ===
+$ <check>\venv\Scripts\python.exe scripts/run_benchmark.py --mode mock --out artifacts/runs.csv --summary artifacts/eval_summary.json
+--- [benchmark-16] PASS (18.00s) ---
+
+=== [make-figures] ===
+$ <check>\venv\Scripts\python.exe scripts/make_figures.py --input artifacts/runs.csv --summary artifacts/eval_summary.json --out-dir artifacts/figures --tables-dir artifacts/tables
+--- [make-figures] PASS (1.42s) ---
+
+=== [sbom-and-audit] ===
+$ <check>\venv\Scripts\python.exe tools/sbom_and_audit.py --sbom artifacts/sbom.cdx.json --audit artifacts/dep_audit.json
+--- [sbom-and-audit] PASS (0.33s) ---
+
+=== [simulated-walkthrough] ===
+$ <check>\venv\Scripts\python.exe scripts/simulated_walkthrough.py --headless
+--- [simulated-walkthrough] PASS (14.55s) ---
+
+=== [evidence-doc] ===
+$ <check>\venv\Scripts\python.exe tools/evidence_doc.py
+--- [evidence-doc] PASS (0.12s) ---
+
+=== [verify-submission] ===
+$ <check>\venv\Scripts\python.exe tools/verify_submission.py --strict --build-zip artifacts/validation-artifacts.zip
+--- [verify-submission] PASS (6.39s) ---
+=== 00:18:28 tasks.py all exit=0
+status after the checks: 21 entries
+ M artifacts/archive_summary.json
+ M artifacts/chaos_report.json
+ M artifacts/coverage.xml
+ M artifacts/dep_audit.json
+ M artifacts/eval_summary.json
+ M artifacts/figures/fig1_paired_pass_rate.pdf
+ M artifacts/figures/fig2_failure_taxonomy.pdf
+ M artifacts/figures/fig3_latency_ecdf.pdf
+ M artifacts/figures/fig3_latency_ecdf.png
+ M artifacts/figures/fig4_pareto_frontier.pdf
+ M artifacts/figures/fig4_pareto_frontier.png
+ M artifacts/iac_audit.json
+ M artifacts/mutation_report.json
+ M artifacts/pytest.xml
+ M artifacts/runs.csv
+ M artifacts/sbom.cdx.json
+ M artifacts/tables/eval_summary.md
+ M artifacts/tables/eval_summary.tex
+ M artifacts/test_run_receipt.json
+ M artifacts/validation-artifacts.zip
+ M artifacts/verification_report.json
+FRESH INSTALL CHECK FINISHED exit=0

@@ -1,0 +1,136 @@
+"""A live run publishes only a complete set of passing real-engine tests."""
+
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+
+from tools import suite_receipt, tasks
+
+FIRST = '<testcase classname="tests.live.test_real" name="test_first"/>'
+SECOND = FIRST.replace("test_first", "test_second")
+
+
+def _report(cases: str = FIRST + SECOND, count: int = 2, skipped: int = 0) -> str:
+    return ('<testsuites><testsuite hostname="private-host" errors="0" failures="0" '
+            f'tests="{count}" skipped="{skipped}">{cases}</testsuite></testsuites>')
+
+
+def _simulate_pytest(monkeypatch: pytest.MonkeyPatch, root: Path, xml: str | None,
+                     rc: int = 0) -> Path:
+    monkeypatch.setattr(tasks, "PROJECT_ROOT", root)
+    (root / "pyproject.toml").write_text("[project]", encoding="utf-8")
+    artifacts = root / "artifacts"
+    artifacts.mkdir()
+    live = artifacts / "pytest_live.xml"
+    live.write_bytes(b"last good report")
+    (artifacts / "pytest.xml").write_bytes(b'<testsuite hostname="other-run"/>')
+
+    def collect(directory: Path, *, live_only: bool = False) -> dict[str, int | str]:
+        assert directory == root and live_only
+        return suite_receipt.inventory([("tests.live.test_real", "test_first"),
+                                        ("tests.live.test_real", "test_second")])
+
+    def run(cmd: list[str], **_kwargs: object) -> CompletedProcess[bytes]:
+        assert "tests/live" in cmd
+        if xml is not None:
+            dest = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--junitxml="))
+            (root / dest).write_text(xml, encoding="utf-8")
+        return CompletedProcess(cmd, rc)
+
+    monkeypatch.setattr(suite_receipt, "collect_inventory", collect)
+    monkeypatch.setattr(tasks.subprocess, "run", run)
+    return live
+
+
+@pytest.mark.parametrize("xml", [
+    None, "<testsuites>", "<testsuites/>", _report("", 0),
+    _report(FIRST, 1), _report(FIRST + FIRST), _report(count=3),
+    _report(skipped=1), _report((FIRST + SECOND).replace("/>", "><skipped/></testcase>"), skipped=2),
+    _report(FIRST + SECOND.replace("/>", "><skipped/></testcase>"), skipped=1),
+    _report(FIRST + SECOND.replace("/>", "><skipped/></testcase>")),
+    _report(FIRST + SECOND.replace("/>", "><failure/></testcase>")),
+    _report().replace('errors="0"', 'errors="1"'),
+    _report().replace('failures="0"', 'failures="1"'),
+    _report().replace("tests.live", "tests.unit"),
+], ids=["missing", "malformed", "empty", "zero", "deselected", "duplicated", "miscounted",
+        "skip-count", "all-skipped", "some-skipped", "hidden-skip", "hidden-failure",
+        "error", "failure", "other-suite"])
+def test_live_task_refuses_incomplete_or_invalid_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    xml: str | None,
+) -> None:
+    live = _simulate_pytest(monkeypatch, tmp_path, xml)
+    assert tasks.main(["live-test"]) != 0
+    captured = capsys.readouterr()
+    assert "live-test" in captured.err and "PASS" not in captured.out
+    assert live.read_bytes() == b"last good report"
+
+
+def test_live_task_preserves_pytest_failure_and_previous_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = _simulate_pytest(monkeypatch, tmp_path, "<truncated", rc=3)
+    assert tasks.main(["live-test"]) == 3
+    assert live.read_bytes() == b"last good report"
+
+
+def test_live_task_reports_collection_failure_and_keeps_the_previous_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    live = _simulate_pytest(monkeypatch, tmp_path, _report())
+
+    def failed_collection(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("independent collection failed")
+
+    monkeypatch.setattr(suite_receipt, "collect_inventory", failed_collection)
+    assert tasks.main(["live-test"]) != 0
+    assert "independent collection failed" in capsys.readouterr().err
+    assert live.read_bytes() == b"last good report"
+
+
+def test_live_task_only_replaces_the_live_report_and_sanitizes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = _simulate_pytest(monkeypatch, tmp_path, _report())
+    assert tasks.main(["live-test"]) == 0
+    assert live.read_text(encoding="utf-8") == _report().replace("private-host", "redacted-host")
+    assert (live.parent / "pytest.xml").read_bytes() == b'<testsuite hostname="other-run"/>'
+
+
+def test_live_inventory_ignores_pytest_filters_and_excludes_unit_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "__init__.py").touch()
+    (tools / "suite_receipt.py").write_bytes(Path(suite_receipt.__file__).read_bytes())
+    live = tmp_path / "tests" / "live"
+    live.mkdir(parents=True)
+    (live / "test_real.py").write_text("def test_first(): pass\ndef test_second(): pass\n",
+                                       encoding="utf-8")
+    (live.parent / "test_unit.py").write_text("def test_unit(): pass\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k first")
+    expected = [("tests.live.test_real", "test_first"), ("tests.live.test_real", "test_second")]
+    assert suite_receipt.collect_inventory(tmp_path, live_only=True) == suite_receipt.inventory(expected)
+    assert suite_receipt.collect_inventory(tmp_path) == suite_receipt.inventory(
+        [*expected, ("tests.test_unit", "test_unit")])
+
+
+@pytest.mark.parametrize("change", ["source", "report", "failed-rerun"])
+def test_live_proof_is_current_and_invalidated_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    live = _simulate_pytest(monkeypatch, tmp_path, _report())
+    assert tasks.main(["live-test"]) == 0
+    assert suite_receipt.check_live_receipt(tmp_path, live.parent)[0]
+    if change == "source":
+        (tmp_path / "pyproject.toml").write_text("modified", encoding="utf-8")
+    elif change == "report":
+        live.write_text(_report(FIRST, 1), encoding="utf-8")
+    else:
+        monkeypatch.setattr(tasks.subprocess, "run",
+                            lambda *_a, **_kw: CompletedProcess([], 1))
+        assert tasks.main(["live-test"]) != 0
+        assert live.is_file()
+    assert not suite_receipt.check_live_receipt(tmp_path, live.parent)[0]

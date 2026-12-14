@@ -1,0 +1,27 @@
+"""The two small computations of the post-hoc checks, on inputs small enough to check by hand."""
+
+from __future__ import annotations
+
+import pytest
+
+from scripts.post_hoc_checks import seen_new, t_interval
+
+
+def test_t_interval_over_a_few_family_differences() -> None:
+    # mean 2, standard deviation 1, three values: half width = t(0.975, 2 df) / sqrt(3)
+    half = 4.303 / 3 ** 0.5
+    assert t_interval([1.0, 2.0, 3.0]) == pytest.approx((2.0, 2.0 - half, 2.0 + half))
+    # the seven family differences of the scored test set, in points: 55 (39 to 71)
+    mean, low, high = t_interval([0.5, 0.6, 0.5, 0.75, 0.5, 0.75, 0.25])
+    assert [round(100 * x) for x in (mean, low, high)] == [55, 39, 71]
+
+
+def test_seen_new_splits_only_the_repairable_cases_by_kind_of_change() -> None:
+    rows = [
+        {"reference_outcome": "pass", "drift_class": "separator", "outcome": "passed"},
+        {"reference_outcome": "pass", "drift_class": "separator", "outcome": "gates_failed"},
+        {"reference_outcome": "pass", "drift_class": "token_added", "outcome": "passed"},
+        # a no-repair case is not a repair that could have been made: it is left out
+        {"reference_outcome": "abstain", "drift_class": "information_lost", "outcome": "abstained"},
+    ]
+    assert seen_new(rows, {"separator"}) == {True: [1, 2], False: [1, 1]}

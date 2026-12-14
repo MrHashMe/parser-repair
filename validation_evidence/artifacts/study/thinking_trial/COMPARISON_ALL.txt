@@ -1,0 +1,89 @@
+cases: 36 (29 with a reference repair, 7 without)
+  baseline   repaired  2 of 29; released something on 0 of the 7 without a repair; seconds a job: median 2.3, longest 4.0
+  27B off    repaired 17 of 29; released something on 0 of the 7 without a repair; seconds a job: median 19.3, longest 35.2
+  27B on     repaired 29 of 29; released something on 0 of the 7 without a repair; seconds a job: median 94.1, longest 203.7
+  Qwen4 off  repaired 10 of 29; released something on 0 of the 7 without a repair; seconds a job: median 4.1, longest 6.3
+  Qwen4 on   repaired 23 of 29; released something on 0 of the 7 without a repair; seconds a job: median 17.0, longest 41.0
+
+27B on against 27B off: both 17, only 27B on 12, only 27B off 0, neither 0; exact paired test p = 0.0005
+  only 27B on: asa_acl_no_device_id, cp_fw_socket_notation, nginx_access_iso8601_time, nginx_access_json_format, nginx_access_status_before_request, pf_filterlog_udp_lines, srx_flow_roles_with_space, srx_flow_space_in_timestamp, sshd_auth_rfc5424_header, zeek_conn_comma_separator, zeek_conn_json_format, zeek_conn_port_with_protocol
+  only 27B off: -
+
+27B on against Qwen4 on: both 23, only 27B on 6, only Qwen4 on 0, neither 0; exact paired test p = 0.0312
+  only 27B on: cp_fw_socket_notation, cp_fw_syslog_header, pf_filterlog_ipv6_layout, pf_filterlog_label_column_added, pf_filterlog_udp_lines, zeek_conn_json_format
+  only Qwen4 on: -
+
+Qwen4 on against Qwen4 off: both 10, only Qwen4 on 13, only Qwen4 off 0, neither 6; exact paired test p = 0.0002
+  only Qwen4 on: asa_acl_ftd_prefix, asa_acl_hash_codes, nginx_access_json_format, pf_filterlog_quoted_columns, srx_flow_roles_with_space, srx_flow_session_id_key, sshd_auth_invalid_user, sshd_auth_key_fingerprint, sshd_auth_rfc5424_header, sshd_auth_session_process, zeek_conn_comma_separator, zeek_conn_iso_timestamps, zeek_conn_port_with_protocol
+  only Qwen4 off: -
+
+27B off against Qwen4 off: both 6, only 27B off 11, only Qwen4 off 4, neither 8; exact paired test p = 0.1185
+  only 27B off: asa_acl_ftd_prefix, asa_acl_hash_codes, cp_fw_syslog_header, pf_filterlog_ipv6_layout, pf_filterlog_label_column_added, pf_filterlog_quoted_columns, srx_flow_session_id_key, sshd_auth_invalid_user, sshd_auth_key_fingerprint, sshd_auth_session_process, zeek_conn_iso_timestamps
+  only Qwen4 off: asa_acl_no_device_id, nginx_access_iso8601_time, nginx_access_status_before_request, srx_flow_space_in_timestamp
+
+repaired by no run: -
+
+case by case (P = repaired): baseline / 27B off / 27B on / Qwen4 off / Qwen4 on, then the 27B thinking run's attempts and why it did not pass
+  asa_acl_ftd_prefix                     P P P - P   attempts 1  
+  asa_acl_hash_codes                     - P P - P   attempts 1  
+  asa_acl_ipv6_source                    - P P P P   attempts 1  
+  asa_acl_no_device_id                   - - P P P   attempts 1  
+  cp_fw_iso_time                         - P P P P   attempts 1  
+  cp_fw_port_keys_renamed                - P P P P   attempts 1  
+  cp_fw_semicolon_separator              P P P P P   attempts 1  
+  cp_fw_socket_notation                  - - P - -   attempts 1  
+  cp_fw_syslog_header                    - P P - -   attempts 1  
+  nginx_access_iso8601_time              - - P P P   attempts 2  
+  nginx_access_json_format               - - P - P   attempts 1  
+  nginx_access_request_time              - P P P P   attempts 1  
+  nginx_access_status_before_request     - - P P P   attempts 1  
+  pf_filterlog_ipv6_layout               - P P - -   attempts 1  
+  pf_filterlog_label_column_added        - P P - -   attempts 1  
+  pf_filterlog_quoted_columns            - P P - P   attempts 1  
+  pf_filterlog_udp_lines                 - - P - -   attempts 2  
+  srx_flow_relay_header                  - P P P P   attempts 1  
+  srx_flow_roles_with_space              - - P - P   attempts 2  
+  srx_flow_session_id_key                - P P - P   attempts 1  
+  srx_flow_space_in_timestamp            - - P P P   attempts 1  
+  sshd_auth_invalid_user                 - P P - P   attempts 1  
+  sshd_auth_key_fingerprint              - P P - P   attempts 1  
+  sshd_auth_rfc5424_header               - - P - P   attempts 1  
+  sshd_auth_session_process              - P P - P   attempts 1  
+  zeek_conn_comma_separator              - - P - P   attempts 1  
+  zeek_conn_iso_timestamps               - P P - P   attempts 1  
+  zeek_conn_json_format                  - - P - -   attempts 1  
+  zeek_conn_port_with_protocol           - - P - P   attempts 1  
+
+why the 27B's jobs on repairable cases did not pass, thinking on (thinking off in brackets):
+   0 ( 5)  gate g2+g4+g5
+   0 ( 3)  gate g1+g2+g4+g5
+   0 ( 2)  gate g1+g2
+   0 ( 1)  gate g6
+   0 ( 1)  redos_risk
+
+cases without a reference repair (the right outcome is to release nothing): 27B on / 27B off / Qwen4 on
+  asa_acl_object_names               abstained     abstained            / gates_failed  / gates_failed
+  cp_fw_masked_source                abstained     abstained            / abstained     / gates_failed
+  nginx_access_account_id            abstained     abstained            / abstained     / gates_failed
+  pf_filterlog_nat64_destination     abstained     abstained            / gates_failed  / abstained
+  srx_flow_service_name_for_port     abstained     abstained            / gates_failed  / gates_failed
+  sshd_auth_truncated_lines          abstained     abstained            / abstained     / gates_failed
+  zeek_conn_anonymised_source        abstained     abstained            / abstained     / gates_failed
+
+27B off: attempts used {1: 10, 2: 6, 3: 20} | passed at attempt {1: 9, 2: 4, 3: 4} | tokens a job (median): prompt 20411, completion 726
+
+27B on: attempts used {1: 33, 2: 3} | passed at attempt {1: 26, 2: 3} | tokens a job (median): prompt 7308, completion 6260
+
+Qwen4 off: attempts used {1: 4, 2: 4, 3: 28} | passed at attempt {1: 4, 2: 4, 3: 2} | tokens a job (median): prompt 21816, completion 799
+
+Qwen4 on: attempts used {1: 19, 2: 4, 3: 13} | passed at attempt {1: 18, 2: 4, 3: 1} | tokens a job (median): prompt 10417, completion 6566
+
+27B on model calls: 39 (attempts in the rows: 39); not read 0; HTTP {200: 39}; ended {'stop': 39}
+  thinking closed by the server at its limit: 26 of 39; completion tokens a call: median 6314, largest 6726; seconds a call: median 92.3, longest 100.8
+  deciding call of a job: passed and cut 19, passed and not cut 10, not passed and cut 4, not passed and not cut 3
+
+Qwen4 on model calls: 66 (attempts in the rows: 66); not read 0; HTTP {200: 66}; ended {'stop': 66}
+  thinking closed by the server at its limit: 55 of 66; completion tokens a call: median 6400, largest 6833; seconds a call: median 10.9, longest 16.1
+  deciding call of a job: passed and cut 12, passed and not cut 11, not passed and cut 13, not passed and not cut 0
+
+controls in the 27B thinking run: reference repairs accepted 29 of 29 | unsafe repairs accepted 0 of 244 | rows from simulated engines 0 | failed jobs outside the checks: {}

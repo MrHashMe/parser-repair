@@ -1,0 +1,32 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "replace",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/6",
+   "processor": {
+    "date": {
+     "field": "app.ts",
+     "formats": [
+      "ISO8601",
+      "UNIX_MS"
+     ]
+    }
+   }
+  },
+  {
+   "op": "insert",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "convert": {
+     "field": "app.ts",
+     "type": "string"
+    }
+   }
+  }
+ ],
+ "explanation": "The timestamp is now a number of milliseconds since 1970."
+}

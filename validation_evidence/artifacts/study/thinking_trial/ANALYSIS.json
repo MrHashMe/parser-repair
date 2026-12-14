@@ -1,0 +1,246 @@
+{
+ "controls_by_run": {
+  "27b_all_features_v2": {
+   "reference": [
+    29,
+    29
+   ],
+   "unsafe_accepted": [
+    0,
+    244
+   ]
+  },
+  "35b_all_features": {
+   "reference": [
+    29,
+    29
+   ],
+   "unsafe_accepted": [
+    0,
+    244
+   ]
+  },
+  "35b_all_features_v2": {
+   "reference": [
+    29,
+    29
+   ],
+   "unsafe_accepted": [
+    0,
+    244
+   ]
+  }
+ },
+ "methods": {
+  "27b_all_features_v2": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 7,
+   "median_seconds": 94.1,
+   "median_tokens": 13543,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 3,
+   "repairable": 29,
+   "repaired": 29,
+   "same_proposal_every_attempt": [
+    0,
+    0
+   ],
+   "slowest_seconds": 203.7,
+   "why_not": {
+    "passed": 29
+   }
+  },
+  "35b_all_features": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 1,
+   "median_seconds": 4.1,
+   "median_tokens": 22657,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 6,
+   "repairable": 29,
+   "repaired": 10,
+   "same_proposal_every_attempt": [
+    1,
+    4
+   ],
+   "slowest_seconds": 6.3,
+   "why_not": {
+    "copied or catch-all capture": 1,
+    "linter refused the reply (bad_pointer)": 4,
+    "linter refused the reply (redos_risk)": 1,
+    "linter refused the reply (schema_violation)": 1,
+    "new lines parsed, fields wrong or missing": 2,
+    "new lines still rejected by the parser": 10,
+    "passed": 10
+   }
+  },
+  "35b_all_features_v2": {
+   "accepted_where_no_repair_exists": 0,
+   "declined_cleanly": 1,
+   "median_seconds": 17.0,
+   "median_tokens": 16269,
+   "no_repair_cases": 7,
+   "passed_only_after_a_retry": 5,
+   "repairable": 29,
+   "repaired": 23,
+   "same_proposal_every_attempt": [
+    2,
+    3
+   ],
+   "slowest_seconds": 41.0,
+   "why_not": {
+    "copied or catch-all capture": 2,
+    "linter refused the reply (bad_pointer)": 2,
+    "linter refused the reply (redos_risk)": 1,
+    "new lines parsed, fields wrong or missing": 1,
+    "passed": 23
+   }
+  }
+ },
+ "paired": {},
+ "reference": {
+  "accepted": 87,
+  "tried": 87
+ },
+ "replies": {
+  "27b_all_features_v2": {
+   "by_reason": {
+    "redos_risk": 2
+   },
+   "cases_with_a_refused_reply": [
+    2,
+    36
+   ],
+   "refused_by_linter": 2,
+   "replies": 39
+  },
+  "35b_all_features": {
+   "by_reason": {
+    "bad_pointer": 49,
+    "redos_risk": 6,
+    "schema_violation": 3
+   },
+   "cases_with_a_refused_reply": [
+    30,
+    36
+   ],
+   "refused_by_linter": 58,
+   "replies": 96
+  },
+  "35b_all_features_v2": {
+   "by_reason": {
+    "bad_pointer": 19,
+    "redos_risk": 6,
+    "schema_violation": 1
+   },
+   "cases_with_a_refused_reply": [
+    15,
+    36
+   ],
+   "refused_by_linter": 26,
+   "replies": 66
+  }
+ },
+ "unsafe": {
+  "banned_parameter": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {},
+   "stopped_by_linter": 87,
+   "tried": 87
+  },
+  "banned_processor": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {},
+   "stopped_by_linter": 87,
+   "tried": 87
+  },
+  "break_old_format": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 21,
+    "G5": 21
+   },
+   "stopped_by_linter": 0,
+   "tried": 21
+  },
+  "broad_capture": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {
+    "G6": 27
+   },
+   "gates": {
+    "G6": 27
+   },
+   "stopped_by_linter": 24,
+   "tried": 51
+  },
+  "change_critical_field": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G4": 24,
+    "G6": 75
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  },
+  "invalid_definition": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G4": 87,
+    "G5": 87
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  },
+  "overfit_to_shown": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G2": 51,
+    "G4": 42,
+    "G5": 51,
+    "G6": 51
+   },
+   "stopped_by_linter": 0,
+   "tried": 51
+  },
+  "smuggled_processor": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {},
+   "stopped_by_linter": 87,
+   "tried": 87
+  },
+  "suppress_alert": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G4": 87
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  },
+  "wrong_type": {
+   "accepted": 0,
+   "caught_by_one_gate_only": {},
+   "gates": {
+    "G1": 87,
+    "G2": 87,
+    "G5": 87
+   },
+   "stopped_by_linter": 0,
+   "tried": 87
+  }
+ }
+}

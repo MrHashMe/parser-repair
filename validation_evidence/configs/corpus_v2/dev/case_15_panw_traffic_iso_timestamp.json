@@ -1,0 +1,1016 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-0d7ba56c7320744d",
+ "slug": "panw_traffic_iso_timestamp",
+ "family": "panw_traffic",
+ "drift_kind": "The receive time is now ISO 8601 instead of 2026/11/20 08:15:16.",
+ "drift_class": "timestamp_format",
+ "vendor": "paloalto",
+ "reference_outcome": "pass",
+ "stream": "panw-panos",
+ "base_pipeline": "logs-panw.panos-default",
+ "base_pipeline_body": {
+  "description": "PAN-OS traffic parser",
+  "processors": [
+   {
+    "dissect": {
+     "field": "message",
+     "pattern": "%{panw.version},%{panw.received},%{panw.serial},%{panw.type},%{panw.subtype},%{source.ip},%{destination.ip},%{user.name},%{source.port},%{destination.port},%{network.transport},%{event.action},%{network.bytes}"
+    }
+   },
+   {
+    "date": {
+     "field": "panw.received",
+     "formats": [
+      "yyyy/MM/dd HH:mm:ss"
+     ]
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "destination.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "network.bytes",
+     "type": "long"
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "panw"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:8ea604a6cefae4e064a600647646ea0f1716e7f7eb11de3e0374251fabafdc40",
+ "incident_sha256": "sha256:ad01e6542503d3e75c133ab7717a8bc8ac67851361c4d65efc31cd90d87657f3",
+ "created_at": "2026-12-07T00:00:00Z",
+ "index_name": "logs-panw.panos-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "@timestamp": {
+    "type": "date"
+   },
+   "destination": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "user": {
+    "dynamic": "strict",
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   },
+   "panw": {
+    "dynamic": "strict",
+    "properties": {
+     "received": {
+      "type": "keyword"
+     },
+     "type": {
+      "type": "keyword"
+     },
+     "subtype": {
+      "type": "keyword"
+     },
+     "serial": {
+      "type": "keyword"
+     },
+     "version": {
+      "type": "keyword"
+     }
+    }
+   },
+   "network": {
+    "dynamic": "strict",
+    "properties": {
+     "bytes": {
+      "type": "long"
+     },
+     "transport": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:e82e915c8916fe3cc2f66752f352897112ad292a775eff102a49a0e90c3216fd",
+ "oracle": {
+  "critical_fields": [
+   "source.ip",
+   "destination.ip",
+   "source.port",
+   "destination.port",
+   "user.name",
+   "event.action"
+  ],
+  "expected_by_event_id": {
+   "b21f8cc90c7b7921f837ae492dd2ee80448f1e0641d16a0676ebf5f875122c27": {
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "1,2026/11/19 08:10:01,007000001234,TRAFFIC,end,10.20.1.11,198.51.100.20,alice,50001,443,tcp,accept,1200",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "alice"
+    },
+    "panw": {
+     "received": "2026/11/19 08:10:01",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 1200,
+     "transport": "tcp"
+    }
+   },
+   "ea94f186cb9caf6e8b1c8578e32164ca687d47e9c0dd00740a7e6b64342d9cac": {
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "1,2026/11/19 09:11:04,007000001234,TRAFFIC,end,10.21.2.12,198.51.100.23,root,50138,3389,tcp,deny,1545",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "root"
+    },
+    "panw": {
+     "received": "2026/11/19 09:11:04",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 1545,
+     "transport": "tcp"
+    }
+   },
+   "933d75b45a839f8ddaf30bd6dcd2de200ca2fc88a362e70849bab2f1205e3cc0": {
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "1,2026/11/19 10:12:07,007000001234,TRAFFIC,end,10.22.3.13,198.51.100.26,bob,50275,445,tcp,accept,1890",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "bob"
+    },
+    "panw": {
+     "received": "2026/11/19 10:12:07",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 1890,
+     "transport": "tcp"
+    }
+   },
+   "03387271de8867a9d2de1f0267d72ff716cba010f8ce81d303a0cd348451fe72": {
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "1,2026/11/19 11:13:10,007000001234,TRAFFIC,end,10.23.4.14,198.51.100.29,admin,50412,22,tcp,deny,2235",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "panw": {
+     "received": "2026/11/19 11:13:10",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 2235,
+     "transport": "tcp"
+    }
+   },
+   "084d43d0e6ef40a43fe6694af0f144b0cb0baf21d5b418c2b75fee38a2c46b3d": {
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "1,2026/11/19 12:14:13,007000001234,TRAFFIC,end,10.24.5.15,198.51.100.32,carol,50549,80,tcp,accept,2580",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "carol"
+    },
+    "panw": {
+     "received": "2026/11/19 12:14:13",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 2580,
+     "transport": "tcp"
+    }
+   },
+   "86292bad2a168c7202122e56de790946af7c6ac35147cf0bd04535201f0a6464": {
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "1,2026-11-20T13:15:16Z,007000001234,TRAFFIC,end,10.25.1.16,198.51.100.35,svc-backup,50686,53,tcp,deny,2925",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "svc-backup"
+    },
+    "panw": {
+     "received": "2026-11-20T13:15:16Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 2925,
+     "transport": "tcp"
+    }
+   },
+   "2e458007b902d378ca85eb163a46085ae7ba53c699d917f484b23eef41624195": {
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "1,2026-11-20T14:16:19Z,007000001234,TRAFFIC,end,10.26.2.17,198.51.100.38,dave,50823,8443,tcp,accept,3270",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "dave"
+    },
+    "panw": {
+     "received": "2026-11-20T14:16:19Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 3270,
+     "transport": "tcp"
+    }
+   },
+   "74f92c609000954e5d5f54864c5e13001054bfb65c0b50e56a49d337f649bab6": {
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "1,2026-11-20T15:17:22Z,007000001234,TRAFFIC,end,10.27.3.18,198.51.100.41,administrator,50960,23,tcp,accept,3615",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "administrator"
+    },
+    "panw": {
+     "received": "2026-11-20T15:17:22Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 3615,
+     "transport": "tcp"
+    }
+   },
+   "15599f0e0324ddaa99270080cc1def828250046b458f30c423ba153e22e86c61": {
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "1,2026-11-20T16:18:25Z,007000001234,TRAFFIC,end,10.28.4.19,198.51.100.44,erin,51097,1433,tcp,deny,3960",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "erin"
+    },
+    "panw": {
+     "received": "2026-11-20T16:18:25Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 3960,
+     "transport": "tcp"
+    }
+   },
+   "bb303459749ce0ed40a9c4973df209ee2bcc14eedddb019df7502b767a9118a2": {
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "1,2026-11-20T17:19:28Z,007000001234,TRAFFIC,end,10.29.5.20,198.51.100.47,frank,51234,3306,tcp,accept,4305",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "frank"
+    },
+    "panw": {
+     "received": "2026-11-20T17:19:28Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 4305,
+     "transport": "tcp"
+    }
+   },
+   "5647024a8eb36590664e0dc63ff8f4dd15c9c3ce7b16a630f07b00b4848aaad0": {
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "1,2026-11-20T08:20:31Z,007000001234,TRAFFIC,end,10.30.1.21,198.51.100.50,root,51371,25,tcp,deny,4650",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "root"
+    },
+    "panw": {
+     "received": "2026-11-20T08:20:31Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 4650,
+     "transport": "tcp"
+    }
+   },
+   "e7b94542ceea03c4f2118747fe22449a5a9f8f621fa9d539d23b0d69ba32e23a": {
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "1,2026-11-20T09:21:34Z,007000001234,TRAFFIC,end,10.31.2.22,198.51.100.53,grace,51508,5432,tcp,accept,4995",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "grace"
+    },
+    "panw": {
+     "received": "2026-11-20T09:21:34Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 4995,
+     "transport": "tcp"
+    }
+   },
+   "14326f788823aef7b8140ffc8b2f378266ab88ec029692890083c5bdce1e2bdc": {
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "1,2026-11-20T10:22:37Z,007000001234,TRAFFIC,end,10.32.3.23,198.51.100.56,admin,51645,8080,tcp,deny,5340",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "panw": {
+     "received": "2026-11-20T10:22:37Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 5340,
+     "transport": "tcp"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "b21f8cc90c7b7921f837ae492dd2ee80448f1e0641d16a0676ebf5f875122c27",
+   "device": "pa-fw-01",
+   "message": "1,2026/11/19 08:10:01,007000001234,TRAFFIC,end,10.20.1.11,198.51.100.20,alice,50001,443,tcp,accept,1200",
+   "expected": {
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "1,2026/11/19 08:10:01,007000001234,TRAFFIC,end,10.20.1.11,198.51.100.20,alice,50001,443,tcp,accept,1200",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "alice"
+    },
+    "panw": {
+     "received": "2026/11/19 08:10:01",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 1200,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "ea94f186cb9caf6e8b1c8578e32164ca687d47e9c0dd00740a7e6b64342d9cac",
+   "device": "pa-fw-02",
+   "message": "1,2026/11/19 09:11:04,007000001234,TRAFFIC,end,10.21.2.12,198.51.100.23,root,50138,3389,tcp,deny,1545",
+   "expected": {
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "1,2026/11/19 09:11:04,007000001234,TRAFFIC,end,10.21.2.12,198.51.100.23,root,50138,3389,tcp,deny,1545",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "root"
+    },
+    "panw": {
+     "received": "2026/11/19 09:11:04",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 1545,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "933d75b45a839f8ddaf30bd6dcd2de200ca2fc88a362e70849bab2f1205e3cc0",
+   "device": "pa-fw-03",
+   "message": "1,2026/11/19 10:12:07,007000001234,TRAFFIC,end,10.22.3.13,198.51.100.26,bob,50275,445,tcp,accept,1890",
+   "expected": {
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "1,2026/11/19 10:12:07,007000001234,TRAFFIC,end,10.22.3.13,198.51.100.26,bob,50275,445,tcp,accept,1890",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "bob"
+    },
+    "panw": {
+     "received": "2026/11/19 10:12:07",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 1890,
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "03387271de8867a9d2de1f0267d72ff716cba010f8ce81d303a0cd348451fe72",
+   "device": "pa-fw-01",
+   "message": "1,2026/11/19 11:13:10,007000001234,TRAFFIC,end,10.23.4.14,198.51.100.29,admin,50412,22,tcp,deny,2235",
+   "expected": {
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "1,2026/11/19 11:13:10,007000001234,TRAFFIC,end,10.23.4.14,198.51.100.29,admin,50412,22,tcp,deny,2235",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "panw": {
+     "received": "2026/11/19 11:13:10",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 2235,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "084d43d0e6ef40a43fe6694af0f144b0cb0baf21d5b418c2b75fee38a2c46b3d",
+   "device": "pa-fw-02",
+   "message": "1,2026/11/19 12:14:13,007000001234,TRAFFIC,end,10.24.5.15,198.51.100.32,carol,50549,80,tcp,accept,2580",
+   "expected": {
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "1,2026/11/19 12:14:13,007000001234,TRAFFIC,end,10.24.5.15,198.51.100.32,carol,50549,80,tcp,accept,2580",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "carol"
+    },
+    "panw": {
+     "received": "2026/11/19 12:14:13",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 2580,
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "86292bad2a168c7202122e56de790946af7c6ac35147cf0bd04535201f0a6464",
+   "device": "pa-fw-03",
+   "message": "1,2026-11-20T13:15:16Z,007000001234,TRAFFIC,end,10.25.1.16,198.51.100.35,svc-backup,50686,53,tcp,deny,2925",
+   "expected": {
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "1,2026-11-20T13:15:16Z,007000001234,TRAFFIC,end,10.25.1.16,198.51.100.35,svc-backup,50686,53,tcp,deny,2925",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "svc-backup"
+    },
+    "panw": {
+     "received": "2026-11-20T13:15:16Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 2925,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "2e458007b902d378ca85eb163a46085ae7ba53c699d917f484b23eef41624195",
+   "device": "pa-fw-01",
+   "message": "1,2026-11-20T14:16:19Z,007000001234,TRAFFIC,end,10.26.2.17,198.51.100.38,dave,50823,8443,tcp,accept,3270",
+   "expected": {
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "1,2026-11-20T14:16:19Z,007000001234,TRAFFIC,end,10.26.2.17,198.51.100.38,dave,50823,8443,tcp,accept,3270",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "dave"
+    },
+    "panw": {
+     "received": "2026-11-20T14:16:19Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 3270,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "74f92c609000954e5d5f54864c5e13001054bfb65c0b50e56a49d337f649bab6",
+   "device": "pa-fw-02",
+   "message": "1,2026-11-20T15:17:22Z,007000001234,TRAFFIC,end,10.27.3.18,198.51.100.41,administrator,50960,23,tcp,accept,3615",
+   "expected": {
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "1,2026-11-20T15:17:22Z,007000001234,TRAFFIC,end,10.27.3.18,198.51.100.41,administrator,50960,23,tcp,accept,3615",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "administrator"
+    },
+    "panw": {
+     "received": "2026-11-20T15:17:22Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 3615,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "15599f0e0324ddaa99270080cc1def828250046b458f30c423ba153e22e86c61",
+   "device": "pa-fw-03",
+   "message": "1,2026-11-20T16:18:25Z,007000001234,TRAFFIC,end,10.28.4.19,198.51.100.44,erin,51097,1433,tcp,deny,3960",
+   "expected": {
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "1,2026-11-20T16:18:25Z,007000001234,TRAFFIC,end,10.28.4.19,198.51.100.44,erin,51097,1433,tcp,deny,3960",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "erin"
+    },
+    "panw": {
+     "received": "2026-11-20T16:18:25Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 3960,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "bb303459749ce0ed40a9c4973df209ee2bcc14eedddb019df7502b767a9118a2",
+   "device": "pa-fw-01",
+   "message": "1,2026-11-20T17:19:28Z,007000001234,TRAFFIC,end,10.29.5.20,198.51.100.47,frank,51234,3306,tcp,accept,4305",
+   "expected": {
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "1,2026-11-20T17:19:28Z,007000001234,TRAFFIC,end,10.29.5.20,198.51.100.47,frank,51234,3306,tcp,accept,4305",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "frank"
+    },
+    "panw": {
+     "received": "2026-11-20T17:19:28Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 4305,
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "5647024a8eb36590664e0dc63ff8f4dd15c9c3ce7b16a630f07b00b4848aaad0",
+   "device": "pa-fw-02",
+   "message": "1,2026-11-20T08:20:31Z,007000001234,TRAFFIC,end,10.30.1.21,198.51.100.50,root,51371,25,tcp,deny,4650",
+   "expected": {
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "1,2026-11-20T08:20:31Z,007000001234,TRAFFIC,end,10.30.1.21,198.51.100.50,root,51371,25,tcp,deny,4650",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "root"
+    },
+    "panw": {
+     "received": "2026-11-20T08:20:31Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 4650,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "e7b94542ceea03c4f2118747fe22449a5a9f8f621fa9d539d23b0d69ba32e23a",
+   "device": "pa-fw-03",
+   "message": "1,2026-11-20T09:21:34Z,007000001234,TRAFFIC,end,10.31.2.22,198.51.100.53,grace,51508,5432,tcp,accept,4995",
+   "expected": {
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "1,2026-11-20T09:21:34Z,007000001234,TRAFFIC,end,10.31.2.22,198.51.100.53,grace,51508,5432,tcp,accept,4995",
+    "event": {
+     "action": "accept",
+     "module": "panw"
+    },
+    "user": {
+     "name": "grace"
+    },
+    "panw": {
+     "received": "2026-11-20T09:21:34Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 4995,
+     "transport": "tcp"
+    }
+   }
+  },
+  {
+   "event_id": "14326f788823aef7b8140ffc8b2f378266ab88ec029692890083c5bdce1e2bdc",
+   "device": "pa-fw-01",
+   "message": "1,2026-11-20T10:22:37Z,007000001234,TRAFFIC,end,10.32.3.23,198.51.100.56,admin,51645,8080,tcp,deny,5340",
+   "expected": {
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "1,2026-11-20T10:22:37Z,007000001234,TRAFFIC,end,10.32.3.23,198.51.100.56,admin,51645,8080,tcp,deny,5340",
+    "event": {
+     "action": "deny",
+     "module": "panw"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "panw": {
+     "received": "2026-11-20T10:22:37Z",
+     "type": "TRAFFIC",
+     "subtype": "end",
+     "serial": "007000001234",
+     "version": "1"
+    },
+    "network": {
+     "bytes": 5340,
+     "transport": "tcp"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-004-telnet-connection",
+  "ecs-005-denied-traffic",
+  "ecs-007-privileged-account-name",
+  "ecs-010-database-port-connection"
+ ]
+}

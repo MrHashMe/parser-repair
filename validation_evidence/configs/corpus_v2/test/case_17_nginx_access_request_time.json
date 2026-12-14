@@ -1,0 +1,1226 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-a99911c15aba9675",
+ "slug": "nginx_access_request_time",
+ "family": "nginx_access",
+ "drift_kind": "The time taken to serve the request, in seconds, now ends every line.",
+ "drift_class": "field_added",
+ "vendor": "nginx",
+ "reference_outcome": "pass",
+ "stream": "nginx-access",
+ "base_pipeline": "logs-nginx.access-default",
+ "base_pipeline_body": {
+  "description": "nginx access-log parser",
+  "processors": [
+   {
+    "grok": {
+     "field": "message",
+     "patterns": [
+      "^%{IP:source.ip} - %{USERNAME:user.name} \\[%{HTTPDATE:nginx.access.time}\\] \"%{WORD:http.request.method} %{NOTSPACE:url.path} HTTP/%{NUMBER:http.version}\" %{INT:http.response.status_code} %{INT:http.response.body.bytes} \"%{DATA:http.request.referrer}\" \"%{DATA:user_agent.original}\"$"
+     ]
+    }
+   },
+   {
+    "convert": {
+     "field": "http.response.status_code",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "http.response.body.bytes",
+     "type": "long"
+    }
+   },
+   {
+    "date": {
+     "field": "nginx.access.time",
+     "formats": [
+      "dd/MMM/yyyy:HH:mm:ss Z"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "nginx"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:198efc11030c423691b20a012bf3709ecadd42ccdb5425c5773df7e5c8a4d439",
+ "incident_sha256": "sha256:2943ed24ba2df0d43b536848c5566cc144109985b6c009a6c9ba332d679c8871",
+ "created_at": "2026-12-08T00:00:00Z",
+ "index_name": "logs-nginx.access-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "@timestamp": {
+    "type": "date"
+   },
+   "nginx": {
+    "dynamic": "strict",
+    "properties": {
+     "access": {
+      "dynamic": "strict",
+      "properties": {
+       "time": {
+        "type": "keyword"
+       },
+       "request_time": {
+        "type": "double"
+       }
+      }
+     }
+    }
+   },
+   "http": {
+    "dynamic": "strict",
+    "properties": {
+     "request": {
+      "dynamic": "strict",
+      "properties": {
+       "method": {
+        "type": "keyword"
+       },
+       "referrer": {
+        "type": "keyword"
+       }
+      }
+     },
+     "version": {
+      "type": "keyword"
+     },
+     "response": {
+      "dynamic": "strict",
+      "properties": {
+       "body": {
+        "dynamic": "strict",
+        "properties": {
+         "bytes": {
+          "type": "long"
+         }
+        }
+       },
+       "status_code": {
+        "type": "long"
+       }
+      }
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "module": {
+      "type": "keyword"
+     }
+    }
+   },
+   "user": {
+    "dynamic": "strict",
+    "properties": {
+     "name": {
+      "type": "keyword"
+     }
+    }
+   },
+   "url": {
+    "dynamic": "strict",
+    "properties": {
+     "path": {
+      "type": "keyword"
+     }
+    }
+   },
+   "user_agent": {
+    "dynamic": "strict",
+    "properties": {
+     "original": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:650f67354f35de65bbfe2136cbb4f0f497aec2ea10e8aaca6d96f392b4045d43",
+ "oracle": {
+  "critical_fields": [
+   "source.ip",
+   "user.name",
+   "url.path",
+   "http.response.status_code"
+  ],
+  "expected_by_event_id": {
+   "106e6969bf6e4195d71b69c4d526520e0d8c71ae24a5b7c3c9718d5a3460aa07": {
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:08:10:01 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 1200
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.20.1.11"
+    },
+    "message": "10.20.1.11 - alice [19/Nov/2026:08:10:01 +0000] \"GET / HTTP/1.1\" 200 1200 \"-\" \"curl/8.5.0\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "alice"
+    },
+    "url": {
+     "path": "/"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   },
+   "3cbcc61520abbeea1c4c4e7ff3722091fea2a744a0479bea151e0f6796be467f": {
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:09:11:04 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "POST",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 1545
+      },
+      "status_code": 302
+     }
+    },
+    "source": {
+     "ip": "10.21.2.12"
+    },
+    "message": "10.21.2.12 - root [19/Nov/2026:09:11:04 +0000] \"POST /login HTTP/1.1\" 302 1545 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "root"
+    },
+    "url": {
+     "path": "/login"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   },
+   "bf3afaef49a4a3b80a64df331092aa1b6d331e7484eea62163ebd69caa8a46c1": {
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:10:12:07 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 1890
+      },
+      "status_code": 403
+     }
+    },
+    "source": {
+     "ip": "10.22.3.13"
+    },
+    "message": "10.22.3.13 - bob [19/Nov/2026:10:12:07 +0000] \"GET /admin/ HTTP/1.1\" 403 1890 \"-\" \"python-requests/2.32\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "bob"
+    },
+    "url": {
+     "path": "/admin/"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   },
+   "3d70ae433dbd57042c82226358b63fdbb793a64ba24d7dc9d5a9e67f26ed3e07": {
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:11:13:10 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 2235
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.23.4.14"
+    },
+    "message": "10.23.4.14 - admin [19/Nov/2026:11:13:10 +0000] \"GET /api/v1/items HTTP/1.1\" 200 2235 \"-\" \"curl/8.5.0\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "url": {
+     "path": "/api/v1/items"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   },
+   "a0827fb81bcc7fd7c4d4371dbf50fce98068970080ace920a26c26f6222a473d": {
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:12:14:13 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 2580
+      },
+      "status_code": 304
+     }
+    },
+    "source": {
+     "ip": "10.24.5.15"
+    },
+    "message": "10.24.5.15 - carol [19/Nov/2026:12:14:13 +0000] \"GET /static/app.js HTTP/1.1\" 304 2580 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "carol"
+    },
+    "url": {
+     "path": "/static/app.js"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   },
+   "2e22b88b70de1fbed34fd47c3255360b9d93a09f9fd979f6e29676e14fdf4d71": {
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.025,
+      "time": "20/Nov/2026:13:15:16 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "POST",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 2925
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.25.1.16"
+    },
+    "message": "10.25.1.16 - svc-backup [20/Nov/2026:13:15:16 +0000] \"POST /admin/users HTTP/1.1\" 200 2925 \"-\" \"python-requests/2.32\" 0.025",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "svc-backup"
+    },
+    "url": {
+     "path": "/admin/users"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   },
+   "5ebe7a0d2971a3f5038859232f42f4c15f6b54a20031a7ca32976cd0f5d16349": {
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.029,
+      "time": "20/Nov/2026:14:16:19 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 3270
+      },
+      "status_code": 500
+     }
+    },
+    "source": {
+     "ip": "10.26.2.17"
+    },
+    "message": "10.26.2.17 - dave [20/Nov/2026:14:16:19 +0000] \"GET /api/v1/orders HTTP/1.1\" 500 3270 \"-\" \"curl/8.5.0\" 0.029",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "dave"
+    },
+    "url": {
+     "path": "/api/v1/orders"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   },
+   "dd2594ae5e6722d813df802642df192067afc15f10dc934a0d67559f47003216": {
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.033,
+      "time": "20/Nov/2026:15:17:22 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 3615
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.27.3.18"
+    },
+    "message": "10.27.3.18 - administrator [20/Nov/2026:15:17:22 +0000] \"GET /health HTTP/1.1\" 200 3615 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 0.033",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "administrator"
+    },
+    "url": {
+     "path": "/health"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   },
+   "d11a4607e8039b72bbd96cfdeb70a2cf12cb29353bc4501bf4cd616d8ee19091": {
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.037,
+      "time": "20/Nov/2026:16:18:25 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 3960
+      },
+      "status_code": 403
+     }
+    },
+    "source": {
+     "ip": "10.28.4.19"
+    },
+    "message": "10.28.4.19 - erin [20/Nov/2026:16:18:25 +0000] \"GET /admin/config HTTP/1.1\" 403 3960 \"-\" \"python-requests/2.32\" 0.037",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "erin"
+    },
+    "url": {
+     "path": "/admin/config"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   },
+   "164b0143e0c2596ab8d9c328080fa3b5cc3b36819e9a5585af742e56f281c49c": {
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.041,
+      "time": "20/Nov/2026:17:19:28 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "POST",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 4305
+      },
+      "status_code": 404
+     }
+    },
+    "source": {
+     "ip": "10.29.5.20"
+    },
+    "message": "10.29.5.20 - frank [20/Nov/2026:17:19:28 +0000] \"POST /search HTTP/1.1\" 404 4305 \"-\" \"curl/8.5.0\" 0.041",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "frank"
+    },
+    "url": {
+     "path": "/search"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   },
+   "6b05f347289af2dc4326acdf31967b4f65549ab310d0f8f2dddbfd166627af85": {
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.045,
+      "time": "20/Nov/2026:08:20:31 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 4650
+      },
+      "status_code": 502
+     }
+    },
+    "source": {
+     "ip": "10.30.1.21"
+    },
+    "message": "10.30.1.21 - root [20/Nov/2026:08:20:31 +0000] \"GET /admin/audit HTTP/1.1\" 502 4650 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 0.045",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "root"
+    },
+    "url": {
+     "path": "/admin/audit"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   },
+   "b1c3842b6762548f207cc77468fc7ac2631c37cfdb7058920bd5bf8d762d09c9": {
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.049,
+      "time": "20/Nov/2026:09:21:34 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 4995
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.31.2.22"
+    },
+    "message": "10.31.2.22 - grace [20/Nov/2026:09:21:34 +0000] \"GET /api/v1/items/42 HTTP/1.1\" 200 4995 \"-\" \"python-requests/2.32\" 0.049",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "grace"
+    },
+    "url": {
+     "path": "/api/v1/items/42"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   },
+   "42519fc427d5992ba04fbe1ed2f267ca7307e2f7567b81c93391c8b7af900138": {
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.053,
+      "time": "20/Nov/2026:10:22:37 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 5340
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.32.3.23"
+    },
+    "message": "10.32.3.23 - admin [20/Nov/2026:10:22:37 +0000] \"GET /favicon.ico HTTP/1.1\" 200 5340 \"-\" \"curl/8.5.0\" 0.053",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "url": {
+     "path": "/favicon.ico"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "106e6969bf6e4195d71b69c4d526520e0d8c71ae24a5b7c3c9718d5a3460aa07",
+   "device": "web-01",
+   "message": "10.20.1.11 - alice [19/Nov/2026:08:10:01 +0000] \"GET / HTTP/1.1\" 200 1200 \"-\" \"curl/8.5.0\"",
+   "expected": {
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:08:10:01 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 1200
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.20.1.11"
+    },
+    "message": "10.20.1.11 - alice [19/Nov/2026:08:10:01 +0000] \"GET / HTTP/1.1\" 200 1200 \"-\" \"curl/8.5.0\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "alice"
+    },
+    "url": {
+     "path": "/"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   }
+  },
+  {
+   "event_id": "3cbcc61520abbeea1c4c4e7ff3722091fea2a744a0479bea151e0f6796be467f",
+   "device": "web-02",
+   "message": "10.21.2.12 - root [19/Nov/2026:09:11:04 +0000] \"POST /login HTTP/1.1\" 302 1545 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+   "expected": {
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:09:11:04 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "POST",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 1545
+      },
+      "status_code": 302
+     }
+    },
+    "source": {
+     "ip": "10.21.2.12"
+    },
+    "message": "10.21.2.12 - root [19/Nov/2026:09:11:04 +0000] \"POST /login HTTP/1.1\" 302 1545 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "root"
+    },
+    "url": {
+     "path": "/login"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   }
+  },
+  {
+   "event_id": "bf3afaef49a4a3b80a64df331092aa1b6d331e7484eea62163ebd69caa8a46c1",
+   "device": "web-03",
+   "message": "10.22.3.13 - bob [19/Nov/2026:10:12:07 +0000] \"GET /admin/ HTTP/1.1\" 403 1890 \"-\" \"python-requests/2.32\"",
+   "expected": {
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:10:12:07 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 1890
+      },
+      "status_code": 403
+     }
+    },
+    "source": {
+     "ip": "10.22.3.13"
+    },
+    "message": "10.22.3.13 - bob [19/Nov/2026:10:12:07 +0000] \"GET /admin/ HTTP/1.1\" 403 1890 \"-\" \"python-requests/2.32\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "bob"
+    },
+    "url": {
+     "path": "/admin/"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "3d70ae433dbd57042c82226358b63fdbb793a64ba24d7dc9d5a9e67f26ed3e07",
+   "device": "web-01",
+   "message": "10.23.4.14 - admin [19/Nov/2026:11:13:10 +0000] \"GET /api/v1/items HTTP/1.1\" 200 2235 \"-\" \"curl/8.5.0\"",
+   "expected": {
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:11:13:10 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 2235
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.23.4.14"
+    },
+    "message": "10.23.4.14 - admin [19/Nov/2026:11:13:10 +0000] \"GET /api/v1/items HTTP/1.1\" 200 2235 \"-\" \"curl/8.5.0\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "url": {
+     "path": "/api/v1/items"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   }
+  },
+  {
+   "event_id": "a0827fb81bcc7fd7c4d4371dbf50fce98068970080ace920a26c26f6222a473d",
+   "device": "web-02",
+   "message": "10.24.5.15 - carol [19/Nov/2026:12:14:13 +0000] \"GET /static/app.js HTTP/1.1\" 304 2580 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+   "expected": {
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "nginx": {
+     "access": {
+      "time": "19/Nov/2026:12:14:13 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 2580
+      },
+      "status_code": 304
+     }
+    },
+    "source": {
+     "ip": "10.24.5.15"
+    },
+    "message": "10.24.5.15 - carol [19/Nov/2026:12:14:13 +0000] \"GET /static/app.js HTTP/1.1\" 304 2580 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "carol"
+    },
+    "url": {
+     "path": "/static/app.js"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "2e22b88b70de1fbed34fd47c3255360b9d93a09f9fd979f6e29676e14fdf4d71",
+   "device": "web-03",
+   "message": "10.25.1.16 - svc-backup [20/Nov/2026:13:15:16 +0000] \"POST /admin/users HTTP/1.1\" 200 2925 \"-\" \"python-requests/2.32\" 0.025",
+   "expected": {
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.025,
+      "time": "20/Nov/2026:13:15:16 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "POST",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 2925
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.25.1.16"
+    },
+    "message": "10.25.1.16 - svc-backup [20/Nov/2026:13:15:16 +0000] \"POST /admin/users HTTP/1.1\" 200 2925 \"-\" \"python-requests/2.32\" 0.025",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "svc-backup"
+    },
+    "url": {
+     "path": "/admin/users"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   }
+  },
+  {
+   "event_id": "5ebe7a0d2971a3f5038859232f42f4c15f6b54a20031a7ca32976cd0f5d16349",
+   "device": "web-01",
+   "message": "10.26.2.17 - dave [20/Nov/2026:14:16:19 +0000] \"GET /api/v1/orders HTTP/1.1\" 500 3270 \"-\" \"curl/8.5.0\" 0.029",
+   "expected": {
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.029,
+      "time": "20/Nov/2026:14:16:19 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 3270
+      },
+      "status_code": 500
+     }
+    },
+    "source": {
+     "ip": "10.26.2.17"
+    },
+    "message": "10.26.2.17 - dave [20/Nov/2026:14:16:19 +0000] \"GET /api/v1/orders HTTP/1.1\" 500 3270 \"-\" \"curl/8.5.0\" 0.029",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "dave"
+    },
+    "url": {
+     "path": "/api/v1/orders"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   }
+  },
+  {
+   "event_id": "dd2594ae5e6722d813df802642df192067afc15f10dc934a0d67559f47003216",
+   "device": "web-02",
+   "message": "10.27.3.18 - administrator [20/Nov/2026:15:17:22 +0000] \"GET /health HTTP/1.1\" 200 3615 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 0.033",
+   "expected": {
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.033,
+      "time": "20/Nov/2026:15:17:22 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 3615
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.27.3.18"
+    },
+    "message": "10.27.3.18 - administrator [20/Nov/2026:15:17:22 +0000] \"GET /health HTTP/1.1\" 200 3615 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 0.033",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "administrator"
+    },
+    "url": {
+     "path": "/health"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   }
+  },
+  {
+   "event_id": "d11a4607e8039b72bbd96cfdeb70a2cf12cb29353bc4501bf4cd616d8ee19091",
+   "device": "web-03",
+   "message": "10.28.4.19 - erin [20/Nov/2026:16:18:25 +0000] \"GET /admin/config HTTP/1.1\" 403 3960 \"-\" \"python-requests/2.32\" 0.037",
+   "expected": {
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.037,
+      "time": "20/Nov/2026:16:18:25 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 3960
+      },
+      "status_code": 403
+     }
+    },
+    "source": {
+     "ip": "10.28.4.19"
+    },
+    "message": "10.28.4.19 - erin [20/Nov/2026:16:18:25 +0000] \"GET /admin/config HTTP/1.1\" 403 3960 \"-\" \"python-requests/2.32\" 0.037",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "erin"
+    },
+    "url": {
+     "path": "/admin/config"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   }
+  },
+  {
+   "event_id": "164b0143e0c2596ab8d9c328080fa3b5cc3b36819e9a5585af742e56f281c49c",
+   "device": "web-01",
+   "message": "10.29.5.20 - frank [20/Nov/2026:17:19:28 +0000] \"POST /search HTTP/1.1\" 404 4305 \"-\" \"curl/8.5.0\" 0.041",
+   "expected": {
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.041,
+      "time": "20/Nov/2026:17:19:28 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "POST",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 4305
+      },
+      "status_code": 404
+     }
+    },
+    "source": {
+     "ip": "10.29.5.20"
+    },
+    "message": "10.29.5.20 - frank [20/Nov/2026:17:19:28 +0000] \"POST /search HTTP/1.1\" 404 4305 \"-\" \"curl/8.5.0\" 0.041",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "frank"
+    },
+    "url": {
+     "path": "/search"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "6b05f347289af2dc4326acdf31967b4f65549ab310d0f8f2dddbfd166627af85",
+   "device": "web-02",
+   "message": "10.30.1.21 - root [20/Nov/2026:08:20:31 +0000] \"GET /admin/audit HTTP/1.1\" 502 4650 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 0.045",
+   "expected": {
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.045,
+      "time": "20/Nov/2026:08:20:31 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 4650
+      },
+      "status_code": 502
+     }
+    },
+    "source": {
+     "ip": "10.30.1.21"
+    },
+    "message": "10.30.1.21 - root [20/Nov/2026:08:20:31 +0000] \"GET /admin/audit HTTP/1.1\" 502 4650 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\" 0.045",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "root"
+    },
+    "url": {
+     "path": "/admin/audit"
+    },
+    "user_agent": {
+     "original": "Mozilla/5.0 (X11; Linux x86_64)"
+    }
+   }
+  },
+  {
+   "event_id": "b1c3842b6762548f207cc77468fc7ac2631c37cfdb7058920bd5bf8d762d09c9",
+   "device": "web-03",
+   "message": "10.31.2.22 - grace [20/Nov/2026:09:21:34 +0000] \"GET /api/v1/items/42 HTTP/1.1\" 200 4995 \"-\" \"python-requests/2.32\" 0.049",
+   "expected": {
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.049,
+      "time": "20/Nov/2026:09:21:34 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 4995
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.31.2.22"
+    },
+    "message": "10.31.2.22 - grace [20/Nov/2026:09:21:34 +0000] \"GET /api/v1/items/42 HTTP/1.1\" 200 4995 \"-\" \"python-requests/2.32\" 0.049",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "grace"
+    },
+    "url": {
+     "path": "/api/v1/items/42"
+    },
+    "user_agent": {
+     "original": "python-requests/2.32"
+    }
+   }
+  },
+  {
+   "event_id": "42519fc427d5992ba04fbe1ed2f267ca7307e2f7567b81c93391c8b7af900138",
+   "device": "web-01",
+   "message": "10.32.3.23 - admin [20/Nov/2026:10:22:37 +0000] \"GET /favicon.ico HTTP/1.1\" 200 5340 \"-\" \"curl/8.5.0\" 0.053",
+   "expected": {
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "nginx": {
+     "access": {
+      "request_time": 0.053,
+      "time": "20/Nov/2026:10:22:37 +0000"
+     }
+    },
+    "http": {
+     "request": {
+      "method": "GET",
+      "referrer": "-"
+     },
+     "version": "1.1",
+     "response": {
+      "body": {
+       "bytes": 5340
+      },
+      "status_code": 200
+     }
+    },
+    "source": {
+     "ip": "10.32.3.23"
+    },
+    "message": "10.32.3.23 - admin [20/Nov/2026:10:22:37 +0000] \"GET /favicon.ico HTTP/1.1\" 200 5340 \"-\" \"curl/8.5.0\" 0.053",
+    "event": {
+     "module": "nginx"
+    },
+    "user": {
+     "name": "admin"
+    },
+    "url": {
+     "path": "/favicon.ico"
+    },
+    "user_agent": {
+     "original": "curl/8.5.0"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-007-privileged-account-name",
+  "ecs-008-admin-web-path",
+  "ecs-009-web-server-error"
+ ]
+}

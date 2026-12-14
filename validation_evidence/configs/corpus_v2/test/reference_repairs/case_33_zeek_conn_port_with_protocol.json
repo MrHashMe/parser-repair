@@ -1,0 +1,31 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-zeek.connection-default",
+   "pointer": "/processors/2",
+   "processor": {
+    "gsub": {
+     "field": "destination.port",
+     "pattern": "/[a-z]+$",
+     "replacement": ""
+    }
+   }
+  },
+  {
+   "op": "insert",
+   "pipeline": "logs-zeek.connection-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "gsub": {
+     "field": "source.port",
+     "pattern": "/[a-z]+$",
+     "replacement": ""
+    }
+   }
+  }
+ ],
+ "explanation": "Each port is now followed by its protocol, as in 443/tcp."
+}

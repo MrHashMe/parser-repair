@@ -1,0 +1,31 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-checkpoint.firewall-default",
+   "pointer": "/processors/4",
+   "processor": {
+    "rename": {
+     "field": "cp.dest_port",
+     "target_field": "cp.service",
+     "ignore_missing": true
+    }
+   }
+  },
+  {
+   "op": "insert",
+   "pipeline": "logs-checkpoint.firewall-default",
+   "pointer": "/processors/3",
+   "processor": {
+    "rename": {
+     "field": "cp.src_port",
+     "target_field": "cp.s_port",
+     "ignore_missing": true
+    }
+   }
+  }
+ ],
+ "explanation": "The exporter now uses the names src_port and dest_port for s_port and service."
+}

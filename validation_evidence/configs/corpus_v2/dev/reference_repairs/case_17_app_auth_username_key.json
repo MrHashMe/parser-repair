@@ -1,0 +1,19 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "patch",
+ "ops": [
+  {
+   "op": "insert",
+   "pipeline": "logs-app.auth-default",
+   "pointer": "/processors/1",
+   "processor": {
+    "rename": {
+     "field": "app.username",
+     "target_field": "app.user",
+     "ignore_missing": true
+    }
+   }
+  }
+ ],
+ "explanation": "The key user is now username."
+}

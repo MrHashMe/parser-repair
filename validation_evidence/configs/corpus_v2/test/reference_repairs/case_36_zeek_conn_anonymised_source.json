@@ -1,0 +1,5 @@
+{
+ "schema_version": "1.0.0",
+ "kind": "abstain",
+ "why": "A privacy setting now replaces each source address with a pseudonym address, so the real address is no longer in the line and no parser can restore it."
+}

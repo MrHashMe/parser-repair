@@ -1,0 +1,66 @@
+The worker's two limits (time limit of a job, NFR-2; memory ceiling, NFR-3) exercised on the
+real engines: Elasticsearch 9.5.4 in the two containers without a network, rsigma 0.23.0 and,
+for runs 4 and 5, the 27B model on the llama.cpp server. Commit e961af56264b,
+ledger times 2026-12-09T01:14:55Z to 2026-12-09T01:16:32Z (UTC; 9 December 2026 local time).
+
+Each run is the recorded walk of scripts/live_lifecycle.py on one test case. The walk stops
+when its job ends as failed. Command (settings of the real engines as in README.md):
+
+    python -m scripts.live_lifecycle --case <case> --method <b1_v1 or c4> --out <folder>
+
+Runs 1 to 3 use configs/corpus_v2/test/case_01_asa_acl_ftd_prefix.json and the baseline;
+runs 4 and 5 use configs/corpus_v2/test/case_07_cp_fw_port_keys_renamed.json and the model.
+
+Run 1 (baseline): default memory ceiling of 41.7 GiB (WORKBENCH_MEMORY_CEILING_BYTES not set), default time limit.
+  Memory in use on the computer before the run, read from Windows: 91467091968 bytes (85.2 GiB) of 93.6 GiB.
+  Answer of the submit command: state failed, reason_code memory_ceiling, attempts_used 0, receipt none.
+  Ledger record of the job: step job_limit_exceeded, outcome failed, raised_by Worker, adapter_is_mock false.
+  Time: total 2.2 ms; locating the failing step 0.0 ms, baseline search not reached, replay on the evaluation node not reached, rule engine not reached.
+  Commands in the walk's transcript: 3; exit code of the last one: 0.
+
+Run 2 (baseline): memory ceiling raised to 92 GiB as in the studies, time limit of a job set to 1 second (WORKBENCH_JOB_BUDGET_S=1).
+  Memory in use on the computer before the run, read from Windows: 91527532544 bytes (85.2 GiB) of 93.6 GiB.
+  Answer of the submit command: state failed, reason_code job_budget, attempts_used 1, receipt none.
+  Ledger record of the job: step job_limit_exceeded, outcome failed, raised_by Worker, adapter_is_mock false.
+  Time: total 1,945 ms; locating the failing step 229 ms, baseline search 1,683 ms, replay on the evaluation node not reached, rule engine not reached.
+  Commands in the walk's transcript: 3; exit code of the last one: 0.
+
+Run 3 (baseline): memory ceiling raised to 92 GiB, default time limit of 900 seconds.
+  Memory in use on the computer before the run, read from Windows: 91426787328 bytes (85.1 GiB) of 93.6 GiB.
+  Answer of the submit command: state awaiting_review, reason_code None, attempts_used 1, receipt sha256:32e6bd1288192b30ecbbfec791130794a03b1f658c81100efffb55a3352b5021.
+  Ledger record of the job: step awaiting_review, outcome ok, raised_by None, adapter_is_mock false.
+  Time: total 3,300 ms; locating the failing step 231 ms, baseline search 1,779 ms, replay on the evaluation node 449 ms, rule engine 128 ms.
+  Commands in the walk's transcript: 20; exit code of the last one: 0.
+
+Run 4 (27B model with four features): memory ceiling raised to 92 GiB, time limit of a job set to 4 seconds (WORKBENCH_JOB_BUDGET_S=4).
+  Memory in use on the computer before the run, read from Windows: 91520282624 bytes (85.2 GiB) of 93.6 GiB.
+  Answer of the submit command: state failed, reason_code job_budget, attempts_used 1, receipt none.
+  Ledger record of the job: step job_limit_exceeded, outcome failed, raised_by Worker, adapter_is_mock false.
+  Time: total 4,031 ms; locating the failing step 178 ms, model call no reply received, linter not reached, replay on the evaluation node not reached, rule engine not reached.
+  Commands in the walk's transcript: 3; exit code of the last one: 0.
+
+Run 5 (27B model with four features): memory ceiling raised to 92 GiB, default time limit of 900 seconds.
+  Memory in use on the computer before the run, read from Windows: 91657469952 bytes (85.4 GiB) of 93.6 GiB.
+  Answer of the submit command: state awaiting_review, reason_code None, attempts_used 2, receipt sha256:8f869abd8e7884775f26e03d2e62f4321976e86acd8b90364a06101f6a6bd2cc.
+  Ledger record of the job: step awaiting_review, outcome ok, raised_by None, adapter_is_mock false.
+  Time: total 14,474 ms; locating the failing step 267 ms, model call 11,194 ms, linter 27 ms, replay on the evaluation node 958 ms, rule engine 296 ms.
+  Commands in the walk's transcript: 20; exit code of the last one: 0.
+
+Reading. Run 1: the ceiling counts all memory in use on the computer, and other programs held
+more than the default before the job began, so the job was refused before its first stage.
+Run 2: the baseline's search is not interrupted, so the stage that was running finished and
+the job ended 945 ms after its limit of 1,000 ms, before the checks started and with nothing
+to approve. Run 3: the same job with the default limit passes its checks, and the walk goes on
+to approval (given by the script as 'operator': a rehearsal), release, restore and export.
+Run 4: the model call was cut at the job's limit. The job ended 31 ms after its limit of
+4,000 ms, no reply was received, and nothing was proposed or released. Before the fix in commit
+e961af5 the call had its own limit of 240 seconds, and the job would have waited for the reply.
+Run 5: the same job with the default limit. The model needed 2 attempts, its repair passed the
+checks, and the walk goes on as in run 3.
+
+What these runs do not show: a job cut during the checks of one repair (they are not
+interrupted: up to seven engine calls of 30 seconds each), and a study run under the default
+memory ceiling.
+
+The five ledger records and the answers of the submit command are in
+worker_limits_records.jsonl beside this file.

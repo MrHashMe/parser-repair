@@ -1,0 +1,45 @@
+The six tests that need the real engines (tests/live), run on 12 December 2026 at commit ea8b467,
+which holds the latest changes to code, tests and tools. Engines: Elasticsearch 9.5.4 in two
+containers without a network and rsigma 0.23.0, with the settings of README.md ("Run on the real
+engines", step 2) and one more, the memory ceiling, below. These tests do not call the model.
+The runs called pytest directly, with their JUnit files written outside the repository, so
+artifacts/pytest_live.xml still holds the run of 10 December (live_tests.log).
+
+The memory guard measures the whole computer (README, "If something goes wrong"). Another
+program, the Basalt server of the exploratory runs, held about 36 GiB of main memory (its working
+set as Windows reported it after the runs), and the computer had 84.6 GiB of 93.6 GiB in use,
+above the default ceiling of 41.7 GiB. A first attempt at the same commit, with the default ceiling
+(03:39:32 to 03:44:01, exit code 1), ended: 2 failed, 1 passed, 1 warning, 3 errors in 265.48s (0:04:25).
+Every job whose reason the output prints ended memory_ceiling (166 jobs); the three tests that
+start a job through the API stopped in their set-up with a failed job whose reason the output
+does not print; the one test that runs no job passed. Its full output is not stored. As the README
+says for this case, the ceiling was raised for the second attempt and its value is printed below;
+nothing else changed. The guard's refusal under the default ceiling is recorded on its own in
+worker_limits_real_engines.txt.
+
+Output of the script that started the second attempt (local time; the paths of this computer shortened):
+03:45:31 real-engine tests commit=ea8b4672b5e6 date=2026-12-12 +0400
+engines: sandbox-es docker.elastic.co/elasticsearch/elasticsearch:9.5.4 Up 4 hours;eval-es docker.elastic.co/elasticsearch/elasticsearch:9.5.4 Up 4 hours;
+rsigma: rsigma 0.23.0
+WORKBENCH_MEMORY_CEILING_BYTES=96636764160 (90 GiB; the default is 41.7 GiB)
+memory before the run: 84.6 GiB of 93.6 GiB in use (the memory guard's own sampler)
+$ python -m pytest tests/live -p no:cacheprovider --junitxml=<scratch>/live_tests_3_junit.xml
+......                                                                   [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repository>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+6 passed, 1 warning in 456.42s (0:07:36)
+03:53:09 done real-engine tests exit=0
+memory after the run: 84.7 GiB of 93.6 GiB in use (the memory guard's own sampler)
+status after the run: 0 entries
+
+Time of each test in seconds, setup included, from the JUnit file of the second attempt (written at 2026-12-12T03:45:32.895811+04:00):
+    26.043  test_the_whole_release_path_runs_on_the_real_engines
+    17.477  test_the_release_path_runs_through_the_http_api_on_the_real_engines
+    16.653  test_a_failed_check_after_release_is_alarmed_and_undone_on_the_real_engines
+    13.069  test_a_failed_read_back_puts_the_previous_parser_back_on_the_real_engines
+   382.072  test_reference_repairs_pass_and_unsafe_variants_are_rejected_on_the_real_engines
+     0.677  test_the_read_roles_are_refused_a_parser_write_by_the_real_engines

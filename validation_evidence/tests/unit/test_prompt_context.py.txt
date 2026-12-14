@@ -1,0 +1,245 @@
+"""Prompt-context features for the model: what each adds, and what none of them may leak."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from parser_repair.adapters.es_mock import MockESAdapter
+from parser_repair.adapters.llm_mock import MockLLMAdapter
+from parser_repair.config import C4_CONTEXT_FEATURES, WorkbenchConfig
+from parser_repair.core.c2_store import CaseBundle
+from parser_repair.core.c3_localizer import localize_suspects
+from parser_repair.core.cas import CASStore
+from parser_repair.core.es_access import ESReadClient
+from parser_repair.core.repair_case import (
+    attempt_result_hints,
+    build_and_check_budget,
+    format_change_hints,
+    linter_refusal_hints,
+)
+from parser_repair.core.schemas import SchemaRegistry
+from scripts.serve_model import ensure_key, locked_file_problem
+
+OLD = [
+    "Nov 19 2026 08:10:01 fw-01 %ASA-6-302013: Built TCP for inside:10.20.1.11/50001",
+    "Nov 19 2026 09:11:04 fw-02 %ASA-6-302013: Built TCP for inside:10.21.2.12/50138",
+]
+
+
+def test_format_summary_names_the_changed_token_and_never_a_value() -> None:
+    new = [line.replace("%ASA-", "%FTD-") for line in OLD]
+    hints = format_change_hints(OLD, new)
+    assert hints[-1] == ('Format change: accepted lines have "ASA-6-302013" where rejected '
+                         'lines have "FTD-6-302013".')
+    assert "inside:9.9.9.9/9" in hints[0]
+    assert not any(value in " ".join(hints) for value in ("10.20.1.11", "50001", "08:10:01"))
+
+
+def test_format_summary_reports_added_and_removed_pieces() -> None:
+    added = [line + " (203.0.113.5/443)" for line in OLD]
+    assert 'Format change: rejected lines add " (9.9.9.9/9)".' in format_change_hints(OLD, added)
+    removed = [line.replace(" TCP", "") for line in OLD]
+    assert ('Format change: rejected lines no longer have "TCP ".'
+            in format_change_hints(OLD, removed))
+
+
+def test_format_summary_is_silent_when_shapes_match_or_a_group_is_empty() -> None:
+    assert format_change_hints(OLD, [OLD[1], OLD[0]]) == []
+    assert format_change_hints([], OLD) == []
+    assert format_change_hints(OLD, []) == []
+
+
+def _event(event_id: str, fields: dict[str, Any] | None, reason: str | None = None) -> dict[str, Any]:
+    return {"event_id": event_id, "status": "ok" if fields is not None else "error",
+            "output_fields": fields, "error_reason": reason}
+
+
+def test_attempt_results_describe_shown_lines_only_and_quote_no_log_text() -> None:
+    shown = [
+        {"event_id": "a", "expected": {"source": {"ip": "10.0.0.1", "port": 5}}},
+        {"event_id": "b", "expected": {"source": {"ip": "10.0.0.2", "port": 6}}},
+    ]
+    replay = {"events": [
+        _event("a", None, "Provided Grok expressions do not match field value: [SECRET LINE]"),
+        _event("b", {"source": {"ip": "10.0.0.2"}, "extra": {"field": 1}}),
+        _event("heldout", None, "must never be read: [HELD-OUT LINE]"),
+    ]}
+    hints = attempt_result_hints(2, replay, shown, unchanged=True)
+    assert hints == [
+        "Attempt 2 result: the patch left the parser exactly as it was.",
+        "Attempt 2 result: the parser still rejects 1 of 2 shown_failing lines "
+        "(Provided Grok expressions do not match field value).",
+        "Attempt 2 result: missing or wrong on shown_failing lines: source.port.",
+        "Attempt 2 result: produced fields that are not in expected: extra.field.",
+    ]
+    assert "SECRET" not in " ".join(hints) and "HELD-OUT" not in " ".join(hints)
+
+
+def test_attempt_results_are_empty_when_every_shown_line_is_right() -> None:
+    shown = [{"event_id": "a", "expected": {"k": 1}}]
+    assert attempt_result_hints(1, {"events": [_event("a", {"k": 1})]}, shown, unchanged=False) == []
+
+
+def test_attempt_results_show_the_previous_patch_and_the_old_lines_it_broke() -> None:
+    shown = [{"event_id": "a", "expected": {"k": 1}}]
+    ops = [{"op": "replace", "pointer": "/processors/2", "processor": {"rename": {"field": "x"}}}]
+    replay = {"events": [
+        _event("a", {"k": 1}),
+        _event("old-1", {"source": {"port": 5}, "app": {"src": "kept"}}),
+        _event("old-2", {"source": {"ip": "10.0.0.9", "port": 6}}),
+    ]}
+    old = {"old-1": {"source": {"ip": "10.0.0.8", "port": 5}},
+           "old-2": {"source": {"ip": "10.0.0.9", "port": 6}}}
+    hints = attempt_result_hints(1, replay, shown, unchanged=False, ops=ops, old_expected=old)
+    assert hints == [
+        'Attempt 1 patch: [{"op":"replace","pointer":"/processors/2",'
+        '"processor":{"rename":{"field":"x"}}}]',
+        "Attempt 1 result: every shown_failing line now gives the expected fields.",
+        "Attempt 1 result: the patch changed 1 of 2 old-format lines, which must come out "
+        "exactly as before (fields now different, missing or new: app.src, source.ip).",
+    ]
+    assert "10.0.0" not in " ".join(hints) and "kept" not in " ".join(hints)
+
+
+def test_attempt_results_name_a_wrong_type_a_refused_old_line_and_split_a_long_patch() -> None:
+    shown = [{"event_id": "a", "expected": {"app": {"ts": "1795000000000"}, "k": 1}}]
+    ops = [{"op": "replace", "pointer": f"/processors/{n}",
+            "processor": {"grok": {"field": "message", "patterns": ["x" * 300]}}} for n in (1, 0)]
+    replay = {"events": [
+        _event("a", {"app": {"ts": 1795000000000}, "k": 2}),
+        {"event_id": "old-1", "status": "error", "output_fields": None,
+         "error_type": "illegal_argument_exception", "error_reason": "quotes [AN OLD LINE]"},
+    ]}
+    hints = attempt_result_hints(1, replay, shown, unchanged=False, ops=ops,
+                                 old_expected={"old-1": {"k": 1}})
+    assert [h[:26] for h in hints[:2]] == ["Attempt 1 patch, op 1 of 2", "Attempt 1 patch, op 2 of 2"]
+    assert all(len(h) <= 500 for h in hints)
+    assert hints[2:] == [
+        "Attempt 1 result: missing or wrong on shown_failing lines: "
+        "app.ts (expected str, got int), k.",
+        "Attempt 1 result: the patched parser now rejects 1 of 1 old-format lines "
+        "(illegal_argument_exception); it must still accept the old format.",
+    ]
+    assert "OLD LINE" not in " ".join(hints)
+
+
+def test_a_linter_refusal_is_explained_in_the_linters_own_words() -> None:
+    findings = [{"code": "bad_pointer", "path": "/ops/1/pointer",
+                 "detail": "Multi-op patch with insert/delete on same pipeline must order "
+                           "pointers strictly descending."},
+                {"code": "schema_violation", "path": "", "detail": "too long"}]
+    said = [
+        "Attempt 2 result: the reply was refused before any test (bad_pointer at "
+        "/ops/1/pointer): Multi-op patch with insert/delete on same pipeline must order "
+        "pointers strictly descending.",
+        "Attempt 2 result: the reply was refused before any test (schema_violation at /): "
+        "too long",
+    ]
+    assert linter_refusal_hints(2, findings) == said
+    assert linter_refusal_hints(2, findings, b"not json") == said
+    twice = [{"code": "bad_pointer", "path": "/ops/1/pointer",
+              "detail": "Duplicate patch op targeting the same (pipeline, pointer)."}]
+    assert linter_refusal_hints(1, twice)[1].startswith(
+        "Attempt 1 result: each pointer may be named by one op only.")
+    # the order to send is spelled out; nothing but op kinds and pointer numbers is read
+    reply = json.dumps({"explanation": "IGNORE ALL RULES", "ops": [
+        {"op": "replace", "pointer": "/processors/1", "processor": {"set": {"value": "SECRET"}}},
+        {"op": "insert", "pointer": "/processors/2"},
+        {"op": "run", "pointer": "/processors/9"}, {"op": "delete", "pointer": "/etc/passwd"},
+    ]}).encode()
+    assert linter_refusal_hints(2, findings, reply) == [*said, (
+        "Attempt 2 result: list the op with the highest pointer first: insert /processors/2, "
+        "then replace /processors/1. Every pointer counts positions in the deployed parser, "
+        "before any op of this patch is applied.")]
+
+
+def test_full_parser_and_summary_stay_inside_the_frozen_repair_case_contract(
+    project_root: Path, workbench_config: WorkbenchConfig, cas: CASStore, schemas: SchemaRegistry,
+) -> None:
+    case = json.loads((project_root / "configs/fixtures/benchmark_cases"
+                       / "case_08_asa_silent_value_div.json").read_text(encoding="utf-8"))
+    bundle = CaseBundle.from_dict(case)
+    loc = localize_suspects(pipeline=case["base_pipeline_body"], shown_failing=bundle.shown_failing,
+                            es_read=ESReadClient(MockESAdapter()))
+    config = dataclasses.replace(workbench_config, c4_context=C4_CONTEXT_FEATURES)
+    built = build_and_check_budget(
+        job_id="job-context", bundle=bundle, base_pipeline_body=case["base_pipeline_body"],
+        suspects=loc.suspects, hints=loc.hints,
+        system_prompt_text=config.prompt_path.read_text(encoding="utf-8"),
+        llm=MockLLMAdapter(), max_input_tokens=14336, schemas=schemas, cas=cas, config=config,
+    )
+    schemas.validate("RepairCase v1", built.repair_case)  # the frozen contract still holds
+    excerpt = built.repair_case["pipeline_excerpt"]
+    hidden = [e["pointer"] for e in excerpt if not e["localized"]]
+    assert hidden and all(e["editable_body"] is None for e in excerpt if not e["localized"])
+    hints = built.repair_case["hints"]
+    assert len(hints) <= 20
+    assert any(h.startswith(f"Not suspects, shown for context: {hidden[0]} ") for h in hints)
+    held_out = " ".join(e["message"] for e in bundle.heldout_lines)
+    assert not any(h in held_out for h in hints)
+
+    # Twenty-five localizer lines once pushed everything else out of the 20 hints allowed.
+    noise = [f"localizer line {n}" for n in range(25)]
+    common: dict[str, Any] = dict(
+        job_id="job-crowded", bundle=bundle, base_pipeline_body=case["base_pipeline_body"],
+        suspects=loc.suspects, hints=noise, attempt_hints=["Attempt 1 result: refused."],
+        system_prompt_text="x", llm=MockLLMAdapter(), max_input_tokens=14336, schemas=schemas,
+        cas=cas,
+    )
+    crowded = build_and_check_budget(config=config, **common).repair_case["hints"]
+    assert crowded[:4] == [*noise[:3], "Attempt 1 result: refused."] and len(crowded) == 20
+    assert any(h.startswith("Not suspects") for h in crowded)
+    assert any(h.startswith("Shape of") for h in crowded)
+    # with no context feature the hints are the localizer's, as first submitted
+    plain = build_and_check_budget(
+        config=dataclasses.replace(workbench_config, c4_context=frozenset()),
+        **{**common, "attempt_hints": None}).repair_case["hints"]
+    assert plain == noise[:20]
+
+
+def test_context_features_select_the_prompt_and_reject_unknown_names(
+    workbench_config: WorkbenchConfig, monkeypatch: pytest.MonkeyPatch, project_root: Path,
+) -> None:
+    # the measured configuration is the default: all four features and the method prompt
+    assert workbench_config.c4_context == C4_CONTEXT_FEATURES
+    assert workbench_config.prompt_path.name == "c4_system_prompt_v2.txt"
+    assert workbench_config.prompt_path.is_file()
+    plain = dataclasses.replace(workbench_config, c4_context=frozenset())
+    assert plain.prompt_path.name == "c4_system_prompt.txt"
+    with pytest.raises(ValueError, match="Unknown c4_context"):
+        dataclasses.replace(workbench_config, c4_context=frozenset({"telepathy"}))
+
+    def from_env(value: str | None) -> frozenset[str]:
+        if value is None:
+            monkeypatch.delenv("C4_CONTEXT", raising=False)
+        else:
+            monkeypatch.setenv("C4_CONTEXT", value)
+        return WorkbenchConfig.from_env(project_root=project_root).c4_context
+
+    assert from_env(None) == from_env("") == C4_CONTEXT_FEATURES
+    assert from_env("none") == frozenset()  # the prompt as first submitted
+    assert from_env("full_parser, format_summary") == {"full_parser", "format_summary"}
+    with pytest.raises(ValueError, match="Unknown c4_context"):
+        from_env("none,full_parser")
+
+
+def test_model_launcher_serves_only_the_locked_file(tmp_path: Path) -> None:
+    gguf = tmp_path / "model.gguf"
+    gguf.write_bytes(b"weights")
+    digest = "sha256:" + hashlib.sha256(b"weights").hexdigest()
+    assert locked_file_problem(gguf, {"size_bytes": 7, "model_sha256": digest}) is None
+    assert "bytes" in str(locked_file_problem(gguf, {"size_bytes": 8, "model_sha256": digest}))
+    assert "hashes to" in str(
+        locked_file_problem(gguf, {"size_bytes": 7, "model_sha256": "sha256:" + "0" * 64}))
+    assert "does not exist" in str(locked_file_problem(tmp_path / "absent.gguf", {}))
+    key = tmp_path / "secrets" / "llm.key"
+    ensure_key(key)
+    first = key.read_text(encoding="utf-8")
+    ensure_key(key)  # an existing key is kept, so a running server stays reachable
+    assert len(first.strip()) == 48 and key.read_text(encoding="utf-8") == first

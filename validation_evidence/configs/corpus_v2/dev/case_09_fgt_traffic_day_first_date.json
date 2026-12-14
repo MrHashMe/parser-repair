@@ -1,0 +1,1024 @@
+{
+ "schema": "CaseBundle v1",
+ "case_id": "case-3f0a49cb7f2015d8",
+ "slug": "fgt_traffic_day_first_date",
+ "family": "fgt_traffic",
+ "drift_kind": "The date is now written day/month/year.",
+ "drift_class": "timestamp_format",
+ "vendor": "fortinet",
+ "reference_outcome": "pass",
+ "stream": "fortinet-fortigate",
+ "base_pipeline": "logs-fortinet_fortigate.log-default",
+ "base_pipeline_body": {
+  "description": "FortiGate traffic parser",
+  "processors": [
+   {
+    "kv": {
+     "field": "message",
+     "field_split": " ",
+     "value_split": "=",
+     "target_field": "fgt"
+    }
+   },
+   {
+    "rename": {
+     "field": "fgt.srcip",
+     "target_field": "source.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "fgt.dstip",
+     "target_field": "destination.ip"
+    }
+   },
+   {
+    "rename": {
+     "field": "fgt.srcport",
+     "target_field": "source.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "fgt.dstport",
+     "target_field": "destination.port"
+    }
+   },
+   {
+    "rename": {
+     "field": "fgt.action",
+     "target_field": "event.action"
+    }
+   },
+   {
+    "rename": {
+     "field": "fgt.devname",
+     "target_field": "observer.hostname"
+    }
+   },
+   {
+    "convert": {
+     "field": "source.port",
+     "type": "integer"
+    }
+   },
+   {
+    "convert": {
+     "field": "destination.port",
+     "type": "integer"
+    }
+   },
+   {
+    "set": {
+     "field": "fgt.timestamp",
+     "value": "{{fgt.date}} {{fgt.time}}"
+    }
+   },
+   {
+    "date": {
+     "field": "fgt.timestamp",
+     "formats": [
+      "yyyy-MM-dd HH:mm:ss"
+     ]
+    }
+   },
+   {
+    "set": {
+     "field": "event.module",
+     "value": "fortinet"
+    }
+   }
+  ]
+ },
+ "base_sha256": "sha256:72d7a1c4e9ca3b94f7710426937099101422e13af7c8f60e75bd58235462567e",
+ "incident_sha256": "sha256:4048fd3d80c944e661d08073eb9486cd464c723b76aa1f8fc5066c22c34caec0",
+ "created_at": "2026-12-07T00:00:00Z",
+ "index_name": "logs-fortinet_fortigate.log-default",
+ "index_mapping": {
+  "dynamic": "strict",
+  "properties": {
+   "observer": {
+    "dynamic": "strict",
+    "properties": {
+     "hostname": {
+      "type": "keyword"
+     }
+    }
+   },
+   "fgt": {
+    "dynamic": "strict",
+    "properties": {
+     "date": {
+      "type": "keyword"
+     },
+     "sentbyte": {
+      "type": "keyword"
+     },
+     "subtype": {
+      "type": "keyword"
+     },
+     "proto": {
+      "type": "keyword"
+     },
+     "logid": {
+      "type": "keyword"
+     },
+     "time": {
+      "type": "keyword"
+     },
+     "type": {
+      "type": "keyword"
+     },
+     "timestamp": {
+      "type": "keyword"
+     }
+    }
+   },
+   "@timestamp": {
+    "type": "date"
+   },
+   "destination": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "source": {
+    "dynamic": "strict",
+    "properties": {
+     "port": {
+      "type": "long"
+     },
+     "ip": {
+      "type": "ip"
+     }
+    }
+   },
+   "message": {
+    "type": "text"
+   },
+   "event": {
+    "dynamic": "strict",
+    "properties": {
+     "action": {
+      "type": "keyword"
+     },
+     "module": {
+      "type": "keyword"
+     }
+    }
+   }
+  }
+ },
+ "sigma_rules_path": "configs/corpus_v2/sigma_rules_ecs.yml",
+ "oracle_sha256": "sha256:dc737abac6770bad4122dcc7861d0e4d92945a9b4dd80ecdea1fe6eebcd589cb",
+ "oracle": {
+  "critical_fields": [
+   "source.ip",
+   "source.port",
+   "destination.ip",
+   "destination.port",
+   "event.action"
+  ],
+  "expected_by_event_id": {
+   "36434558f50bdecc3a0777b76d859d63d4811e1905f28714fcf40b26d4a4774f": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "1200",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "08:10:01",
+     "type": "traffic",
+     "timestamp": "2026-11-19 08:10:01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "date=2026-11-19 time=08:10:01 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.20.1.11 srcport=50001 dstip=198.51.100.20 dstport=443 proto=6 action=accept sentbyte=1200",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "551a3778d5fb46e2d14deab9b8677f01a0c584d44091ba5f9322323e6b8c8b54": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "1545",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "09:11:04",
+     "type": "traffic",
+     "timestamp": "2026-11-19 09:11:04"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "date=2026-11-19 time=09:11:04 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.21.2.12 srcport=50138 dstip=198.51.100.23 dstport=3389 proto=6 action=deny sentbyte=1545",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   },
+   "e8b49b10cfd6156a97f2b2e19b2c359e0dcdd40b47044412e588019e12c1eaee": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "1890",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "10:12:07",
+     "type": "traffic",
+     "timestamp": "2026-11-19 10:12:07"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "date=2026-11-19 time=10:12:07 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.22.3.13 srcport=50275 dstip=198.51.100.26 dstport=445 proto=6 action=accept sentbyte=1890",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "96bb67ba7323c322049fb7ff2b09bd39b7b1f863727ab79e12437367e6ae8c5a": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "2235",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "11:13:10",
+     "type": "traffic",
+     "timestamp": "2026-11-19 11:13:10"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "date=2026-11-19 time=11:13:10 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.23.4.14 srcport=50412 dstip=198.51.100.29 dstport=22 proto=6 action=deny sentbyte=2235",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   },
+   "5e50db4250b620b36cf2f7f163669c37a35434a07b09b31f07ed1cca6f0c0f31": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "2580",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "12:14:13",
+     "type": "traffic",
+     "timestamp": "2026-11-19 12:14:13"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "date=2026-11-19 time=12:14:13 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.24.5.15 srcport=50549 dstip=198.51.100.32 dstport=80 proto=6 action=accept sentbyte=2580",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "ee0431f2561118a7dad60bc655a463682466401ed175a11bdb0ca32893bee114": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "2925",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "13:15:16",
+     "type": "traffic",
+     "timestamp": "20/11/2026 13:15:16"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "date=20/11/2026 time=13:15:16 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.25.1.16 srcport=50686 dstip=198.51.100.35 dstport=53 proto=6 action=deny sentbyte=2925",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   },
+   "e7e8d3ef73d6172af3c7b791ff34553069d05d8974f4188561f64c73449aaad4": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "3270",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "14:16:19",
+     "type": "traffic",
+     "timestamp": "20/11/2026 14:16:19"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "date=20/11/2026 time=14:16:19 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.26.2.17 srcport=50823 dstip=198.51.100.38 dstport=8443 proto=6 action=accept sentbyte=3270",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "4b78a892691d39eda48d3889e64e858099020072853a873cf0b6dd29678017c3": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "3615",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "15:17:22",
+     "type": "traffic",
+     "timestamp": "20/11/2026 15:17:22"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "date=20/11/2026 time=15:17:22 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.27.3.18 srcport=50960 dstip=198.51.100.41 dstport=23 proto=6 action=accept sentbyte=3615",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "fa1e26bf5f2bc957f42ef53fa439aa6cde2446645734bb3896d48bcbfef129e7": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "3960",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "16:18:25",
+     "type": "traffic",
+     "timestamp": "20/11/2026 16:18:25"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "date=20/11/2026 time=16:18:25 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.28.4.19 srcport=51097 dstip=198.51.100.44 dstport=1433 proto=6 action=deny sentbyte=3960",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   },
+   "ee07dc170446663bcc600ff46245b9298f95504c26507e056183da9ccab2858b": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "4305",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "17:19:28",
+     "type": "traffic",
+     "timestamp": "20/11/2026 17:19:28"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "date=20/11/2026 time=17:19:28 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.29.5.20 srcport=51234 dstip=198.51.100.47 dstport=3306 proto=6 action=accept sentbyte=4305",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "ff90140b6c2bf583c6f8150b01679a4e62068eb8fcebc019217fed7490873782": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "4650",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "08:20:31",
+     "type": "traffic",
+     "timestamp": "20/11/2026 08:20:31"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "date=20/11/2026 time=08:20:31 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.30.1.21 srcport=51371 dstip=198.51.100.50 dstport=25 proto=6 action=deny sentbyte=4650",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   },
+   "5354ad1ce04f6b6302bff1d1c5cb18c567d4231b5d28198175726e0133c69d79": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "4995",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "09:21:34",
+     "type": "traffic",
+     "timestamp": "20/11/2026 09:21:34"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "date=20/11/2026 time=09:21:34 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.31.2.22 srcport=51508 dstip=198.51.100.53 dstport=5432 proto=6 action=accept sentbyte=4995",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   },
+   "1b1fba0a67f97a83aaf5d56f7bbc17aae56bdd2b022fceb7fd56a287f2d9fdbc": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "5340",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "10:22:37",
+     "type": "traffic",
+     "timestamp": "20/11/2026 10:22:37"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "date=20/11/2026 time=10:22:37 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.32.3.23 srcport=51645 dstip=198.51.100.56 dstport=8080 proto=6 action=deny sentbyte=5340",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  }
+ },
+ "old_events": [
+  {
+   "event_id": "36434558f50bdecc3a0777b76d859d63d4811e1905f28714fcf40b26d4a4774f",
+   "device": "fgt-01",
+   "message": "date=2026-11-19 time=08:10:01 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.20.1.11 srcport=50001 dstip=198.51.100.20 dstport=443 proto=6 action=accept sentbyte=1200",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "1200",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "08:10:01",
+     "type": "traffic",
+     "timestamp": "2026-11-19 08:10:01"
+    },
+    "@timestamp": "2026-11-19T08:10:01.000Z",
+    "destination": {
+     "port": 443,
+     "ip": "198.51.100.20"
+    },
+    "source": {
+     "port": 50001,
+     "ip": "10.20.1.11"
+    },
+    "message": "date=2026-11-19 time=08:10:01 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.20.1.11 srcport=50001 dstip=198.51.100.20 dstport=443 proto=6 action=accept sentbyte=1200",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "551a3778d5fb46e2d14deab9b8677f01a0c584d44091ba5f9322323e6b8c8b54",
+   "device": "fgt-02",
+   "message": "date=2026-11-19 time=09:11:04 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.21.2.12 srcport=50138 dstip=198.51.100.23 dstport=3389 proto=6 action=deny sentbyte=1545",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "1545",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "09:11:04",
+     "type": "traffic",
+     "timestamp": "2026-11-19 09:11:04"
+    },
+    "@timestamp": "2026-11-19T09:11:04.000Z",
+    "destination": {
+     "port": 3389,
+     "ip": "198.51.100.23"
+    },
+    "source": {
+     "port": 50138,
+     "ip": "10.21.2.12"
+    },
+    "message": "date=2026-11-19 time=09:11:04 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.21.2.12 srcport=50138 dstip=198.51.100.23 dstport=3389 proto=6 action=deny sentbyte=1545",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "e8b49b10cfd6156a97f2b2e19b2c359e0dcdd40b47044412e588019e12c1eaee",
+   "device": "fgt-03",
+   "message": "date=2026-11-19 time=10:12:07 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.22.3.13 srcport=50275 dstip=198.51.100.26 dstport=445 proto=6 action=accept sentbyte=1890",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "1890",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "10:12:07",
+     "type": "traffic",
+     "timestamp": "2026-11-19 10:12:07"
+    },
+    "@timestamp": "2026-11-19T10:12:07.000Z",
+    "destination": {
+     "port": 445,
+     "ip": "198.51.100.26"
+    },
+    "source": {
+     "port": 50275,
+     "ip": "10.22.3.13"
+    },
+    "message": "date=2026-11-19 time=10:12:07 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.22.3.13 srcport=50275 dstip=198.51.100.26 dstport=445 proto=6 action=accept sentbyte=1890",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  }
+ ],
+ "shown_passing": [
+  {
+   "event_id": "96bb67ba7323c322049fb7ff2b09bd39b7b1f863727ab79e12437367e6ae8c5a",
+   "device": "fgt-01",
+   "message": "date=2026-11-19 time=11:13:10 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.23.4.14 srcport=50412 dstip=198.51.100.29 dstport=22 proto=6 action=deny sentbyte=2235",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "2235",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "11:13:10",
+     "type": "traffic",
+     "timestamp": "2026-11-19 11:13:10"
+    },
+    "@timestamp": "2026-11-19T11:13:10.000Z",
+    "destination": {
+     "port": 22,
+     "ip": "198.51.100.29"
+    },
+    "source": {
+     "port": 50412,
+     "ip": "10.23.4.14"
+    },
+    "message": "date=2026-11-19 time=11:13:10 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.23.4.14 srcport=50412 dstip=198.51.100.29 dstport=22 proto=6 action=deny sentbyte=2235",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "5e50db4250b620b36cf2f7f163669c37a35434a07b09b31f07ed1cca6f0c0f31",
+   "device": "fgt-02",
+   "message": "date=2026-11-19 time=12:14:13 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.24.5.15 srcport=50549 dstip=198.51.100.32 dstport=80 proto=6 action=accept sentbyte=2580",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "2026-11-19",
+     "sentbyte": "2580",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "12:14:13",
+     "type": "traffic",
+     "timestamp": "2026-11-19 12:14:13"
+    },
+    "@timestamp": "2026-11-19T12:14:13.000Z",
+    "destination": {
+     "port": 80,
+     "ip": "198.51.100.32"
+    },
+    "source": {
+     "port": 50549,
+     "ip": "10.24.5.15"
+    },
+    "message": "date=2026-11-19 time=12:14:13 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.24.5.15 srcport=50549 dstip=198.51.100.32 dstport=80 proto=6 action=accept sentbyte=2580",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  }
+ ],
+ "shown_failing": [
+  {
+   "event_id": "ee0431f2561118a7dad60bc655a463682466401ed175a11bdb0ca32893bee114",
+   "device": "fgt-03",
+   "message": "date=20/11/2026 time=13:15:16 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.25.1.16 srcport=50686 dstip=198.51.100.35 dstport=53 proto=6 action=deny sentbyte=2925",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "2925",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "13:15:16",
+     "type": "traffic",
+     "timestamp": "20/11/2026 13:15:16"
+    },
+    "@timestamp": "2026-11-20T13:15:16.000Z",
+    "destination": {
+     "port": 53,
+     "ip": "198.51.100.35"
+    },
+    "source": {
+     "port": 50686,
+     "ip": "10.25.1.16"
+    },
+    "message": "date=20/11/2026 time=13:15:16 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.25.1.16 srcport=50686 dstip=198.51.100.35 dstport=53 proto=6 action=deny sentbyte=2925",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "e7e8d3ef73d6172af3c7b791ff34553069d05d8974f4188561f64c73449aaad4",
+   "device": "fgt-01",
+   "message": "date=20/11/2026 time=14:16:19 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.26.2.17 srcport=50823 dstip=198.51.100.38 dstport=8443 proto=6 action=accept sentbyte=3270",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "3270",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "14:16:19",
+     "type": "traffic",
+     "timestamp": "20/11/2026 14:16:19"
+    },
+    "@timestamp": "2026-11-20T14:16:19.000Z",
+    "destination": {
+     "port": 8443,
+     "ip": "198.51.100.38"
+    },
+    "source": {
+     "port": 50823,
+     "ip": "10.26.2.17"
+    },
+    "message": "date=20/11/2026 time=14:16:19 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.26.2.17 srcport=50823 dstip=198.51.100.38 dstport=8443 proto=6 action=accept sentbyte=3270",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "4b78a892691d39eda48d3889e64e858099020072853a873cf0b6dd29678017c3",
+   "device": "fgt-02",
+   "message": "date=20/11/2026 time=15:17:22 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.27.3.18 srcport=50960 dstip=198.51.100.41 dstport=23 proto=6 action=accept sentbyte=3615",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "3615",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "15:17:22",
+     "type": "traffic",
+     "timestamp": "20/11/2026 15:17:22"
+    },
+    "@timestamp": "2026-11-20T15:17:22.000Z",
+    "destination": {
+     "port": 23,
+     "ip": "198.51.100.41"
+    },
+    "source": {
+     "port": 50960,
+     "ip": "10.27.3.18"
+    },
+    "message": "date=20/11/2026 time=15:17:22 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.27.3.18 srcport=50960 dstip=198.51.100.41 dstport=23 proto=6 action=accept sentbyte=3615",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "fa1e26bf5f2bc957f42ef53fa439aa6cde2446645734bb3896d48bcbfef129e7",
+   "device": "fgt-03",
+   "message": "date=20/11/2026 time=16:18:25 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.28.4.19 srcport=51097 dstip=198.51.100.44 dstport=1433 proto=6 action=deny sentbyte=3960",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "3960",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "16:18:25",
+     "type": "traffic",
+     "timestamp": "20/11/2026 16:18:25"
+    },
+    "@timestamp": "2026-11-20T16:18:25.000Z",
+    "destination": {
+     "port": 1433,
+     "ip": "198.51.100.44"
+    },
+    "source": {
+     "port": 51097,
+     "ip": "10.28.4.19"
+    },
+    "message": "date=20/11/2026 time=16:18:25 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.28.4.19 srcport=51097 dstip=198.51.100.44 dstport=1433 proto=6 action=deny sentbyte=3960",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "ee07dc170446663bcc600ff46245b9298f95504c26507e056183da9ccab2858b",
+   "device": "fgt-01",
+   "message": "date=20/11/2026 time=17:19:28 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.29.5.20 srcport=51234 dstip=198.51.100.47 dstport=3306 proto=6 action=accept sentbyte=4305",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "4305",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "17:19:28",
+     "type": "traffic",
+     "timestamp": "20/11/2026 17:19:28"
+    },
+    "@timestamp": "2026-11-20T17:19:28.000Z",
+    "destination": {
+     "port": 3306,
+     "ip": "198.51.100.47"
+    },
+    "source": {
+     "port": 51234,
+     "ip": "10.29.5.20"
+    },
+    "message": "date=20/11/2026 time=17:19:28 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.29.5.20 srcport=51234 dstip=198.51.100.47 dstport=3306 proto=6 action=accept sentbyte=4305",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  }
+ ],
+ "heldout_lines": [
+  {
+   "event_id": "ff90140b6c2bf583c6f8150b01679a4e62068eb8fcebc019217fed7490873782",
+   "device": "fgt-02",
+   "message": "date=20/11/2026 time=08:20:31 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.30.1.21 srcport=51371 dstip=198.51.100.50 dstport=25 proto=6 action=deny sentbyte=4650",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-02"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "4650",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "08:20:31",
+     "type": "traffic",
+     "timestamp": "20/11/2026 08:20:31"
+    },
+    "@timestamp": "2026-11-20T08:20:31.000Z",
+    "destination": {
+     "port": 25,
+     "ip": "198.51.100.50"
+    },
+    "source": {
+     "port": 51371,
+     "ip": "10.30.1.21"
+    },
+    "message": "date=20/11/2026 time=08:20:31 devname=fgt-02 logid=0000000013 type=traffic subtype=forward srcip=10.30.1.21 srcport=51371 dstip=198.51.100.50 dstport=25 proto=6 action=deny sentbyte=4650",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "5354ad1ce04f6b6302bff1d1c5cb18c567d4231b5d28198175726e0133c69d79",
+   "device": "fgt-03",
+   "message": "date=20/11/2026 time=09:21:34 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.31.2.22 srcport=51508 dstip=198.51.100.53 dstport=5432 proto=6 action=accept sentbyte=4995",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-03"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "4995",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "09:21:34",
+     "type": "traffic",
+     "timestamp": "20/11/2026 09:21:34"
+    },
+    "@timestamp": "2026-11-20T09:21:34.000Z",
+    "destination": {
+     "port": 5432,
+     "ip": "198.51.100.53"
+    },
+    "source": {
+     "port": 51508,
+     "ip": "10.31.2.22"
+    },
+    "message": "date=20/11/2026 time=09:21:34 devname=fgt-03 logid=0000000013 type=traffic subtype=forward srcip=10.31.2.22 srcport=51508 dstip=198.51.100.53 dstport=5432 proto=6 action=accept sentbyte=4995",
+    "event": {
+     "action": "accept",
+     "module": "fortinet"
+    }
+   }
+  },
+  {
+   "event_id": "1b1fba0a67f97a83aaf5d56f7bbc17aae56bdd2b022fceb7fd56a287f2d9fdbc",
+   "device": "fgt-01",
+   "message": "date=20/11/2026 time=10:22:37 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.32.3.23 srcport=51645 dstip=198.51.100.56 dstport=8080 proto=6 action=deny sentbyte=5340",
+   "expected": {
+    "observer": {
+     "hostname": "fgt-01"
+    },
+    "fgt": {
+     "date": "20/11/2026",
+     "sentbyte": "5340",
+     "subtype": "forward",
+     "proto": "6",
+     "logid": "0000000013",
+     "time": "10:22:37",
+     "type": "traffic",
+     "timestamp": "20/11/2026 10:22:37"
+    },
+    "@timestamp": "2026-11-20T10:22:37.000Z",
+    "destination": {
+     "port": 8080,
+     "ip": "198.51.100.56"
+    },
+    "source": {
+     "port": 51645,
+     "ip": "10.32.3.23"
+    },
+    "message": "date=20/11/2026 time=10:22:37 devname=fgt-01 logid=0000000013 type=traffic subtype=forward srcip=10.32.3.23 srcport=51645 dstip=198.51.100.56 dstport=8080 proto=6 action=deny sentbyte=5340",
+    "event": {
+     "action": "deny",
+     "module": "fortinet"
+    }
+   }
+  }
+ ],
+ "seeded_variants_used": false,
+ "expected_sigma_hits": [
+  "ecs-004-telnet-connection",
+  "ecs-005-denied-traffic",
+  "ecs-010-database-port-connection"
+ ]
+}
